@@ -1,0 +1,11 @@
+id = "ADR-0001"
+uid = "ee2b6c46-8738-4fc8-b8a9-9b5d3957e620"
+kind = "ADR"
+title = "stack choice for unset"
+issuer = "seed"
+created = "2026-12-21T03:25:20Z"
+target = "main"
+introduced = "86626fd191b33dd1c8e6647b3c819bbbadfd3edc@main"
+landed = "86626fd191b33dd1c8e6647b3c819bbbadfd3edc"
+mapped = []
+mapped_by = "none"
