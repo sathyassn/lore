@@ -25,3 +25,6 @@
 .codeflow/.docs-portal-transaction/
 .codeflow/.docs-portal-transaction-stage-*/
 # codeflow:managed:end
+
+# lore build output
+/target/
