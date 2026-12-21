@@ -47,3 +47,33 @@ provenance, freshness, link and orphan problems as a deterministic
 `lore-report/v1` JSON report or a short text summary, with paths redacted by
 default. It writes no files and makes no network or model calls. Built by
 TSK-001.
+
+## CAP-002: Deterministic index and manifest generation
+
+```yaml
+id: CAP-002
+name: Deterministic index and manifest generation
+area: core
+status: building
+verified_by:
+  - crates/lore-core/src/index.rs::tests::markdown_renders_empty_and_escaped_tables
+  - crates/lore-core/src/index.rs::tests::manifest_json_is_canonical_and_sorted
+  - crates/lore-core/src/index.rs::tests::drift_report_redacts_paths_by_default_and_reveals_when_requested
+  - crates/lore-core/src/markdown.rs::tests::extracts_first_non_empty_h1_as_title
+  - crates/lore-cli/tests/index.rs::stdout_modes_render_markdown_and_manifest_without_writing
+  - crates/lore-cli/tests/index.rs::output_directory_and_single_file_modes_and_drift_check
+  - crates/lore-cli/tests/index.rs::in_tree_output_is_self_excluded_and_idempotent
+  - crates/lore-cli/tests/index.rs::invalid_tree_is_rejected_and_writes_nothing
+  - crates/lore-cli/tests/index.rs::index_generate_drift_regenerate_journey
+  - crates/lore-cli/tests/index.rs::index_on_two_thousand_clean_documents_is_deterministic_and_fast
+  - crates/lore-cli/tests/standalone.rs::sources_have_no_write_network_or_process_calls
+epics: []
+adrs: [ADR-0003]
+```
+
+`lore index` validates a declared Markdown tree using the Slice 1 frontmatter,
+provenance, freshness, link and orphan checks and produces a deterministic
+Markdown documentation index and `lore-manifest/v1` JSON manifest. It supports
+stdout rendering, explicit `--output` and `--manifest` writes, self-exclusion
+for in-tree targets, and read-only `--check` drift detection that exits 1 when
+generated files are missing or stale. Built by TSK-002.

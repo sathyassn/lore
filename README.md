@@ -10,8 +10,8 @@ call Lore, never the reverse. Its core is deterministic and makes no model calls
 
 ## Status
 
-Slice 1, `lore check`, is built and under review (TSK-001). Nothing else is
-built yet.
+Slice 1 (`lore check`, TSK-001) and Slice 2 (`lore index`, TSK-002) are built.
+Privacy scanning and structured local search come in later slices.
 
 ## First slice: `lore check`
 
@@ -82,6 +82,41 @@ sorted and findings ordered by path, line, check and code. The same tree and
 written, for local use. A tree path is hashed and ordered by its exact bytes,
 so file names that are not valid UTF-8 keep distinct identities; revealed,
 each such byte is shown as `\xNN`.
+
+## Second slice: `lore index`
+
+Validates the tree with the Slice 1 checks and builds a deterministic Markdown
+documentation index and `lore-manifest/v1` JSON manifest. If validation reports
+any finding, `lore index` prints the findings to standard error, writes nothing
+and exits `1`.
+
+```text
+lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] [--output PATH] [--manifest FILE] [--check] [--reveal-paths]
+```
+
+- Without `--output` or `--manifest`, `lore index` writes nothing to disk and
+  prints the Markdown index (default) or `lore-manifest/v1` JSON manifest to
+  standard output.
+- `--output DIR` writes (or `--check`s) both `DIR/index.md` and
+  `DIR/manifest.json` (pass `--format markdown` or `--format json` to select
+  only one). `--output FILE.md` writes Markdown, `--output FILE.json` writes
+  the manifest, and `--manifest FILE` sets the manifest file path explicitly.
+- Output files placed inside `PATH` are excluded from the scan so generating
+  and immediately running `--check` stays idempotent.
+- `--check` compares existing output files byte-for-byte without writing
+  anything: exit `0` when up to date, `1` when missing or stale (paths redacted
+  unless `--reveal-paths` is passed), `2` on bad input or config.
+- Generated files depend only on validated document content and `lore.json`
+  (not on `--as-of`), so `--check` does not drift with the calendar while
+  documents remain fresh.
+
+### Manifest: `lore-manifest/v1`
+
+Canonical sorted-key JSON with `schema` (`lore-manifest/v1`), `summary`
+(`documents`, `by_type`, `links`) and `documents` ordered by exact tree path
+bytes. Each document entry records `path`, `type`, `title` (frontmatter
+`title`, else first H1 heading, else file stem), `entry_point`, `sha256`,
+top-level scalar `frontmatter`, sorted `headings`, `links_out` and `links_in`.
 
 ## Layout
 
