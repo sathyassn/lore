@@ -6,4 +6,4 @@ The Rust workspace for Lore lives here:
 - `lore-cli`: the `lore check` command (binary `lore`).
 
 `crates/lore-cli/tests/standalone.rs` keeps every crate free of other
-projects' crates and holds the reviewed dependency list (ADR-0002).
+projects' crates and holds the reviewed dependency list (ADR-0003).

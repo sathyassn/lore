@@ -1,13 +1,14 @@
 ---
-id: ADR-0002
+id: ADR-0003
+uid: 8393bddd-94a1-4f87-b8b0-d6142068bb11
 title: Rust workspace and parser dependencies for lore check
-date: 2026-12-20
+date: 2026-12-21
 status: proposed
 superseded_by: null
 architecture_impact: fills the overview and the core area in architecture.md with the two crates and their boundary
 ---
 
-# ADR-0002: Rust workspace and parser dependencies for lore check
+# ADR-0003: Rust workspace and parser dependencies for lore check
 
 ## Context
 
@@ -39,7 +40,7 @@ dependency fails the build until it is reviewed.
 - Glob syntax is lore's own documented subset, not gitignore or globset.
 - A dependency change now means editing the allowlist test and this record's
   successor ADR, which is deliberate friction.
-- ADR-0001 should be marked `superseded_by: ADR-0002` once this record is
+- ADR-0001 should be marked `superseded_by: ADR-0003` once this record is
   accepted.
 
 ## Architecture impact

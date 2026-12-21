@@ -12,7 +12,7 @@
      What runs where, what owns what state, what talks to what. -->
 
 Lore is one command-line binary, `lore`, built from a Rust workspace of two
-crates (ADR-0002). `lore-cli` parses arguments, loads `lore.json`, calls
+crates (ADR-0003). `lore-cli` parses arguments, loads `lore.json`, calls
 `lore-core` and maps the result to exit codes `0` (clean), `1` (findings) and
 `2` (bad input or config). `lore-core` walks the tree without following
 symbolic links, reads only the files a configured type puts in scope, runs the
@@ -40,4 +40,4 @@ Checks a documentation tree and reports problems deterministically.
 - `crates/lore-core/src/report.rs`: findings, path redaction and the report.
 - `crates/lore-cli/src/main.rs`: the `lore check` command.
 
-Shaped by ADR-0002.
+Shaped by ADR-0003.

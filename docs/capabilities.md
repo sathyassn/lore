@@ -39,7 +39,7 @@ area: core
 status: building
 verified_by: []
 epics: []
-adrs: [ADR-0002]
+adrs: [ADR-0003]
 ```
 
 `lore check` reads a declared Markdown tree and reports frontmatter,
