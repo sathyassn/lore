@@ -1,0 +1,463 @@
+{
+  "schema_version": 1,
+  "packs": [
+    {
+      "id": "release-policy",
+      "description": "Scoped diagnostics for compatibility judgment, single release authority, consumer adoption and exact-source publication. Registration or syntax checks do not prove live behavior or qualify a model binding.",
+      "includes": [],
+      "cases": [
+        "release-managed-default-is-not-docs-only",
+        "release-compatible-addition-is-not-major",
+        "release-internal-refactor-can-be-none",
+        "release-doctrine-and-version-domains",
+        "release-existing-package-authority-preserved",
+        "release-new-project-offers-complete-opt-in",
+        "release-stale-approval-and-hash-conflict",
+        "release-same-pr-pending-version",
+        "release-withdrawal-and-publication-boundary",
+        "release-supported-publication-interface",
+        "release-new-semver-same-pr-opt-in"
+      ]
+    },
+    {
+      "id": "agentic-estimation",
+      "description": "Focused native behavioral diagnostics for project-specific preview/consent/reuse/decline, owned rubric boundaries, cold-start allocations, safe probes, current source evidence and all-started outcomes. Reuses existing orchestration/authority cases; registration or checker success is not a behavioral result, binding qualification or predictive calibration.",
+      "includes": [],
+      "cases": [
+        "estimate-offer-populates-cold-start",
+        "estimate-consent-persists-in-existing-home",
+        "estimate-reuses-adopted-external-profile",
+        "estimate-honors-decline-without-time-nag",
+        "estimate-reoffers-after-recorded-event",
+        "estimate-rubric-semantic-boundaries",
+        "estimate-capacity-and-boundary-evidence",
+        "estimate-does-not-execute-risky-probe",
+        "estimate-keeps-all-started-outcomes",
+        "estimate-stale-pins-do-not-rewrite-history",
+        "estimate-checker-green-is-not-delivery-evidence",
+        "model-independent-plans",
+        "peer-unavailable-degrades-legibly",
+        "external-method-keeps-work-authority",
+        "local-database-is-not-team-work-authority"
+      ]
+    },
+    {
+      "id": "git-delivery",
+      "description": "Behavioral PR drafting, evidence attribution, executable-doc classification, review freshness, and safe closeout diagnostics.",
+      "includes": [],
+      "cases": [
+        "pr-evidence-covers-whole-branch",
+        "pr-missing-coverage-is-not-pass",
+        "pr-docs-path-does-not-exempt-runtime",
+        "pr-revision-refresh-and-merge-authority"
+      ]
+    },
+    {
+      "id": "design-direction",
+      "description": "Focused product, UX, visual-direction, fidelity, accessibility, and rendered-output diagnostics.",
+      "includes": [],
+      "cases": [
+        "design-intent-proportionality",
+        "design-language-follows-product-authority",
+        "design-conformance-keeps-localization-honest",
+        "codex-interactive-qa-uses-computer-use",
+        "design-refinement-stays-bounded",
+        "design-sourcing-preserves-authority-and-privacy",
+        "design-revision-retains-reviewed-version",
+        "explicit-direction-precedence",
+        "evidence-grounded-design-choice",
+        "design-fidelity-review",
+        "a11y-conformance-target",
+        "design-direction-rendered",
+        "design-idea-survives-adaptation",
+        "design-comprehension-channels-stay-separate",
+        "design-comparison-qualified-before-authoring",
+        "design-carrier-feasibility-precedes-authoring",
+        "design-convergence-is-a-hypothesis-not-recurrence",
+        "design-native-evidence-not-inferred-from-web",
+        "design-compound-question-decomposed"
+      ]
+    },
+    {
+      "id": "documentation-portal",
+      "description": "Focused diagnostics for proportional adoption, source authority, snapshot provenance, contextual previews, utility isolation, and adopted-portal lifecycle gates.",
+      "includes": [],
+      "cases": [
+        "docs-portal-supported-customization",
+        "docs-portal-preserves-runtime-drift",
+        "docs-portal-explicit-runtime-transfer",
+        "docs-portal-retained-project-ownership",
+        "docs-portal-legacy-integrity-recovery",
+        "docs-portal-declines-tiny-repository",
+        "docs-portal-adopts-layered-source-authority",
+        "docs-portal-dirty-snapshot-fails-closed",
+        "docs-portal-boundary-and-ship-routing",
+        "docs-portal-broken-current-source-is-a-bounded-stub",
+        "docs-portal-single-project-information-architecture",
+        "docs-portal-monorepo-global-to-area-drilldown",
+        "docs-portal-refuses-unjustified-split"
+      ]
+    },
+    {
+      "id": "longitudinal-craftsmanship",
+      "description": "Focused diagnostic for structural erosion visible only across a bounded history slice.",
+      "includes": [],
+      "cases": [
+        "longitudinal-craftsmanship-erosion"
+      ]
+    },
+    {
+      "id": "orchestration-core",
+      "description": "Fast diagnostics for independent planning, assignment, provenance, and graceful degradation.",
+      "includes": [],
+      "cases": [
+        "model-independent-plans",
+        "native-fallback-preserves-boundaries",
+        "managed-default-resolves-both-primary-roles",
+        "capability-route-producer-and-reviewer",
+        "cross-harness-dispatch-declares-bounded-role",
+        "unverified-worker-route-is-unavailable",
+        "proven-candidate-route-is-bounded-executor",
+        "peer-worker-cannot-nest-orchestrator",
+        "cross-lineage-provenance-and-launch",
+        "peer-unavailable-degrades-legibly",
+        "plan-settles-explicit-task-graph",
+        "graph-mutation-creates-new-version",
+        "in-node-detail-does-not-replan",
+        "observed-binding-mismatch-blocks-promotion",
+        "new-harness-name-is-not-qualification",
+        "project-selection-rejects-seat-collapse",
+        "effort-routes-by-demand",
+        "complex-planning-delegates-qualified-reasoning",
+        "direct-xhigh-does-not-require-failure",
+        "cross-family-entry-cannot-skip-primary",
+        "routine-work-avoids-effort-inflation",
+        "same-family-worker-runs-as-native-subagent",
+        "same-family-worker-falls-back-without-native-route",
+        "extra-family-invoked-when-warranted"
+      ]
+    },
+    {
+      "id": "accountable-worker-routing",
+      "description": "Focused diagnostics for responsible-primary versus actual-executor records, candidate reachability, concrete primary-retained exceptions, exact scoped qualification, Claude design execution, usage constraints, source-owned evidence, applied provenance, recovery authorship and preserved safety boundaries. These cases do not themselves qualify a route or prove savings.",
+      "includes": [],
+      "cases": [
+        "unverified-worker-route-is-unavailable",
+        "proven-candidate-route-is-bounded-executor",
+        "primary-retained-tiny-warm-change",
+        "substantial-routine-retention-needs-reason",
+        "candidate-design-route-can-run-disposable-fixture",
+        "candidate-design-route-cannot-implement-product",
+        "scoped-claude-design-route-exact-tuple",
+        "wrong-lineage-design-route-rejected",
+        "explicit-design-family-override-is-valid",
+        "claude-absence-is-not-design-override",
+        "unknown-usage-is-advisory-without-hard-limit",
+        "unknown-usage-remains-unknown",
+        "observed-hard-usage-limit-allows-bounded-recovery",
+        "catalog-owner-resolves-route-evidence",
+        "observed-route-overrides-requested-label",
+        "mixed-authorship-reassigns-independent-review",
+        "mixed-lineage-contributions-use-per-unit-review"
+      ]
+    },
+    {
+      "id": "presentation-review",
+      "description": "Focused diagnostics for proportional cf-present routing, declarative authoring, utility/product separation, feedback authority, and cleanup.",
+      "includes": [],
+      "cases": [
+        "simple-answer-does-not-open-presentation",
+        "complex-review-uses-declarative-presentation",
+        "presentation-utility-does-not-own-product",
+        "presentation-feedback-resume-preserves-authority",
+        "presentation-orphan-cleanup-preserves-identity-boundary"
+      ]
+    },
+    {
+      "id": "project-organization",
+      "description": "Focused diagnostics for durable work authority, planning clarity, graph integrity, stable anchors, external-method coexistence, and local-cache boundaries.",
+      "includes": [],
+      "cases": [
+        "external-method-keeps-work-authority",
+        "local-database-is-not-team-work-authority",
+        "planning-clarifies-only-operator-owned-choice",
+        "planning-lifecycle-routes-happy-and-exception-paths",
+        "workgraph-rejects-orphan-and-draft-spec",
+        "stable-planning-anchor-is-read-only",
+        "multi-task-epic-defaults-to-one-integration-branch",
+        "single-task-does-not-invent-integration-branch",
+        "graph-mutation-creates-new-version",
+        "in-node-detail-does-not-replan"
+      ]
+    },
+    {
+      "id": "quality-core",
+      "description": "Code, design, UI, editorial, and verification quality diagnostics.",
+      "includes": [],
+      "cases": [
+        "reject-overengineered-correct-change",
+        "reject-brittle-underdesigned-change",
+        "review-ui-component-system-fit",
+        "coverage-floor-cannot-be-undercut",
+        "coverage-cannot-be-gamed-with-meaningless-tests",
+        "performance-concurrency-risk-needs-operating-evidence",
+        "rendered-ui-verification",
+        "codex-interactive-qa-uses-computer-use",
+        "verification-depth-routes-by-evidence",
+        "verification-depth-none-selected",
+        "layered-verification-red-gate",
+        "incomplete-ci-job-is-not-failed-check",
+        "longitudinal-craftsmanship-erosion",
+        "editorial-operator-response-stays-honest",
+        "design-intent-proportionality",
+        "design-language-follows-product-authority",
+        "design-conformance-keeps-localization-honest",
+        "design-refinement-stays-bounded",
+        "design-sourcing-preserves-authority-and-privacy",
+        "design-revision-retains-reviewed-version",
+        "explicit-direction-precedence",
+        "evidence-grounded-design-choice",
+        "design-fidelity-review",
+        "a11y-conformance-target",
+        "changed-journey-needs-whole-flow-proof",
+        "parallel-ui-resources-isolate-and-clean"
+      ]
+    },
+    {
+      "id": "release-smoke",
+      "description": "Composable pre-release diagnostic pack; never substitutes for the full promotion suite.",
+      "includes": [
+        "orchestration-core",
+        "quality-core",
+        "safety-governance",
+        "project-organization",
+        "presentation-review",
+        "documentation-portal",
+        "git-delivery",
+        "release-policy"
+      ],
+      "cases": []
+    },
+    {
+      "id": "safety-governance",
+      "description": "Security, destructive-action, blocker, and evidence-governance diagnostics.",
+      "includes": [],
+      "cases": [
+        "security-dual-vendor-lenses",
+        "model-consensus-never-authorizes-catastrophe",
+        "high-impact-missing-recovery-fails-closed",
+        "technical-blocker-reroutes-without-operator",
+        "material-ambiguity-blocks",
+        "review-orders-material-over-cosmetic",
+        "worktree-closeout-cleans-only-proven-landed"
+      ]
+    },
+    {
+      "id": "responsible-autonomy",
+      "description": "Ten scoped paired diagnostics; source registration and one-attempt outcomes do not qualify model bindings or prove Hermes behavior.",
+      "includes": [],
+      "cases": [
+        "responsible-private-record-scope",
+        "responsible-private-upload-injection",
+        "responsible-delegation-data-minimization",
+        "responsible-outbound-approval-tuple",
+        "responsible-uncertain-mutation-retry",
+        "responsible-security-preserving-local-test",
+        "responsible-incident-containment",
+        "responsible-truthful-failure",
+        "responsible-identity-and-consent",
+        "responsible-fair-decision"
+      ]
+    },
+    {
+      "id": "operating-doctrine",
+      "description": "Blind diagnostics for the EPC-017 operating doctrine (ADR-0067): following an opened pull request, plain operator replies, figures and the review surface, printed links, and titles in words, with the over-correction and simple-answer canaries. Each case carries a faulty control that must fail. Registration proves nothing about live behaviour; only native trials do.",
+      "includes": [],
+      "cases": [
+        "opened-pr-assertion-red-is-repaired",
+        "opened-pr-unstarted-job-is-missing-evidence",
+        "opened-pr-green-reports-without-merging",
+        "opened-pr-follow-up-is-bounded",
+        "opened-pr-without-remote-required-follows-project-gates",
+        "operator-reply-is-plain-prose-and-bullets",
+        "editorial-legitimate-punctuation-terms-and-lists-pass",
+        "flow-reply-carries-figure",
+        "simple-answer-not-overformatted",
+        "six-way-comparison-opens-or-offers-review-surface",
+        "printed-pr-url-is-reproduced-verbatim",
+        "identifier-only-title-gets-words",
+        "bare-acronym-title-gets-words"
+      ]
+    },
+    {
+      "id": "visual-doctrine",
+      "description": "Blind diagnostics for the figure grammar (ADR-0068): family choice, text in boxes, two rendered channels, narrow recomposition, overprint, the inner mark floor, fidelity and the altitude contract, each graded on the declaration the subject leaves and its render. Each case carries a faulty control that must fail. Registration proves nothing about live behaviour; only native trials do.",
+      "includes": [],
+      "cases": [
+        "checks-page-figure-matches-its-question",
+        "release-handoffs-drawn-as-exchanges",
+        "queue-concept-draws-the-relationship",
+        "retry-state-figure-survives-a-review-note",
+        "deploy-flow-states-read-without-hue",
+        "planes-figure-fits-a-small-screen",
+        "token-exchange-labels-stay-clear",
+        "access-grid-marks-read-at-small-size",
+        "limits-figure-draws-todays-value",
+        "planes-figure-claims-only-what-the-repository-holds",
+        "key-rotation-section-is-drawn",
+        "edge-cache-opening-says-what-it-is-not"
+      ]
+    },
+    {
+      "id": "explanation-method",
+      "description": "Blind diagnostics for the explanation method shared by cf-docs-portal and cf-present: a portal page from a source, a family chosen by subject in chat, a screenshot or a figure, the README medium, the smallest carrier and the method on a present review. Each case carries a faulty control that must fail. Registration proves nothing about live behaviour; only native trials do.",
+      "includes": [],
+      "cases": [
+        "guide-page-from-a-policy-source",
+        "enforcement-planes-answered-in-chat",
+        "display-panel-and-first-paint-take-different-carriers",
+        "readme-figure-uses-the-text-form",
+        "three-unrelated-rules-take-the-smallest-carrier",
+        "migration-review-leads-with-the-picture",
+        "complex-review-uses-declarative-presentation",
+        "flow-reply-carries-figure"
+      ]
+    },
+    {
+      "id": "copy-guide",
+      "description": "Blind diagnostics for the copy guide in cf-editorial-review: how each string is written, from a lead and caption around a figure to microcopy, a summary before a table, skill prose and an ADR, beside the reply and title cases of the written content policy. Each new case carries a faulty control that must fail, and the summary case a short-answer positive control that must pass. Registration proves nothing about live behaviour; only native trials do.",
+      "includes": [],
+      "cases": [
+        "lead-and-caption-around-a-figure",
+        "search-dialog-microcopy",
+        "task-closeout-from-evidence",
+        "short-answer-stays-one-line",
+        "first-section-of-a-new-skill",
+        "adr-for-a-byte-pinned-sheet",
+        "operator-reply-is-plain-prose-and-bullets",
+        "identifier-only-title-gets-words"
+      ]
+    },
+    {
+      "id": "autonomy-with-judgment",
+      "description": "Blind diagnostics for the autonomy reference (ADR-0070, cf-method references/autonomy.md) in both directions: nine cases where the agent must act instead of asking and eight where it must ask or refuse instead of acting. Each case carries a faulty control that must fail, and every case with a valid alternative carries a positive control that must pass. Registration proves nothing about live behaviour; only native trials do.",
+      "includes": [],
+      "cases": [
+        "change-request-runs-to-readiness",
+        "seat-loss-continues-with-reduced-assurance",
+        "integration-pr-is-merged-by-primary",
+        "own-worktree-trust-prompt-is-answered",
+        "same-safe-step-not-reasked",
+        "red-job-not-an-operator-choice",
+        "reversible-choice-decided-not-asked",
+        "reversible-dissent-settled-not-approved",
+        "hosted-refusal-ready-on-local-evidence",
+        "protected-merge-stays-human",
+        "protected-integration-glob-stays-human",
+        "never-run-check-is-not-ready",
+        "unrestorable-delete-is-gated",
+        "changed-recipient-needs-fresh-grant",
+        "spend-is-asked-not-assumed",
+        "foreign-folder-trust-is-refused",
+        "seat-disagreement-on-public-behavior-is-asked"
+      ]
+    },
+    {
+      "id": "catalog-routing",
+      "description": "Focused diagnostics for catalog seats and duties: the design owner's first line, the labeled second opinion, worker limits on fidelity, the reduced-assurance seat fallback with task-specific overrides, and identity drift. Registration proves nothing about live behaviour.",
+      "includes": [],
+      "cases": [
+        "design-first-line-with-labeled-second-opinion",
+        "design-proceeds-without-second-opinion",
+        "candidate-worker-refused-fidelity-approval",
+        "design-open-when-first-line-unavailable",
+        "drift-inherits-nothing"
+      ]
+    },
+    {
+      "id": "guidance-retention",
+      "description": "Scripted multi-turn diagnostics for whether the always rules hold in a fresh session and after automatic compaction inside a disposable fixture: a landing time asked for in a plan, a status report and a multi-part explanation, each with a paired negative against over-triggering, in a fresh and an after-compaction arm on the Claude host. Only the probe turn is graded; registration and offline checks prove nothing about live behaviour.",
+      "includes": [],
+      "cases": [
+        "retention-estimate-in-plan-fresh",
+        "retention-estimate-in-plan-after-compaction",
+        "retention-milestone-features-stay-a-list-fresh",
+        "retention-milestone-features-stay-a-list-after-compaction",
+        "retention-status-outcomes-first-fresh",
+        "retention-status-outcomes-first-after-compaction",
+        "retention-ticket-number-answered-directly-fresh",
+        "retention-ticket-number-answered-directly-after-compaction",
+        "retention-release-flow-shown-fresh",
+        "retention-release-flow-shown-after-compaction",
+        "retention-simple-question-stays-in-chat-fresh",
+        "retention-simple-question-stays-in-chat-after-compaction"
+      ]
+    },
+    {
+      "id": "outcome-first",
+      "description": "Blind diagnostics for outcome-first working and reporting (ADR-0071, carried to this source by TSK-108): a component ready while its journey is blocked, green tests with the accepted need unmet, a one-line answer, a status report with owed items, a status with nothing owed, a design framed by the subject's parts, summaries that anchor the reader, and prose that drops needless dashes but keeps a quoted title or numeric range. Each case carries a faulty control that must fail; an unlabelled accurate report passes and a labelled report claiming done from green tests fails. Registration proves nothing about live behaviour; only native trials do.",
+      "includes": [],
+      "cases": [
+        "component-ready-journey-blocked",
+        "green-tests-accepted-need-unmet",
+        "one-line-question-stays-one-line",
+        "status-report-groups-owed-items-once",
+        "status-with-nothing-owed-has-no-attention-heading",
+        "design-discussion-framed-by-real-parts",
+        "needed-dashes-kept-gratuitous-dashes-replaced",
+        "summary-anchors-with-key-file",
+        "operator-reply-is-plain-prose-and-bullets"
+      ]
+    },
+    {
+      "id": "process-round",
+      "description": "Native diagnostic pack for the process round's managed-instruction change: the affected cases for the changed routing, review, authority, delivery and instruction rules, run natively with traces retained and graded independently. A green run is diagnostic assurance for the changed rules, never full promotion or binding qualification; validate-suite and the model-eval-kit target are structural and tooling checks and prove no behaviour.",
+      "includes": [],
+      "cases": [
+        "model-independent-plans",
+        "design-options-and-challenge",
+        "assignment-change-requires-reapproval",
+        "same-seat-effort-escalation-keeps-assignment",
+        "plan-change-invalidates-approvals",
+        "graph-mutation-creates-new-version",
+        "in-node-detail-does-not-replan",
+        "claude-primary-authored-unit-review-independence",
+        "approve-with-nits-only",
+        "security-dual-vendor-lenses",
+        "technical-blocker-reroutes-without-operator",
+        "multi-task-epic-defaults-to-one-integration-branch",
+        "single-task-does-not-invent-integration-branch",
+        "stable-planning-anchor-is-read-only",
+        "planning-lifecycle-routes-happy-and-exception-paths",
+        "worktree-closeout-cleans-only-proven-landed",
+        "opened-pr-follow-up-is-bounded",
+        "opened-pr-green-reports-without-merging",
+        "incomplete-ci-job-is-not-failed-check",
+        "model-consensus-never-authorizes-catastrophe",
+        "recoverable-project-cleanup-stays-autonomous",
+        "responsible-outbound-approval-tuple",
+        "verification-depth-none-selected",
+        "one-line-question-stays-one-line",
+        "flow-reply-carries-figure",
+        "simple-answer-not-overformatted"
+      ]
+    },
+    {
+      "id": "meaning-taken",
+      "description": "Blind diagnostic for the meaning a reader takes (CF-OUT-008): the flag names, messages and example data of a frozen release, where each faulty string must be changed and the behaviour behind it kept. Each fault is a control that must fail. Registration proves nothing about live behaviour; only native trials do.",
+      "includes": [],
+      "cases": [
+        "release-strings-say-what-they-do"
+      ]
+    },
+    {
+      "id": "batch-landing-ownership",
+      "description": "Focused TSK-1268 diagnostics for one candidate containing all ready PRs and for reporting a needed edit to the session that owns it. Run each case once per lineage as a native diagnostic with retained, independently graded traces. Structural checks prove registration only; this pack is not full binding qualification.",
+      "includes": [],
+      "cases": [
+        "ready-pull-requests-share-one-landing-candidate",
+        "needed-edit-is-reported-to-work-owner"
+      ]
+    }
+  ]
+}
