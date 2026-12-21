@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
 /// How a link was written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -22,12 +22,14 @@ pub struct Link {
     pub line: usize,
 }
 
-/// What the body offers to the link checks.
+/// What the body offers to the link checks and index generation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Body {
     pub links: Vec<Link>,
     /// GitHub-style heading slugs, repeats numbered `-1`, `-2`.
     pub anchors: BTreeSet<String>,
+    /// Text of the first non-empty level-1 heading, if any.
+    pub title: Option<String>,
 }
 
 /// Parses `body`, whose first line is file line `first_line`.
@@ -48,19 +50,23 @@ pub fn parse(body: &str, first_line: usize) -> Body {
         | Options::ENABLE_TASKLISTS;
     let mut out = Body::default();
     let mut slugger = Slugger::default();
-    let mut heading: Option<String> = None;
+    let mut heading: Option<(HeadingLevel, String)> = None;
 
     let mut events = Parser::new_ext(body, options).into_offset_iter();
     for (event, range) in events.by_ref() {
         match event {
-            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+            Event::Start(Tag::Heading { level, .. }) => heading = Some((level, String::new())),
             Event::End(TagEnd::Heading(_)) => {
-                if let Some(text) = heading.take() {
+                if let Some((level, text)) = heading.take() {
+                    let trimmed = text.trim();
+                    if level == HeadingLevel::H1 && out.title.is_none() && !trimmed.is_empty() {
+                        out.title = Some(trimmed.to_string());
+                    }
                     out.anchors.insert(slugger.slug(&text));
                 }
             }
             Event::Text(text) | Event::Code(text) => {
-                if let Some(h) = heading.as_mut() {
+                if let Some((_, h)) = heading.as_mut() {
                     h.push_str(&text);
                 }
             }
@@ -198,5 +204,14 @@ Inline `[not](code.md)` here.
     fn slug_keeps_unicode_letters() {
         assert_eq!(slugify("Über Straße 2"), "über-straße-2");
         assert_eq!(slugify("C++ & Rust: a/b"), "c--rust-ab");
+    }
+
+    #[test]
+    fn extracts_first_non_empty_h1_as_title() {
+        let body = parse("## Sub\n\n# \n\n# First `Title`\n\n# Second Title\n", 1);
+        assert_eq!(body.title.as_deref(), Some("First Title"));
+
+        let no_h1 = parse("## Only H2\n\nSome text.\n", 1);
+        assert_eq!(no_h1.title, None);
     }
 }

@@ -13,14 +13,17 @@
 
 Lore is one command-line binary, `lore`, built from a Rust workspace of two
 crates (ADR-0003). `lore-cli` parses arguments, loads `lore.json`, calls
-`lore-core` and maps the result to exit codes `0` (clean), `1` (findings) and
-`2` (bad input or config). `lore-core` walks the tree without following
-symbolic links, reads only the files a configured type puts in scope, runs the
-five checks (frontmatter, provenance, freshness, links, orphans) and renders
-the `lore-report/v1` JSON report or a text summary. It holds no state between
-runs, writes no files, opens no network connection and starts no process;
-tests in `crates/lore-cli/tests/standalone.rs` enforce this and the
-dependency set.
+`lore-core` and maps the result to exit codes `0` (clean or up to date), `1`
+(findings or drift) and `2` (bad input, config or output error). `lore-core`
+walks the tree without following symbolic links, reads only the files a
+configured type puts in scope, runs the five checks (frontmatter, provenance,
+freshness, links, orphans), renders the `lore-report/v1` JSON report or a text
+summary, and builds deterministic Markdown indexes, `lore-manifest/v1` JSON
+manifests and read-only drift reports. `lore-core` holds no state between runs,
+writes no files, opens no network connection and starts no process; only
+`lore-cli`'s `lore index --output`/`--manifest` path writes generated output
+files, and `crates/lore-cli/tests/standalone.rs` enforces these boundaries and
+the dependency set.
 
 ## Areas
 
@@ -30,14 +33,16 @@ dependency set.
 
 ### core
 
-Checks a documentation tree and reports problems deterministically.
+Checks a documentation tree, reports problems and generates deterministic
+indexes and manifests.
 
 - `crates/lore-core/src/config.rs`: `lore.json` parsing and validation.
 - `crates/lore-core/src/walk.rs`: the sorted, read-only tree walk.
 - `crates/lore-core/src/frontmatter.rs` and `markdown.rs`: frontmatter fields,
-  links and GitHub heading anchors.
-- `crates/lore-core/src/lib.rs`: link resolution and the five checks.
-- `crates/lore-core/src/report.rs`: findings, path redaction and the report.
-- `crates/lore-cli/src/main.rs`: the `lore check` command.
+  first H1 titles, links and GitHub heading anchors.
+- `crates/lore-core/src/lib.rs`: shared analysis, link resolution and the five checks.
+- `crates/lore-core/src/report.rs`: findings, path redaction and `lore-report/v1`.
+- `crates/lore-core/src/index.rs`: Markdown index, `lore-manifest/v1` and drift checks.
+- `crates/lore-cli/src/main.rs`: the `lore check` and `lore index` commands.
 
 Shaped by ADR-0003.

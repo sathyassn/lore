@@ -1,25 +1,32 @@
-//! lore-core: read-only checks for a Markdown documentation tree.
+//! lore-core: read-only checks and index generation for a Markdown tree.
 //!
 //! [`check`] walks a tree, reads the documents its [`Config`] puts in scope,
 //! and returns a [`Report`] of frontmatter, provenance, freshness, link and
-//! orphan findings. It never writes a file, opens a network connection or
-//! runs another program.
+//! orphan findings. [`index::build`] reuses the same validation pipeline to
+//! produce a deterministic Markdown index and `lore-manifest/v1` manifest.
+//! Nothing in `lore-core` writes a file, opens a network connection or runs
+//! another program.
 
 pub mod config;
 pub mod date;
 pub mod frontmatter;
 pub mod glob;
+pub mod index;
 pub mod markdown;
 pub mod report;
 pub mod walk;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use config::{Config, ConfigError, CONFIG_FILE};
 pub use date::Date;
+pub use index::{
+    ArtifactKind, DriftItem, DriftReport, DriftStatus, Index, IndexDoc, IndexOutcome,
+    MANIFEST_SCHEMA,
+};
 pub use report::{Check, Fact, Finding, Paths, Report, TreePath, SCHEMA};
 
 use frontmatter::{FieldValue, Fields, Split};
@@ -58,10 +65,28 @@ struct Doc<'a> {
     full: &'a Path,
     type_index: usize,
     body: Option<Body>,
+    sha256: Option<String>,
+    frontmatter: BTreeMap<String, String>,
+}
+
+pub(crate) struct Analysis {
+    pub report: Report,
+    pub indexed: Vec<IndexDoc>,
 }
 
 /// Runs the five checks on the tree at `root`, as of `as_of`.
 pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputError> {
+    let empty = HashSet::new();
+    Ok(analyze(root, config, as_of, &empty, false)?.report)
+}
+
+pub(crate) fn analyze(
+    root: &Path,
+    config: &Config,
+    as_of: Date,
+    skip_paths: &HashSet<TreePath>,
+    collect_index: bool,
+) -> Result<Analysis, InputError> {
     let root = fs::canonicalize(root)
         .map_err(|e| InputError(format!("cannot open tree {}: {}", root.display(), e.kind())))?;
     if !root.is_dir() {
@@ -77,12 +102,13 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
         ));
     }
 
-    // Files a wikilink may name: everything not excluded. Globs match the
-    // displayed path; identity and lookups use the exact bytes.
+    // Files a wikilink may name: everything not excluded (and not an output
+    // artifact skipped by `lore index`). Globs match the displayed path;
+    // identity and lookups use the exact bytes.
     let candidates: Vec<&walk::File> = tree
         .files
         .iter()
-        .filter(|f| !config.is_excluded(&f.path.display()))
+        .filter(|f| !skip_paths.contains(&f.path) && !config.is_excluded(&f.path.display()))
         .collect();
     let candidate_paths: Vec<&[u8]> = candidates.iter().map(|f| f.path.as_bytes()).collect();
     let mut by_name: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
@@ -98,12 +124,21 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
     let mut docs: Vec<Doc> = Vec::new();
     for file in &candidates {
         if let Some(type_index) = config.type_of(&file.path.display()) {
-            let body = read_document(file, type_index, config, as_of, &mut findings);
+            let parsed = read_document(
+                file,
+                type_index,
+                config,
+                as_of,
+                collect_index,
+                &mut findings,
+            );
             docs.push(Doc {
                 path: &file.path,
                 full: &file.full,
                 type_index,
-                body,
+                body: parsed.body,
+                sha256: parsed.sha256,
+                frontmatter: parsed.frontmatter,
             });
         }
     }
@@ -126,6 +161,16 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
         has_symlinks: !tree.symlinks.is_empty(),
     };
     let mut inbound = vec![false; docs.len()];
+    let mut links_out: Vec<BTreeSet<TreePath>> = if collect_index {
+        vec![BTreeSet::new(); docs.len()]
+    } else {
+        Vec::new()
+    };
+    let mut links_in: Vec<BTreeSet<TreePath>> = if collect_index {
+        vec![BTreeSet::new(); docs.len()]
+    } else {
+        Vec::new()
+    };
     for (index, doc) in docs.iter().enumerate() {
         let Some(body) = &doc.body else { continue };
         let dir = parent(doc.path.as_bytes());
@@ -186,6 +231,10 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
             if let Some(t) = target_doc {
                 if t != index {
                     inbound[t] = true;
+                    if collect_index {
+                        links_out[index].insert(docs[t].path.clone());
+                        links_in[t].insert(doc.path.clone());
+                    }
                 }
             }
         }
@@ -201,11 +250,60 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
     }
 
     findings.sort();
-    Ok(Report {
+    let report = Report {
         as_of,
         documents: docs.len(),
         findings,
-    })
+    };
+
+    let indexed = if collect_index && report.is_clean() {
+        docs.into_iter()
+            .zip(links_out)
+            .zip(links_in)
+            .map(|((doc, out), incoming)| {
+                let headings = doc
+                    .body
+                    .as_ref()
+                    .map(|b| b.anchors.iter().cloned().collect())
+                    .unwrap_or_default();
+                let title = resolve_title(&doc.frontmatter, doc.body.as_ref(), doc.path);
+                IndexDoc {
+                    path: doc.path.clone(),
+                    doc_type: config.types[doc.type_index].name.clone(),
+                    title,
+                    entry_point: config.is_entry_point(&doc.path.display()),
+                    sha256: doc.sha256.unwrap_or_default(),
+                    frontmatter: doc.frontmatter,
+                    headings,
+                    links_out: out.into_iter().collect(),
+                    links_in: incoming.into_iter().collect(),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    Ok(Analysis { report, indexed })
+}
+
+fn resolve_title(
+    frontmatter: &BTreeMap<String, String>,
+    body: Option<&Body>,
+    path: &TreePath,
+) -> String {
+    if let Some(title) = frontmatter
+        .get("title")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return title.to_string();
+    }
+    if let Some(h1) = body.and_then(|b| b.title.as_deref()) {
+        return h1.to_string();
+    }
+    let stem = strip_extension(file_name(path.as_bytes()));
+    TreePath::from_bytes(stem.to_vec()).display().into_owned()
 }
 
 fn link_finding(code: &'static str, doc: &Doc, link: &markdown::Link) -> Finding {
@@ -214,35 +312,48 @@ fn link_finding(code: &'static str, doc: &Doc, link: &markdown::Link) -> Finding
         .with(Fact::Target(link.target.clone()))
 }
 
+#[derive(Default)]
+struct ParsedDocument {
+    body: Option<Body>,
+    sha256: Option<String>,
+    frontmatter: BTreeMap<String, String>,
+}
+
 /// Reads one in-scope document, records its frontmatter, provenance and
-/// freshness findings, and returns its links and anchors.
+/// freshness findings, and returns its parsed body and metadata.
 fn read_document(
     file: &walk::File,
     type_index: usize,
     config: &Config,
     as_of: Date,
+    collect_index: bool,
     findings: &mut Vec<Finding>,
-) -> Option<Body> {
+) -> ParsedDocument {
     let path = &file.path;
     let full = &file.full;
     match fs::metadata(full) {
         Ok(meta) if meta.len() > config.max_file_bytes => {
             findings.push(Finding::new(Check::Input, "file-too-large", path.clone()));
-            return None;
+            return ParsedDocument::default();
         }
         Ok(_) => {}
         Err(_) => {
             findings.push(Finding::new(Check::Input, "unreadable-file", path.clone()));
-            return None;
+            return ParsedDocument::default();
         }
     }
     let Ok(bytes) = fs::read(full) else {
         findings.push(Finding::new(Check::Input, "unreadable-file", path.clone()));
-        return None;
+        return ParsedDocument::default();
+    };
+    let sha256 = if collect_index {
+        Some(index::sha256_hex(&bytes))
+    } else {
+        None
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {
         findings.push(Finding::new(Check::Input, "not-utf8", path.clone()));
-        return None;
+        return ParsedDocument::default();
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
@@ -253,19 +364,28 @@ fn read_document(
                 "missing-frontmatter",
                 path.clone(),
             ));
-            Some(markdown::parse(text, 1))
+            ParsedDocument {
+                body: Some(markdown::parse(text, 1)),
+                sha256,
+                frontmatter: BTreeMap::new(),
+            }
         }
         Split::Unterminated => {
             findings.push(
                 Finding::new(Check::Frontmatter, "malformed-frontmatter", path.clone()).at(1),
             );
-            Some(markdown::parse(text, 1))
+            ParsedDocument {
+                body: Some(markdown::parse(text, 1)),
+                sha256,
+                frontmatter: BTreeMap::new(),
+            }
         }
         Split::Block {
             yaml,
             body_offset,
             body_line,
         } => {
+            let mut frontmatter = BTreeMap::new();
             match frontmatter::parse(yaml) {
                 Ok(fields) => {
                     for dup in &fields.duplicates {
@@ -284,6 +404,13 @@ fn read_document(
                         as_of,
                         findings,
                     );
+                    if collect_index {
+                        for field in fields.fields {
+                            if let FieldValue::Scalar(value) = field.value {
+                                frontmatter.insert(field.key, value);
+                            }
+                        }
+                    }
                 }
                 Err(malformed) => {
                     let mut finding =
@@ -294,7 +421,11 @@ fn read_document(
                     findings.push(finding);
                 }
             }
-            Some(markdown::parse(&text[body_offset..], body_line))
+            ParsedDocument {
+                body: Some(markdown::parse(&text[body_offset..], body_line)),
+                sha256,
+                frontmatter,
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
-//! Lore stands alone: no dependency on other projects, and no code path that
-//! writes files, opens a network connection or starts another program.
+//! Lore stands alone: no dependency on other projects, no network or process
+//! calls anywhere, and `lore-core` stays strictly read-only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ fn dependency_set_is_the_reviewed_one() {
 
 #[test]
 fn sources_have_no_write_network_or_process_calls() {
-    const BANNED: &[&str] = &[
+    const BANNED_CORE: &[&str] = &[
         "fs::write",
         "File::create",
         "OpenOptions",
@@ -111,18 +111,64 @@ fn sources_have_no_write_network_or_process_calls() {
         "process::Command",
         "Command::new",
     ];
-    let mut checked = 0;
-    for dir in ["crates/lore-core/src", "crates/lore-cli/src"] {
-        for entry in fs::read_dir(workspace().join(dir)).expect("source dir") {
-            let path = entry.expect("entry").path();
-            if path.extension().is_some_and(|e| e == "rs") {
-                let text = fs::read_to_string(&path).expect("source");
-                for banned in BANNED {
-                    assert!(!text.contains(banned), "{} uses `{banned}`", path.display());
-                }
-                checked += 1;
+    const BANNED_CLI: &[&str] = &[
+        "File::create",
+        "OpenOptions",
+        "remove_file",
+        "remove_dir",
+        "fs::rename",
+        "fs::copy",
+        "set_permissions",
+        "hard_link",
+        "fs::symlink",
+        "symlink_file",
+        "symlink_dir",
+        "std::net",
+        "TcpStream",
+        "TcpListener",
+        "UdpSocket",
+        "process::Command",
+        "Command::new",
+    ];
+
+    let mut core_checked = 0;
+    for entry in fs::read_dir(workspace().join("crates/lore-core/src")).expect("core src") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let text = fs::read_to_string(&path).expect("core source");
+            for banned in BANNED_CORE {
+                assert!(!text.contains(banned), "{} uses `{banned}`", path.display());
             }
+            core_checked += 1;
         }
     }
-    assert!(checked >= 8, "only {checked} source files scanned");
+    assert!(
+        core_checked >= 8,
+        "only {core_checked} core source files scanned"
+    );
+
+    let mut cli_checked = 0;
+    let mut cli_writes = 0;
+    let mut cli_mkdirs = 0;
+    for entry in fs::read_dir(workspace().join("crates/lore-cli/src")).expect("cli src") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let text = fs::read_to_string(&path).expect("cli source");
+            for banned in BANNED_CLI {
+                assert!(!text.contains(banned), "{} uses `{banned}`", path.display());
+            }
+            cli_writes += text.matches("fs::write").count();
+            cli_mkdirs += text.matches("create_dir").count();
+            cli_checked += 1;
+        }
+    }
+    assert!(cli_checked >= 1, "no cli source files scanned");
+    assert_eq!(
+        cli_writes, 1,
+        "expected exactly one isolated fs::write call in lore-cli"
+    );
+    assert_eq!(
+        cli_mkdirs, 1,
+        "expected exactly one isolated create_dir call in lore-cli"
+    );
 }
