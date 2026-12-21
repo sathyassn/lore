@@ -102,3 +102,46 @@ fn a_non_utf8_tree_and_config_path_are_checked() {
         .stdout
         .starts_with("lore check: 0 findings in 1 document"));
 }
+
+#[test]
+fn distinct_non_utf8_names_keep_distinct_identities() {
+    let root = scratch("non-utf8-names");
+    write(&root, "lore.json", CONFIG);
+    write(&root, "README.md", doc("# Home\n"));
+    // Both names display as `a\u{FFFD}.md` when decoded lossily.
+    let good = joined(&root, b"a\xff.md");
+    if let Err(e) = fs::write(&good, doc("# Good\n")) {
+        eprintln!("skipped: this file system refuses non-UTF-8 names ({e})");
+        return;
+    }
+    fs::write(joined(&root, b"a\xfe.md"), "no frontmatter\n").expect("write");
+
+    // Each file is read from its own name: one has frontmatter, one has not,
+    // and neither is reported unreadable.
+    let out = common::check(&root, &["--format", "json", "--reveal-paths"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    let found = common::codes(&out.stdout);
+    assert_eq!(
+        found,
+        [
+            ("a\\xfe.md", "frontmatter/missing-frontmatter"),
+            ("a\\xfe.md", "orphans/orphan"),
+            ("a\\xff.md", "orphans/orphan"),
+        ]
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+    );
+
+    // Redacted, the two names hash to different identities.
+    let out = common::check(&root, &["--format", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&out.stdout).expect("json");
+    let mut orphans: Vec<&str> = report["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter(|f| f["code"] == "orphan")
+        .map(|f| f["path"].as_str().expect("path"))
+        .collect();
+    orphans.dedup();
+    assert_eq!(orphans.len(), 2, "{}", out.stdout);
+    assert!(orphans.iter().all(|p| p.starts_with("path#")));
+}

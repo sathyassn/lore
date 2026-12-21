@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub use config::{Config, ConfigError, CONFIG_FILE};
 pub use date::Date;
-pub use report::{Check, Fact, Finding, Paths, Report, SCHEMA};
+pub use report::{Check, Fact, Finding, Paths, Report, TreePath, SCHEMA};
 
 use frontmatter::{FieldValue, Fields, Split};
 use markdown::{Body, LinkKind};
@@ -52,8 +52,10 @@ pub fn load_config(path: &Path) -> Result<Config, InputError> {
     Config::parse(text).map_err(|e| InputError(format!("config {}: {e}", path.display())))
 }
 
-struct Doc {
-    path: String,
+struct Doc<'a> {
+    path: &'a TreePath,
+    /// The native path the document was read from.
+    full: &'a Path,
     type_index: usize,
     body: Option<Body>,
 }
@@ -68,18 +70,23 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
     let tree = walk::walk(&root);
     let mut findings = Vec::new();
     for (dir, _reason) in &tree.unreadable {
-        findings.push(Finding::new(Check::Input, "unreadable-directory", dir));
+        findings.push(Finding::new(
+            Check::Input,
+            "unreadable-directory",
+            dir.clone(),
+        ));
     }
 
-    // Files a wikilink may name: everything not excluded.
-    let candidates: Vec<&str> = tree
+    // Files a wikilink may name: everything not excluded. Globs match the
+    // displayed path; identity and lookups use the exact bytes.
+    let candidates: Vec<&walk::File> = tree
         .files
         .iter()
-        .map(String::as_str)
-        .filter(|p| !config.is_excluded(p))
+        .filter(|f| !config.is_excluded(&f.path.display()))
         .collect();
-    let mut by_name: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for &path in &candidates {
+    let candidate_paths: Vec<&[u8]> = candidates.iter().map(|f| f.path.as_bytes()).collect();
+    let mut by_name: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
+    for &path in &candidate_paths {
         let name = file_name(path);
         by_name.entry(name).or_default().push(path);
         let stem = strip_extension(name);
@@ -89,20 +96,21 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
     }
 
     let mut docs: Vec<Doc> = Vec::new();
-    for &path in &candidates {
-        if let Some(type_index) = config.type_of(path) {
-            let body = read_document(&root, path, type_index, config, as_of, &mut findings);
+    for file in &candidates {
+        if let Some(type_index) = config.type_of(&file.path.display()) {
+            let body = read_document(file, type_index, config, as_of, &mut findings);
             docs.push(Doc {
-                path: path.to_string(),
+                path: &file.path,
+                full: &file.full,
                 type_index,
                 body,
             });
         }
     }
-    let doc_index: HashMap<&str, usize> = docs
+    let doc_index: HashMap<&[u8], usize> = docs
         .iter()
         .enumerate()
-        .map(|(i, d)| (d.path.as_str(), i))
+        .map(|(i, d)| (d.path.as_bytes(), i))
         .collect();
 
     let mut resolver = Resolver {
@@ -111,18 +119,20 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
         known: tree
             .files
             .iter()
+            .map(|f| &f.path)
             .chain(tree.dirs.iter())
-            .map(String::as_str)
+            .map(TreePath::as_bytes)
             .collect(),
         has_symlinks: !tree.symlinks.is_empty(),
     };
     let mut inbound = vec![false; docs.len()];
     for (index, doc) in docs.iter().enumerate() {
         let Some(body) = &doc.body else { continue };
-        let dir = parent(&doc.path);
+        let dir = parent(doc.path.as_bytes());
+        let native_dir = doc.full.parent().unwrap_or(&root);
         for link in &body.links {
             let target_doc = match link.kind {
-                LinkKind::Markdown => match resolver.markdown(dir, &link.target) {
+                LinkKind::Markdown => match resolver.markdown(dir, native_dir, &link.target) {
                     Resolved::Skip => None,
                     Resolved::Anchor(fragment) => {
                         if !body.anchors.contains(&fragment) {
@@ -139,7 +149,7 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
                         None
                     }
                     Resolved::File { path, fragment } => {
-                        let target = doc_index.get(path.as_str()).copied();
+                        let target = doc_index.get(path.as_slice()).copied();
                         if let (Some(t), Some(fragment)) = (target, fragment) {
                             if let Some(target_body) = &docs[t].body {
                                 if !target_body.anchors.contains(&fragment) {
@@ -155,7 +165,7 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
                     if name.is_empty() {
                         None
                     } else {
-                        let matches = wiki_matches(name, &by_name, &candidates);
+                        let matches = wiki_matches(name, &by_name, &candidate_paths);
                         match matches.as_slice() {
                             [] => {
                                 findings.push(link_finding("wikilink-unresolved", doc, link));
@@ -182,9 +192,9 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
     }
 
     for (index, doc) in docs.iter().enumerate() {
-        if !inbound[index] && !config.is_entry_point(&doc.path) {
+        if !inbound[index] && !config.is_entry_point(&doc.path.display()) {
             findings.push(
-                Finding::new(Check::Orphans, "orphan", &doc.path)
+                Finding::new(Check::Orphans, "orphan", doc.path.clone())
                     .with(Fact::DocType(config.types[doc.type_index].name.clone())),
             );
         }
@@ -199,7 +209,7 @@ pub fn check(root: &Path, config: &Config, as_of: Date) -> Result<Report, InputE
 }
 
 fn link_finding(code: &'static str, doc: &Doc, link: &markdown::Link) -> Finding {
-    Finding::new(Check::Links, code, &doc.path)
+    Finding::new(Check::Links, code, doc.path.clone())
         .at(link.line)
         .with(Fact::Target(link.target.clone()))
 }
@@ -207,31 +217,31 @@ fn link_finding(code: &'static str, doc: &Doc, link: &markdown::Link) -> Finding
 /// Reads one in-scope document, records its frontmatter, provenance and
 /// freshness findings, and returns its links and anchors.
 fn read_document(
-    root: &Path,
-    path: &str,
+    file: &walk::File,
     type_index: usize,
     config: &Config,
     as_of: Date,
     findings: &mut Vec<Finding>,
 ) -> Option<Body> {
-    let full = root.join(path);
-    match fs::metadata(&full) {
+    let path = &file.path;
+    let full = &file.full;
+    match fs::metadata(full) {
         Ok(meta) if meta.len() > config.max_file_bytes => {
-            findings.push(Finding::new(Check::Input, "file-too-large", path));
+            findings.push(Finding::new(Check::Input, "file-too-large", path.clone()));
             return None;
         }
         Ok(_) => {}
         Err(_) => {
-            findings.push(Finding::new(Check::Input, "unreadable-file", path));
+            findings.push(Finding::new(Check::Input, "unreadable-file", path.clone()));
             return None;
         }
     }
-    let Ok(bytes) = fs::read(&full) else {
-        findings.push(Finding::new(Check::Input, "unreadable-file", path));
+    let Ok(bytes) = fs::read(full) else {
+        findings.push(Finding::new(Check::Input, "unreadable-file", path.clone()));
         return None;
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {
-        findings.push(Finding::new(Check::Input, "not-utf8", path));
+        findings.push(Finding::new(Check::Input, "not-utf8", path.clone()));
         return None;
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -241,12 +251,14 @@ fn read_document(
             findings.push(Finding::new(
                 Check::Frontmatter,
                 "missing-frontmatter",
-                path,
+                path.clone(),
             ));
             Some(markdown::parse(text, 1))
         }
         Split::Unterminated => {
-            findings.push(Finding::new(Check::Frontmatter, "malformed-frontmatter", path).at(1));
+            findings.push(
+                Finding::new(Check::Frontmatter, "malformed-frontmatter", path.clone()).at(1),
+            );
             Some(markdown::parse(text, 1))
         }
         Split::Block {
@@ -258,7 +270,7 @@ fn read_document(
                 Ok(fields) => {
                     for dup in &fields.duplicates {
                         findings.push(
-                            Finding::new(Check::Frontmatter, "duplicate-field", path)
+                            Finding::new(Check::Frontmatter, "duplicate-field", path.clone())
                                 .at(dup.line)
                                 .with(Fact::Field(dup.key.clone())),
                         );
@@ -275,7 +287,7 @@ fn read_document(
                 }
                 Err(malformed) => {
                     let mut finding =
-                        Finding::new(Check::Frontmatter, "malformed-frontmatter", path);
+                        Finding::new(Check::Frontmatter, "malformed-frontmatter", path.clone());
                     if let Some(line) = malformed.line {
                         finding = finding.at(line);
                     }
@@ -289,7 +301,12 @@ fn read_document(
 
 const LAST_REVIEWED: &str = "last_reviewed";
 
-fn check_provenance(path: &str, fields: &Fields, config: &Config, findings: &mut Vec<Finding>) {
+fn check_provenance(
+    path: &TreePath,
+    fields: &Fields,
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
     for required in &config.required {
         let present = match fields.get(required) {
             None | Some(FieldValue::Null | FieldValue::Empty) => false,
@@ -298,7 +315,7 @@ fn check_provenance(path: &str, fields: &Fields, config: &Config, findings: &mut
         };
         if !present {
             findings.push(
-                Finding::new(Check::Provenance, "missing-field", path)
+                Finding::new(Check::Provenance, "missing-field", path.clone())
                     .with(Fact::Field(required.clone())),
             );
         }
@@ -314,7 +331,7 @@ fn check_provenance(path: &str, fields: &Fields, config: &Config, findings: &mut
     };
     if !valid {
         findings.push(
-            Finding::new(Check::Provenance, "invalid-date", path)
+            Finding::new(Check::Provenance, "invalid-date", path.clone())
                 .at(field.line)
                 .with(Fact::Field(LAST_REVIEWED.to_string())),
         );
@@ -322,7 +339,7 @@ fn check_provenance(path: &str, fields: &Fields, config: &Config, findings: &mut
 }
 
 fn check_freshness(
-    path: &str,
+    path: &TreePath,
     fields: &Fields,
     doc_type: &config::DocType,
     config: &Config,
@@ -352,7 +369,7 @@ fn check_freshness(
         return;
     };
     findings.push(
-        Finding::new(Check::Freshness, code, path)
+        Finding::new(Check::Freshness, code, path.clone())
             .at(field.line)
             .with(Fact::DocType(doc_type.name.clone()))
             .with(Fact::LastReviewed(reviewed.to_string()))
@@ -366,9 +383,9 @@ enum Resolved {
     Skip,
     /// `#fragment` in the same document.
     Anchor(String),
-    /// A file or folder inside the tree.
+    /// A file or folder inside the tree, by its exact relative path bytes.
     File {
-        path: String,
+        path: Vec<u8>,
         fragment: Option<String>,
     },
     Escapes,
@@ -381,13 +398,14 @@ struct Resolver<'a> {
     /// Every walked file and folder. A resolved path must be one of these
     /// exactly, so a link whose letter case differs from the file name is
     /// broken on every file system, as it is on a case-sensitive one.
-    known: HashSet<&'a str>,
+    known: HashSet<&'a [u8]>,
     has_symlinks: bool,
 }
 
 impl Resolver<'_> {
-    /// Resolves a Markdown link target written in a document in `dir`.
-    fn markdown(&mut self, dir: &str, raw: &str) -> Resolved {
+    /// Resolves a Markdown link target written in a document in the folder
+    /// `dir` (exact relative bytes), which is `native_dir` on disk.
+    fn markdown(&mut self, dir: &[u8], native_dir: &Path, raw: &str) -> Resolved {
         let target = raw.trim();
         if target.is_empty() || target.starts_with("//") || has_scheme(target) {
             return Resolved::Skip;
@@ -408,15 +426,15 @@ impl Resolver<'_> {
         // A target that leaves the root as written escapes, wherever a
         // symbolic link might happen to lead.
         let absolute = path_text.starts_with('/');
-        let mut parts: Vec<&str> = if absolute || dir.is_empty() {
+        let mut parts: Vec<&[u8]> = if absolute || dir.is_empty() {
             Vec::new()
         } else {
-            dir.split('/').collect()
+            dir.split(|&b| b == b'/').collect()
         };
-        for part in path_text.split('/') {
+        for part in path_text.as_bytes().split(|&b| b == b'/') {
             match part {
-                "" | "." => {}
-                ".." => {
+                b"" | b"." => {}
+                b".." => {
                     if parts.pop().is_none() {
                         return Resolved::Escapes;
                     }
@@ -427,9 +445,9 @@ impl Resolver<'_> {
 
         // With no symbolic link in the tree, the path as written is the
         // physical path, and the walk already lists every file and folder.
+        let written = parts.join(&b'/');
         if !self.has_symlinks {
-            let written = parts.join("/");
-            return if self.known.contains(written.as_str()) {
+            return if self.known.contains(written.as_slice()) {
                 Resolved::File {
                     path: written,
                     fragment,
@@ -443,7 +461,7 @@ impl Resolver<'_> {
         let joined = if absolute {
             self.root.join(path_text.trim_start_matches('/'))
         } else {
-            self.root.join(dir).join(&path_text)
+            native_dir.join(&path_text)
         };
         let resolved = self
             .cache
@@ -456,16 +474,14 @@ impl Resolver<'_> {
                 Ok(rel) => {
                     let path = rel
                         .components()
-                        .map(|c| c.as_os_str().to_string_lossy())
+                        .map(|c| c.as_os_str().as_encoded_bytes())
                         .collect::<Vec<_>>()
-                        .join("/");
+                        .join(&b'/');
                     // On a case-insensitive file system the resolved path
                     // carries the on-disk case; differing only in case from
                     // the path as written means the link breaks elsewhere.
-                    let written = parts.join("/");
-                    let case_only =
-                        path != written && path.to_lowercase() == written.to_lowercase();
-                    if self.known.contains(path.as_str()) && !case_only {
+                    let case_only = path != written && same_ignoring_case(&path, &written);
+                    if self.known.contains(path.as_slice()) && !case_only {
                         Resolved::File { path, fragment }
                     } else {
                         Resolved::Broken
@@ -477,16 +493,20 @@ impl Resolver<'_> {
     }
 }
 
+/// Candidates a wikilink `name` matches. Names are compared as exact bytes,
+/// so a file name that is not valid UTF-8 matches no wikilink text.
 fn wiki_matches<'a>(
     name: &str,
-    by_name: &BTreeMap<&str, Vec<&'a str>>,
-    candidates: &[&'a str],
-) -> Vec<&'a str> {
-    let name = name.trim_start_matches('/');
-    if !name.contains('/') {
+    by_name: &BTreeMap<&[u8], Vec<&'a [u8]>>,
+    candidates: &[&'a [u8]],
+) -> Vec<&'a [u8]> {
+    let name = name.trim_start_matches('/').as_bytes();
+    if !name.contains(&b'/') {
         return by_name.get(name).cloned().unwrap_or_default();
     }
-    let suffix = format!("/{name}");
+    let mut suffix = Vec::with_capacity(name.len() + 1);
+    suffix.push(b'/');
+    suffix.extend_from_slice(name);
     candidates
         .iter()
         .copied()
@@ -495,6 +515,15 @@ fn wiki_matches<'a>(
             *path == name || bare == name || path.ends_with(&suffix) || bare.ends_with(&suffix)
         })
         .collect()
+}
+
+/// Whether two paths differ only in letter case: Unicode case for UTF-8
+/// paths, ASCII case otherwise.
+fn same_ignoring_case(a: &[u8], b: &[u8]) -> bool {
+    match (std::str::from_utf8(a), std::str::from_utf8(b)) {
+        (Ok(a), Ok(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => a.eq_ignore_ascii_case(b),
+    }
 }
 
 fn has_scheme(target: &str) -> bool {
@@ -539,23 +568,29 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+fn file_name(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|&b| b == b'/') {
+        Some(i) => &path[i + 1..],
+        None => path,
+    }
 }
 
-fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
+fn parent(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|&b| b == b'/') {
+        Some(i) => &path[..i],
+        None => b"",
+    }
 }
 
 /// `a.b.md` becomes `a.b`; a name with no dot, or only a leading dot, is kept.
-fn strip_extension(name: &str) -> &str {
-    match name.rfind('.') {
+fn strip_extension(name: &[u8]) -> &[u8] {
+    match name.iter().rposition(|&b| b == b'.') {
         Some(0) | None => name,
         Some(i) => &name[..i],
     }
 }
 
-fn strip_extension_of_path(path: &str) -> &str {
+fn strip_extension_of_path(path: &[u8]) -> &[u8] {
     let name = file_name(path);
     let stem = strip_extension(name);
     &path[..path.len() - (name.len() - stem.len())]
@@ -592,9 +627,25 @@ mod tests {
 
     #[test]
     fn extensions() {
-        assert_eq!(strip_extension("a.b.md"), "a.b");
-        assert_eq!(strip_extension(".hidden"), ".hidden");
-        assert_eq!(strip_extension_of_path("x/y.md"), "x/y");
-        assert_eq!(strip_extension_of_path("x.d/y"), "x.d/y");
+        assert_eq!(strip_extension(b"a.b.md"), b"a.b");
+        assert_eq!(strip_extension(b".hidden"), b".hidden");
+        assert_eq!(strip_extension_of_path(b"x/y.md"), b"x/y");
+        assert_eq!(strip_extension_of_path(b"x.d/y"), b"x.d/y");
+        assert_eq!(file_name(b"x/y.md"), b"y.md");
+        assert_eq!(parent(b"x/y.md"), b"x");
+        assert_eq!(parent(b"y.md"), b"");
+    }
+
+    #[test]
+    fn wikilink_text_never_matches_a_non_utf8_name() {
+        let ff: &[u8] = b"a\xff.md";
+        let mut by_name: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
+        by_name.entry(file_name(ff)).or_default().push(ff);
+        by_name.entry(strip_extension(ff)).or_default().push(ff);
+        for text in ["a\u{FFFD}", "a\u{FFFD}.md", "a\\xff", "a\\xff.md"] {
+            assert!(wiki_matches(text, &by_name, &[ff]).is_empty(), "{text}");
+        }
+        assert!(same_ignoring_case(b"A\xff.md", b"a\xff.md"));
+        assert!(!same_ignoring_case(b"a\xfe.md", b"a\xff.md"));
     }
 }

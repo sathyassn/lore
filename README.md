@@ -79,7 +79,9 @@ The walk never follows symbolic links and skips `.git` folders.
 sorted and findings ordered by path, line, check and code. The same tree and
 `--as-of` give the same bytes. Paths and link targets are shown as
 `path#<first 12 hex digits of SHA-256>`; `--reveal-paths` shows them as
-written, for local use.
+written, for local use. A tree path is hashed and ordered by its exact bytes,
+so file names that are not valid UTF-8 keep distinct identities; revealed,
+each such byte is shown as `\xNN`.
 
 ## Layout
 

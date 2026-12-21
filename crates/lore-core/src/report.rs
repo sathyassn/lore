@@ -1,5 +1,6 @@
 //! Findings and the `lore-report/v1` report.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use serde_json::{json, Map, Value};
@@ -57,11 +58,60 @@ pub enum Fact {
     Matches(usize),
 }
 
+/// A tree-relative path with `/` separators, kept as the exact bytes the
+/// operating system gave for each name.
+///
+/// Identity, order and redaction use these bytes, so two names that differ
+/// only in bytes that are not valid UTF-8 stay two paths. For a UTF-8 path
+/// the bytes are its text, so order and redaction match the text's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TreePath(Vec<u8>);
+
+impl TreePath {
+    /// A path from its exact bytes (`OsStr::as_encoded_bytes` of each name,
+    /// joined with `/`).
+    pub fn from_bytes(bytes: Vec<u8>) -> TreePath {
+        TreePath(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The path as text when it is valid UTF-8.
+    pub fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(&self.0).ok()
+    }
+
+    /// How the path is shown and matched against globs: the text itself when
+    /// it is valid UTF-8, otherwise the valid parts with each other byte
+    /// written as `\xNN`.
+    pub fn display(&self) -> Cow<'_, str> {
+        if let Some(text) = self.as_str() {
+            return Cow::Borrowed(text);
+        }
+        let mut out = String::with_capacity(self.0.len() + 8);
+        for chunk in self.0.utf8_chunks() {
+            out.push_str(chunk.valid());
+            for byte in chunk.invalid() {
+                let _ = write!(out, "\\x{byte:02x}");
+            }
+        }
+        Cow::Owned(out)
+    }
+}
+
+impl From<&str> for TreePath {
+    fn from(text: &str) -> TreePath {
+        TreePath(text.as_bytes().to_vec())
+    }
+}
+
 /// One problem in one file.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {
-    /// Tree-relative path with `/` separators.
-    pub path: String,
+    /// The tree-relative path of the file.
+    pub path: TreePath,
     pub line: Option<usize>,
     pub check: Check,
     pub code: &'static str,
@@ -69,9 +119,9 @@ pub struct Finding {
 }
 
 impl Finding {
-    pub fn new(check: Check, code: &'static str, path: &str) -> Finding {
+    pub fn new(check: Check, code: &'static str, path: impl Into<TreePath>) -> Finding {
         Finding {
-            path: path.to_string(),
+            path: path.into(),
             line: None,
             check,
             code,
@@ -106,11 +156,23 @@ impl Paths {
             Paths::Redacted => redact(text),
         }
     }
+
+    fn show_path(self, path: &TreePath) -> String {
+        match self {
+            Paths::Revealed => path.display().into_owned(),
+            Paths::Redacted => redact_bytes(path.as_bytes()),
+        }
+    }
 }
 
 /// `path#` followed by the first 12 hex digits of the SHA-256 of `text`.
 pub fn redact(text: &str) -> String {
-    let digest = Sha256::digest(text.as_bytes());
+    redact_bytes(text.as_bytes())
+}
+
+/// [`redact`] over exact bytes, for a path that may not be valid UTF-8.
+pub fn redact_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
     let mut out = String::from("path#");
     for byte in &digest[..6] {
         let _ = write!(out, "{byte:02x}");
@@ -147,7 +209,7 @@ impl Report {
                 let mut object = Map::new();
                 object.insert("check".into(), json!(f.check.as_str()));
                 object.insert("code".into(), json!(f.code));
-                object.insert("path".into(), json!(paths.show(&f.path)));
+                object.insert("path".into(), json!(paths.show_path(&f.path)));
                 if let Some(line) = f.line {
                     object.insert("line".into(), json!(line));
                 }
@@ -211,8 +273,8 @@ impl Report {
         let _ = writeln!(out, "{}", counts.join(", "));
         for f in &self.findings {
             let location = match f.line {
-                Some(line) => format!("{}:{line}", paths.show(&f.path)),
-                None => paths.show(&f.path),
+                Some(line) => format!("{}:{line}", paths.show_path(&f.path)),
+                None => paths.show_path(&f.path),
             };
             let mut details = Vec::new();
             for fact in &f.facts {
@@ -246,7 +308,29 @@ fn plural(n: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{redact, redact_bytes, TreePath};
+
+    #[test]
+    fn paths_that_differ_only_in_invalid_bytes_stay_distinct() {
+        let ff = TreePath::from_bytes(b"dir/a\xff.md".to_vec());
+        let fe = TreePath::from_bytes(b"dir/a\xfe.md".to_vec());
+        // A lossy decoding would make both `dir/a\u{FFFD}.md`.
+        assert_eq!(
+            String::from_utf8_lossy(ff.as_bytes()),
+            String::from_utf8_lossy(fe.as_bytes())
+        );
+        assert_ne!(ff, fe);
+        assert!(fe < ff);
+        assert_eq!(ff.display(), "dir/a\\xff.md");
+        assert_eq!(fe.display(), "dir/a\\xfe.md");
+        assert_ne!(redact_bytes(ff.as_bytes()), redact_bytes(fe.as_bytes()));
+        assert_eq!(ff.as_str(), None);
+        // A UTF-8 path keeps its text, order and redaction.
+        let text = TreePath::from("docs/README.md");
+        assert_eq!(text.display(), "docs/README.md");
+        assert_eq!(redact_bytes(text.as_bytes()), redact("docs/README.md"));
+        assert!(TreePath::from("a.md") < TreePath::from("b.md"));
+    }
 
     #[test]
     fn redaction_is_a_stable_twelve_digit_prefix() {
