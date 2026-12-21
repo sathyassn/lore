@@ -1,0 +1,43 @@
+{
+  "as_of": "2026-06-30",
+  "findings": [
+    {
+      "check": "orphans",
+      "code": "orphan",
+      "path": "path#7c623eda7969",
+      "type": "doc"
+    },
+    {
+      "check": "orphans",
+      "code": "orphan",
+      "path": "path#9bff2a3803e9",
+      "type": "doc"
+    },
+    {
+      "check": "orphans",
+      "code": "orphan",
+      "path": "path#bbe254269b95",
+      "type": "doc"
+    },
+    {
+      "check": "orphans",
+      "code": "orphan",
+      "path": "path#498e166c609e",
+      "type": "doc"
+    }
+  ],
+  "paths": "redacted",
+  "schema": "lore-report/v1",
+  "summary": {
+    "by_check": {
+      "freshness": 0,
+      "frontmatter": 0,
+      "input": 0,
+      "links": 0,
+      "orphans": 4,
+      "provenance": 0
+    },
+    "documents": 7,
+    "findings": 4
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "as_of": "2026-06-30",
+  "findings": [],
+  "paths": "redacted",
+  "schema": "lore-report/v1",
+  "summary": {
+    "by_check": {
+      "freshness": 0,
+      "frontmatter": 0,
+      "input": 0,
+      "links": 0,
+      "orphans": 0,
+      "provenance": 0
+    },
+    "documents": 4,
+    "findings": 0
+  }
+}

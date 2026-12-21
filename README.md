@@ -1,32 +1,107 @@
 # Lore
 
-Lore (`docorg`) checks the written record across repositories, bot homes and vaults:
+Lore (`lore`) checks the written record across repositories, bot homes and vaults:
 Markdown and YAML hygiene, provenance, freshness, the link and orphan graph,
 generated indexes, a privacy scanner and structured local search.
 
 Lore is a standalone, lowest-layer tool. It depends on no other project: never on
-CodeFlow, Agent Fleet, the Workstation Kit or cf-acct. Other tools call Lore, never
-the reverse. Its core is deterministic and makes no model calls.
+CodeFlow, Agent Fleet, the Workstation Kit, cf-acct or agent-ops. Other tools
+call Lore, never the reverse. Its core is deterministic and makes no model calls.
 
 ## Status
 
-Bootstrap only. Nothing is built yet.
+Slice 1, `lore check`, is built and under review (TSK-001). Nothing else is
+built yet.
 
-## First slice: `docorg check`
+## First slice: `lore check`
 
-Reads a declared tree, writes no files, and gives a deterministic report.
+Reads a declared tree, writes no files, opens no network connection and gives
+a deterministic report.
 
-- Config: `docorg.json` at the tree root (`types`, `required`, `entry_points`,
-  `exempt_status`); `--as-of <YYYY-MM-DD>` is required in CI.
-- Checks: frontmatter, provenance, freshness, links and orphans.
-- Output: canonical `docorg-report/v1` JSON, a short text summary, and exit `0`
-  clean, `1` findings, `2` bad input or config. Paths are redacted.
+```text
+lore check [PATH] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--reveal-paths]
+```
+
+- `PATH` defaults to the current folder; `--config` defaults to
+  `PATH/lore.json`.
+- `--as-of` defaults to today in UTC. Pass it in CI so results do not change
+  with the calendar.
+- Exit `0` clean, `1` findings, `2` bad input or config (a missing tree, an
+  unreadable or invalid config, a bad argument).
+
+### Config: `lore.json`
+
+```json
+{
+  "types": [
+    {"name": "runbook", "include": ["runbooks/**/*.md"], "max_age_days": 90},
+    {"name": "doc", "include": ["**/*.md"], "max_age_days": 365}
+  ],
+  "exclude": ["drafts/**"],
+  "required": ["owner", "status", "source", "last_reviewed"],
+  "entry_points": ["README.md", "index.md"],
+  "exempt_status": ["archived", "superseded"],
+  "max_file_bytes": 16777216
+}
+```
+
+- `types` (required): an ordered list. The first type whose `include` matches
+  a file owns it; a file no type matches is out of scope, never read and
+  never counted.
+- `exclude`: applied before every type.
+- `required`: frontmatter fields every document needs. Default shown.
+- `entry_points`: documents allowed to have no inbound link. Default
+  `README.md` and `index.md` at the root.
+- `exempt_status`: `status` values the freshness check skips. Default shown.
+- `max_file_bytes`: a larger document is reported as `input/file-too-large`
+  and not read. Default 16 MiB.
+- Unknown keys are errors. Globs match the whole tree-relative path with `/`
+  separators: `*` and `?` stay inside one segment, `**` spans segments, and
+  `[a-z]`, `[!a-z]` and `{a,b}` are supported.
+
+### Checks
+
+| Check | Codes | Rule |
+|---|---|---|
+| frontmatter | `missing-frontmatter`, `malformed-frontmatter`, `duplicate-field` | A YAML mapping between `---` lines at the start of the file (a UTF-8 BOM and CRLF are fine). |
+| provenance | `missing-field`, `invalid-date` | Every `required` field is present and not empty: null, blank text, `[]` and `{}` count as empty. `last_reviewed` is a real `YYYY-MM-DD` date with no time. |
+| freshness | `stale`, `future-date` | `age = as_of - last_reviewed` in whole days. Stale when `age > max_age_days`; equal is fresh. A missing or invalid date is a provenance finding only. `exempt_status` documents are skipped. |
+| links | `broken-link`, `link-escapes-root`, `broken-anchor`, `wikilink-unresolved`, `wikilink-ambiguous` | Inline, image and reference-style links and `[[wikilinks]]`, outside code. URLs with a scheme (`https:`, `mailto:` and so on) are skipped. Relative targets resolve from the document's folder, through symbolic links; a leading `/` means the tree root. `#anchor` must match a GitHub heading slug of the target (repeats take `-1`, `-2`). Letter case must match exactly. Wikilinks match a file name or stem, or a path suffix such as `[[area/topic]]`. |
+| orphans | `orphan` | An in-scope document that is not an entry point and has no inbound link from another in-scope document. Self links do not count. |
+| input | `not-utf8`, `file-too-large`, `unreadable-file`, `unreadable-directory` | A file or folder the check could not read. |
+
+The walk never follows symbolic links and skips `.git` folders.
+
+### Report
+
+`--format json` prints `lore-report/v1`: `schema`, `as_of`, `paths`,
+`summary` (`documents`, `findings`, `by_check`) and `findings`, with keys
+sorted and findings ordered by path, line, check and code. The same tree and
+`--as-of` give the same bytes. Paths and link targets are shown as
+`path#<first 12 hex digits of SHA-256>`; `--reveal-paths` shows them as
+written, for local use. A tree path is hashed and ordered by its exact bytes,
+so file names that are not valid UTF-8 keep distinct identities; revealed,
+each such byte is shown as `\xNN`.
 
 ## Layout
 
-- `crates/`: the Rust workspace crates (planned: `docorg-core`, `docorg-cli`).
+- `crates/`: the Rust workspace crates, `lore-core` and `lore-cli`.
 - `schemas/`: vendored schema snapshots, each with its SHA-256 recorded.
 - `fixtures/`: synthetic test fixtures only.
+
+## Development
+
+Rust 1.88 or later (the workspace `rust-version`, set by the locked
+dependencies).
+
+```text
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+`LORE_BLESS=1 cargo test --test golden` rewrites the golden reports in
+`fixtures/check/`; review the diff before committing it.
 
 ## License
 
