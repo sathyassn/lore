@@ -1,0 +1,11 @@
+id = "ADR-0003"
+uid = "8393bddd-94a1-4f87-b8b0-d6142068bb11"
+kind = "ADR"
+title = "Rust workspace and parser dependencies"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-21T05:08:32Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
