@@ -89,6 +89,9 @@ written, for local use.
 
 ## Development
 
+Rust 1.88 or later (the workspace `rust-version`, set by the locked
+dependencies).
+
 ```text
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
