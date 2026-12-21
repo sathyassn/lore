@@ -10,8 +10,9 @@ call Lore, never the reverse. Its core is deterministic and makes no model calls
 
 ## Status
 
-Slice 1 (`lore check`, TSK-001) and Slice 2 (`lore index`, TSK-002) are built.
-Privacy scanning and structured local search come in later slices.
+Slice 1 (`lore check`, TSK-001), Slice 2 (`lore index`, TSK-002) and Slice 3
+(`lore privacy`, TSK-003) are built. Structured local search comes in a later
+slice.
 
 ## First slice: `lore check`
 
@@ -55,6 +56,9 @@ lore check [PATH] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--r
 - `exempt_status`: `status` values the freshness check skips. Default shown.
 - `max_file_bytes`: a larger document is reported as `input/file-too-large`
   and not read. Default 16 MiB.
+- `privacy` (optional): allowlists for `lore privacy` (`allow_emails`,
+  `allow_private_ips` supporting exact IP, glob or CIDR, and `allow_paths`
+  tree-relative globs).
 - Unknown keys are errors. Globs match the whole tree-relative path with `/`
   separators: `*` and `?` stay inside one segment, `**` spans segments, and
   `[a-z]`, `[!a-z]` and `{a,b}` are supported.
@@ -117,6 +121,46 @@ Canonical sorted-key JSON with `schema` (`lore-manifest/v1`), `summary`
 bytes. Each document entry records `path`, `type`, `title` (frontmatter
 `title`, else first H1 heading, else file stem), `entry_point`, `sha256`,
 top-level scalar `frontmatter`, sorted `headings`, `links_out` and `links_in`.
+
+## Third slice: `lore privacy`
+
+Read-only privacy and secret scanner over Markdown documentation trees. It
+writes no files, never follows symbolic links, skips `.git` directories, and
+never echoes raw matched secret or personal values.
+
+```text
+lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]... [--allow-private-ip RULE]... [--reveal-paths]
+```
+
+- `PATH` defaults to the current folder. When `--config` is passed, or when
+  `PATH/lore.json` exists, `lore privacy` uses its `types`, `exclude`,
+  `max_file_bytes` and optional `privacy` allowlists. When no `lore.json` is
+  present, it scans `**/*.md` and `**/*.markdown`.
+- `--allow-email PATTERN` (repeatable) allows emails matching a
+  case-insensitive glob such as `*@example.com`.
+- `--allow-private-ip RULE` (repeatable) allows private or CGNAT IPv4 literals
+  matching an exact IP, glob or CIDR block such as `10.0.0.0/24`.
+- Exit `0` clean, `1` findings, `2` bad input, flag or config.
+
+### Privacy categories
+
+| Category | Codes | Rule |
+|---|---|---|
+| network | `tailscale-host`, `cgnat-ip`, `rfc1918-ip` | `*.ts.net` hosts, CGNAT `100.64.0.0/10` and RFC 1918 private IPv4 literals (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). |
+| path | `macos-home-path`, `linux-home-path`, `windows-home-path` | Local workstation home paths (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`); placeholders like `<name>` are ignored. |
+| secret | `github-token`, `gitlab-token`, `api-key-sk`, `aws-access-key`, `private-key` | Common token prefixes (`ghp_`, `gho_`, `github_pat_`, `glpat-`, `sk-`, `AKIA`/`ASIA`) and PEM `BEGIN ... PRIVATE KEY` headers. |
+| email | `email-address` | Email addresses not matched by configured or CLI `allow_emails` patterns. |
+| input | `not-utf8`, `file-too-large`, `unreadable-file`, `unreadable-directory` | A file or folder the scanner could not read. |
+
+### Privacy report: `lore-privacy/v1`
+
+`--format json` prints canonical sorted-key `lore-privacy/v1` JSON with
+`schema`, `paths`, `summary` (`files`, `findings`, `by_category`) and
+`findings` ordered by path, line, column, category and code. File paths are
+shown as `path#<sha256-12>` unless `--reveal-paths` is passed. Matched
+sensitive values are always redacted (for example `ghp_[REDACTED]`,
+`[REDACTED].ts.net`, `/Users/[REDACTED]/`, `[REDACTED]@[REDACTED]`), even
+with `--reveal-paths`.
 
 ## Layout
 
