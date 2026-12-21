@@ -1,5 +1,6 @@
 //! `lore`: the command line for lore-core.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,13 +41,16 @@ enum Command {
     Check(Args),
 }
 
-fn parse_args(args: &[String]) -> Result<Command, String> {
+/// Parses the arguments as the operating system gave them. PATH and the
+/// `--config` value are kept as native paths, so a name that is not valid
+/// UTF-8 is used as is; every other flag and value must be text.
+fn parse_args(args: &[OsString]) -> Result<Command, String> {
     let mut iter = args.iter();
-    match iter.next().map(String::as_str) {
-        Some("check") => {}
-        Some("-h" | "--help" | "help") => return Ok(Command::Help),
-        Some("-V" | "--version") => return Ok(Command::Version),
-        Some(other) => return Err(format!("unknown command `{other}`")),
+    match iter.next().map(|a| a.to_str()) {
+        Some(Some("check")) => {}
+        Some(Some("-h" | "--help" | "help")) => return Ok(Command::Help),
+        Some(Some("-V" | "--version")) => return Ok(Command::Version),
+        Some(_) => return Err(format!("unknown command `{}`", args[0].to_string_lossy())),
         None => return Err("missing command".to_string()),
     }
     let mut root: Option<PathBuf> = None;
@@ -55,13 +59,21 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut config = None;
     let mut paths = Paths::Redacted;
     while let Some(arg) = iter.next() {
-        let (flag, inline) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
-            _ => (arg.as_str(), None),
+        let shown = arg.to_string_lossy();
+        let bytes = arg.as_encoded_bytes();
+        // `--flag=value`: the flag must be text; the value is split off at
+        // the first `=`, an ASCII byte, so it keeps its exact bytes.
+        let (flag, inline) = match bytes.iter().position(|&b| b == b'=') {
+            Some(i) if bytes.starts_with(b"--") => {
+                (std::str::from_utf8(&bytes[..i]).ok(), Some(&bytes[i + 1..]))
+            }
+            _ => (arg.to_str(), None),
         };
-        let mut value = |name: &str| -> Result<String, String> {
-            match inline.clone() {
-                Some(v) => Ok(v),
+        let mut value = |name: &str| -> Result<OsString, String> {
+            match inline {
+                Some(v) => {
+                    os_from_bytes(v).ok_or_else(|| format!("{name} value is not valid Unicode"))
+                }
                 None => iter
                     .next()
                     .cloned()
@@ -69,29 +81,37 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             }
         };
         match flag {
-            "-h" | "--help" => return Ok(Command::Help),
-            "--as-of" => {
-                let text = value("--as-of")?;
+            Some("-h" | "--help") => return Ok(Command::Help),
+            Some("--as-of") => {
+                let raw = value("--as-of")?;
+                let text = raw.to_string_lossy();
                 as_of = Some(
-                    Date::parse_iso(&text)
+                    raw.to_str()
+                        .and_then(Date::parse_iso)
                         .ok_or_else(|| format!("--as-of `{text}` is not a YYYY-MM-DD date"))?,
                 );
             }
-            "--format" => {
-                format = match value("--format")?.as_str() {
-                    "text" => Format::Text,
-                    "json" => Format::Json,
-                    other => return Err(format!("--format `{other}` is not text or json")),
+            Some("--format") => {
+                let raw = value("--format")?;
+                format = match raw.to_str() {
+                    Some("text") => Format::Text,
+                    Some("json") => Format::Json,
+                    _ => {
+                        return Err(format!(
+                            "--format `{}` is not text or json",
+                            raw.to_string_lossy()
+                        ))
+                    }
                 };
             }
-            "--config" => config = Some(PathBuf::from(value("--config")?)),
-            "--reveal-paths" if inline.is_none() => paths = Paths::Revealed,
-            _ if arg.starts_with('-') && arg != "-" => {
-                return Err(format!("unknown option `{arg}`"))
+            Some("--config") => config = Some(PathBuf::from(value("--config")?)),
+            Some("--reveal-paths") if inline.is_none() => paths = Paths::Revealed,
+            _ if bytes.starts_with(b"-") && bytes != b"-" => {
+                return Err(format!("unknown option `{shown}`"))
             }
             _ => {
                 if root.is_some() {
-                    return Err(format!("unexpected argument `{arg}`"));
+                    return Err(format!("unexpected argument `{shown}`"));
                 }
                 root = Some(PathBuf::from(arg));
             }
@@ -104,6 +124,20 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         config,
         paths,
     }))
+}
+
+/// The value after `--flag=`, from its exact bytes.
+#[cfg(unix)]
+fn os_from_bytes(bytes: &[u8]) -> Option<OsString> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(std::ffi::OsStr::from_bytes(bytes).to_os_string())
+}
+
+/// The value after `--flag=`. Elsewhere only a value that is valid UTF-8 can
+/// be rebuilt safely from its bytes.
+#[cfg(not(unix))]
+fn os_from_bytes(bytes: &[u8]) -> Option<OsString> {
+    std::str::from_utf8(bytes).ok().map(OsString::from)
 }
 
 fn run(args: Args) -> Result<(String, bool), String> {
@@ -119,7 +153,9 @@ fn run(args: Args) -> Result<(String, bool), String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `args_os`, not `args`: `args` panics on an argument that is not valid
+    // Unicode, and a tree or config path may be one.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let command = match parse_args(&args) {
         Ok(command) => command,
         Err(message) => {
