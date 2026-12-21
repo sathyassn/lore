@@ -1,0 +1,11 @@
+id = "TSK-002"
+uid = "88c2ac8e-072c-4bea-bb41-397d8cc03963"
+kind = "TSK"
+title = "Slice 2: lore index, deterministic index and manifest generation"
+issuer = "admit:26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-21T18:02:18Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
