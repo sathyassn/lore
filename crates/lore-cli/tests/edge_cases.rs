@@ -114,6 +114,39 @@ fn non_utf8_document_is_reported_and_the_rest_still_checked() {
 }
 
 #[test]
+fn empty_lists_and_mappings_are_missing_fields() {
+    let root = scratch("empty-collections");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[empty](empty.md) [full](full.md)\n"),
+    );
+    write(
+        &root,
+        "empty.md",
+        "---\nowner: []\nstatus: active\nsource: {}\nlast_reviewed: 2026-06-01\n---\n# Empty\n",
+    );
+    write(
+        &root,
+        "full.md",
+        "---\nowner: [docs-team]\nstatus: active\nsource: {repo: synthetic}\nlast_reviewed: 2026-06-01\n---\n# Full\n",
+    );
+    let out = check(&root, &["--reveal-paths"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        [
+            "empty.md provenance/missing-field field=owner",
+            "empty.md provenance/missing-field field=source",
+        ],
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
 fn bom_and_crlf_documents_parse_cleanly() {
     let root = scratch("bom-crlf");
     write(&root, "lore.json", CONFIG);

@@ -85,7 +85,9 @@ pub enum FieldValue {
     Null,
     /// A scalar's text, as written once quotes are removed.
     Scalar(String),
-    /// A list, a mapping or an alias.
+    /// An empty list or mapping: `[]` or `{}`.
+    Empty,
+    /// A list or mapping with at least one entry, or an alias.
     Complex,
 }
 
@@ -151,6 +153,8 @@ struct Receiver {
     expect_key: bool,
     key: Option<(String, usize)>,
     seen: BTreeSet<String>,
+    /// While inside a field's list or mapping: whether it has had no entry.
+    nested_empty: bool,
     fields: Fields,
     problem: Option<(&'static str, usize)>,
 }
@@ -204,13 +208,26 @@ impl MarkedEventReceiver for Receiver {
                 self.record(value);
             }
             (1, Event::Alias(_)) => self.record(FieldValue::Complex),
+            // A field's list or mapping is recorded when it closes, once it
+            // is known whether it had any entry.
             (1, Event::MappingStart(..) | Event::SequenceStart(..)) => {
-                self.record(FieldValue::Complex);
                 self.depth = 2;
+                self.nested_empty = true;
             }
-            (_, Event::MappingStart(..) | Event::SequenceStart(..)) => self.depth += 1,
+            (2, Event::MappingEnd | Event::SequenceEnd) => {
+                self.depth = 1;
+                self.record(if self.nested_empty {
+                    FieldValue::Empty
+                } else {
+                    FieldValue::Complex
+                });
+            }
+            (_, Event::MappingStart(..) | Event::SequenceStart(..)) => {
+                self.nested_empty = false;
+                self.depth += 1;
+            }
             (_, Event::MappingEnd | Event::SequenceEnd) => self.depth -= 1,
-            (_, Event::Scalar(..) | Event::Alias(_)) => {}
+            (_, Event::Scalar(..) | Event::Alias(_)) => self.nested_empty = false,
         }
     }
 }
@@ -258,6 +275,26 @@ mod tests {
         assert_eq!(fields.duplicates[0].key, "owner");
         assert_eq!(fields.duplicates[0].line, 4);
         assert_eq!(fields.fields[0].line, 2);
+    }
+
+    #[test]
+    fn empty_and_non_empty_collections_differ() {
+        let fields = parse(
+            "a: []\nb: {}\nc: [x]\nd: {k: v}\ne:\n  - x\nf: [[]]\ng: [~]\nh: !!seq []\nlast: 1\n",
+        )
+        .unwrap();
+        assert_eq!(fields.get("a"), Some(&FieldValue::Empty));
+        assert_eq!(fields.get("b"), Some(&FieldValue::Empty));
+        assert_eq!(fields.get("c"), Some(&FieldValue::Complex));
+        assert_eq!(fields.get("d"), Some(&FieldValue::Complex));
+        assert_eq!(fields.get("e"), Some(&FieldValue::Complex));
+        assert_eq!(fields.get("f"), Some(&FieldValue::Complex));
+        assert_eq!(fields.get("g"), Some(&FieldValue::Complex));
+        assert_eq!(fields.get("h"), Some(&FieldValue::Empty));
+        assert_eq!(fields.get("last"), Some(&FieldValue::Scalar("1".into())));
+        let keys: Vec<&str> = fields.fields.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "c", "d", "e", "f", "g", "h", "last"]);
+        assert_eq!(fields.fields[4].line, 6);
     }
 
     #[test]

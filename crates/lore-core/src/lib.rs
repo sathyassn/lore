@@ -292,7 +292,7 @@ const LAST_REVIEWED: &str = "last_reviewed";
 fn check_provenance(path: &str, fields: &Fields, config: &Config, findings: &mut Vec<Finding>) {
     for required in &config.required {
         let present = match fields.get(required) {
-            None | Some(FieldValue::Null) => false,
+            None | Some(FieldValue::Null | FieldValue::Empty) => false,
             Some(FieldValue::Scalar(s)) => !s.trim().is_empty(),
             Some(FieldValue::Complex) => true,
         };
@@ -307,7 +307,7 @@ fn check_provenance(path: &str, fields: &Fields, config: &Config, findings: &mut
         return;
     };
     let valid = match &field.value {
-        FieldValue::Null => return,
+        FieldValue::Null | FieldValue::Empty => return,
         FieldValue::Scalar(s) if s.trim().is_empty() => return,
         FieldValue::Scalar(s) => Date::parse_iso(s).is_some(),
         FieldValue::Complex => false,
