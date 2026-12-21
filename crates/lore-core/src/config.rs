@@ -5,6 +5,7 @@ use std::fmt;
 use serde_json::{Map, Value};
 
 use crate::glob::Glob;
+use crate::privacy::{IpAllowRule, PrivacyOptions};
 
 /// The file name lore reads at the tree root.
 pub const CONFIG_FILE: &str = "lore.json";
@@ -20,6 +21,14 @@ pub struct DocType {
     pub max_age_days: u32,
 }
 
+/// Optional privacy scanner allowlists configured in `lore.json`.
+#[derive(Clone, Debug, Default)]
+pub struct PrivacyConfig {
+    pub allow_emails: Vec<Glob>,
+    pub allow_private_ips: Vec<IpAllowRule>,
+    pub allow_paths: Vec<Glob>,
+}
+
 /// The parsed and validated configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -31,6 +40,7 @@ pub struct Config {
     pub entry_points: Vec<Glob>,
     pub exempt_status: Vec<String>,
     pub max_file_bytes: u64,
+    pub privacy: PrivacyConfig,
 }
 
 /// A configuration the tool cannot use.
@@ -56,8 +66,10 @@ const TOP_KEYS: &[&str] = &[
     "entry_points",
     "exempt_status",
     "max_file_bytes",
+    "privacy",
 ];
 const TYPE_KEYS: &[&str] = &["name", "include", "max_age_days"];
+const PRIVACY_KEYS: &[&str] = &["allow_emails", "allow_private_ips", "allow_paths"];
 
 impl Config {
     /// Parses and validates the text of a `lore.json` file.
@@ -149,6 +161,10 @@ impl Config {
             Some(_) => return err("`max_file_bytes` must be a number"),
             None => DEFAULT_MAX_FILE_BYTES,
         };
+        let privacy = match top.get("privacy") {
+            Some(value) => parse_privacy(value)?,
+            None => PrivacyConfig::default(),
+        };
 
         Ok(Config {
             types,
@@ -157,6 +173,7 @@ impl Config {
             entry_points,
             exempt_status,
             max_file_bytes,
+            privacy,
         })
     }
 
@@ -220,6 +237,42 @@ fn globs(value: &Value, where_: &str) -> Result<Vec<Glob>, ConfigError> {
         .collect()
 }
 
+fn parse_privacy(value: &Value) -> Result<PrivacyConfig, ConfigError> {
+    let Value::Object(object) = value else {
+        return err("`privacy` must be an object");
+    };
+    reject_unknown(object, PRIVACY_KEYS, "privacy")?;
+    let allow_emails = match object.get("allow_emails") {
+        Some(v) => strings(v, "privacy.allow_emails")?
+            .iter()
+            .map(|s| {
+                PrivacyOptions::parse_email_pattern(s)
+                    .map_err(|e| ConfigError(format!("`privacy.allow_emails`: {e}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    let allow_private_ips = match object.get("allow_private_ips") {
+        Some(v) => strings(v, "privacy.allow_private_ips")?
+            .iter()
+            .map(|s| {
+                PrivacyOptions::parse_ip_rule(s)
+                    .map_err(|e| ConfigError(format!("`privacy.allow_private_ips`: {e}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    let allow_paths = match object.get("allow_paths") {
+        Some(v) => globs(v, "privacy.allow_paths")?,
+        None => Vec::new(),
+    };
+    Ok(PrivacyConfig {
+        allow_emails,
+        allow_private_ips,
+        allow_paths,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::Config;
@@ -269,6 +322,11 @@ mod tests {
                           {"name": "a", "include": ["*.md"], "max_age_days": 1}]}"#,
             r#"{"types": [], "required": "owner"}"#,
             r#"{"types": [], "max_file_bytes": 0}"#,
+            r#"{"types": [], "privacy": []}"#,
+            r#"{"types": [], "privacy": {"extra": []}}"#,
+            r#"{"types": [], "privacy": {"allow_emails": ["a/b@example.com"]}}"#,
+            r#"{"types": [], "privacy": {"allow_private_ips": ["10.0.0.0/33"]}}"#,
+            r#"{"types": [], "privacy": {"allow_paths": ["[bad"]}}"#,
         ] {
             assert!(Config::parse(bad).is_err(), "{bad:?} should be rejected");
         }
