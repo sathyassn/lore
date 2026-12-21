@@ -304,6 +304,12 @@ impl DriftReport {
 pub fn check_drift(targets: &[(ArtifactKind, PathBuf, String)]) -> Result<DriftReport, InputError> {
     let mut items = Vec::with_capacity(targets.len());
     for (kind, target, expected) in targets {
+        if is_symlink_path(target) {
+            return Err(InputError(format!(
+                "refusing symbolic link output {}",
+                target.display()
+            )));
+        }
         let status = match fs::read(target) {
             Ok(actual) => {
                 if actual == expected.as_bytes() {
@@ -435,14 +441,34 @@ fn escape_link_label(text: &str) -> String {
     out
 }
 
+fn is_symlink_path(path: &Path) -> bool {
+    let mut cleaned = PathBuf::new();
+    for component in path.components() {
+        cleaned.push(component.as_os_str());
+    }
+    cleaned
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
 fn encode_markdown_destination(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
-    for byte in path.as_bytes() {
-        match *byte {
-            b' ' | b'(' | b')' | b'<' | b'>' | b'\\' | b'%' | b'#' | b'?' => {
+    for &byte in path.as_bytes() {
+        match byte {
+            b' '
+            | b'('
+            | b')'
+            | b'<'
+            | b'>'
+            | b'\\'
+            | b'%'
+            | b'#'
+            | b'?'
+            | 0x00..=0x1F
+            | 0x7F..=0xFF => {
                 let _ = write!(out, "%{byte:02X}");
             }
-            _ => out.push(char::from(*byte)),
+            _ => out.push(char::from(byte)),
         }
     }
     out
@@ -580,8 +606,31 @@ mod tests {
             encode_markdown_destination("docs/my guide (v1).md"),
             "docs/my%20guide%20%28v1%29.md"
         );
+        assert_eq!(
+            encode_markdown_destination("docs/café.md"),
+            "docs/caf%C3%A9.md"
+        );
+        assert_eq!(
+            encode_markdown_destination("docs/日本語.md"),
+            "docs/%E6%97%A5%E6%9C%AC%E8%AA%9E.md"
+        );
         assert_eq!(table_cell(None), "-");
         assert_eq!(table_cell(Some("  ")), "-");
         assert_eq!(table_cell(Some("a|b\nc")), "a\\|b c");
+    }
+
+    #[test]
+    fn markdown_renders_non_ascii_paths_without_mojibake() {
+        let doc = sample_doc("docs/café.md", "doc", "Café Guide");
+        let index = Index {
+            type_counts: vec![("doc".into(), 1)],
+            documents: vec![doc],
+            total_links: 0,
+        };
+        let md = index.to_markdown();
+        assert!(
+            md.contains("| [Café Guide](docs/caf%C3%A9.md) | active | docs-team | 2026-06-01 |")
+        );
+        assert!(!md.contains("cafÃ©"), "mojibake found in output: {md}");
     }
 }

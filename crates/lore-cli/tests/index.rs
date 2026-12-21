@@ -675,3 +675,149 @@ fn non_utf8_index_arguments_never_panic() {
     assert!(!out.stderr.contains("panicked"));
     assert!(out.stderr.contains("cannot open tree"), "{}", out.stderr);
 }
+
+#[test]
+fn non_ascii_paths_render_valid_percent_encoded_links() {
+    let root = scratch("index-non-ascii-path");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\nSee [Café](docs/caf%C3%A9.md).\n"),
+    );
+    write(
+        &root,
+        "docs/café.md",
+        doc_reviewed(
+            "2026-06-15",
+            "# Café Guide\n\nBack to [Home](../README.md).\n",
+        ),
+    );
+
+    let out_dir = scratch("index-non-ascii-out").join("dist");
+    let out_str = out_dir.to_str().unwrap();
+
+    let md = index_cmd(&root, &["--format", "markdown"]);
+    assert_eq!(md.code, 0, "{}", md.stderr);
+    assert!(
+        md.stdout
+            .contains("| [Café Guide](docs/caf%C3%A9.md) | active | docs-team | 2026-06-15 |"),
+        "unexpected markdown output:\n{}",
+        md.stdout
+    );
+    assert!(
+        !md.stdout.contains("cafÃ©"),
+        "mojibake in markdown output:\n{}",
+        md.stdout
+    );
+
+    let json_out = index_cmd(&root, &["--format", "json"]);
+    assert_eq!(json_out.code, 0, "{}", json_out.stderr);
+    let parsed: serde_json::Value = serde_json::from_str(&json_out.stdout).expect("valid JSON");
+    assert_eq!(parsed["documents"][1]["path"], "docs/café.md");
+    assert_eq!(parsed["documents"][1]["title"], "Café Guide");
+    assert_eq!(
+        parsed["documents"][0]["links_out"],
+        serde_json::json!(["docs/café.md"])
+    );
+
+    // Generating and immediately checking stays byte-identical and clean.
+    let gen = index_cmd(&root, &["--output", out_str]);
+    assert_eq!(gen.code, 0, "{}", gen.stderr);
+    assert_eq!(
+        fs::read_to_string(out_dir.join("index.md")).unwrap(),
+        md.stdout
+    );
+    let check_ok = index_cmd(&root, &["--output", out_str, "--check"]);
+    assert_eq!(check_ok.code, 0, "{}{}", check_ok.stdout, check_ok.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_output_targets_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let root = valid_tree("index-symlink-refusal");
+    let base = scratch("index-symlink-targets");
+    let victim = base.join("victim.txt");
+    fs::write(&victim, "keep-me").unwrap();
+
+    // 1. --output symlink to existing file.
+    let link_md = base.join("link.md");
+    symlink(&victim, &link_md).unwrap();
+    let out = index_cmd(&root, &["--output", link_md.to_str().unwrap()]);
+    assert_eq!(out.code, 2, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-me");
+
+    // 2. --output dangling symlink.
+    let dangling_target = base.join("never-created.md");
+    let dangling_link = base.join("dangling.md");
+    symlink(&dangling_target, &dangling_link).unwrap();
+    let out = index_cmd(&root, &["--output", dangling_link.to_str().unwrap()]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    assert!(!dangling_target.exists());
+
+    // 3. --manifest symlink to existing file.
+    let link_json = base.join("link.json");
+    symlink(&victim, &link_json).unwrap();
+    let out = index_cmd(&root, &["--manifest", link_json.to_str().unwrap()]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-me");
+
+    // 4. --output symlink directory (with and without trailing slash).
+    let real_dir = base.join("real-dir");
+    fs::create_dir_all(&real_dir).unwrap();
+    let link_dir = base.join("link-dir");
+    symlink(&real_dir, &link_dir).unwrap();
+    for arg in [
+        link_dir.to_str().unwrap().to_string(),
+        format!("{}/", link_dir.to_str().unwrap()),
+    ] {
+        let out = index_cmd(&root, &["--output", &arg]);
+        assert_eq!(out.code, 2, "{arg}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("symbolic link"),
+            "{arg}: {}",
+            out.stderr
+        );
+        assert!(!real_dir.join("index.md").exists());
+        assert!(!real_dir.join("manifest.json").exists());
+    }
+
+    // 5. Real --output directory where manifest.json is a symlink -> refuse with no partial write.
+    let partial_dir = base.join("partial-dir");
+    fs::create_dir_all(&partial_dir).unwrap();
+    symlink(&victim, partial_dir.join("manifest.json")).unwrap();
+    let out = index_cmd(&root, &["--output", partial_dir.to_str().unwrap()]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    assert!(!partial_dir.join("index.md").exists());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-me");
+
+    // 6. --check on a symlink target also refuses cleanly.
+    let check_out = index_cmd(&root, &["--output", link_md.to_str().unwrap(), "--check"]);
+    assert_eq!(check_out.code, 2, "{}", check_out.stderr);
+    assert!(check_out.stdout.is_empty());
+    assert!(
+        check_out.stderr.contains("symbolic link"),
+        "{}",
+        check_out.stderr
+    );
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-me");
+
+    // 7. Direct library call lore_core::index::check_drift refuses symlink targets too.
+    let err = lore_core::index::check_drift(&[(
+        lore_core::ArtifactKind::Markdown,
+        link_md.clone(),
+        "expected".into(),
+    )])
+    .expect_err("check_drift must refuse symlink target");
+    assert!(
+        err.to_string().contains("symbolic link"),
+        "unexpected error: {err}"
+    );
+}

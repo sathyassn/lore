@@ -313,6 +313,16 @@ fn ends_with_separator(path: &Path) -> bool {
     bytes.ends_with(b"/") || (cfg!(windows) && bytes.ends_with(b"\\"))
 }
 
+fn is_symlink_path(path: &Path) -> bool {
+    let mut cleaned = PathBuf::new();
+    for component in path.components() {
+        cleaned.push(component.as_os_str());
+    }
+    cleaned
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
 fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     if args.output.is_none() && args.manifest.is_none() {
         if args.check {
@@ -327,6 +337,12 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     let mut manifest_target: Option<PathBuf> = None;
 
     if let Some(out_path) = &args.output {
+        if is_symlink_path(out_path) {
+            return Err(format!(
+                "refusing symbolic link output {}",
+                out_path.display()
+            ));
+        }
         let is_dir = out_path.is_dir() || ends_with_separator(out_path);
         if !is_dir && has_ext_ascii(out_path, &["md", "markdown"]) {
             if args.format == Some(IndexFormat::Json) {
@@ -372,6 +388,12 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     }
 
     if let Some(m_path) = &args.manifest {
+        if is_symlink_path(m_path) {
+            return Err(format!(
+                "refusing symbolic link output {}",
+                m_path.display()
+            ));
+        }
         manifest_target = Some(m_path.clone());
     }
 
@@ -387,6 +409,11 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     }
     if let Some(path) = manifest_target {
         targets.push((ArtifactKind::Manifest, path));
+    }
+    for (_, path) in &targets {
+        if is_symlink_path(path) {
+            return Err(format!("refusing symbolic link output {}", path.display()));
+        }
     }
     Ok(TargetMode::Files(targets))
 }
@@ -500,6 +527,14 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
 /// Writes generated index artifacts requested via `--output` or `--manifest`.
 /// Never called by `lore check`, stdout mode, or `lore index --check`.
 fn write_outputs(rendered: &[(ArtifactKind, PathBuf, String)]) -> Result<(), String> {
+    for (_, path, _) in rendered {
+        if is_symlink_path(path) {
+            return Err(format!(
+                "refusing to write through symbolic link {}",
+                path.display()
+            ));
+        }
+    }
     for (_, path, content) in rendered {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
