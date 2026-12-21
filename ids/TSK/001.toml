@@ -1,0 +1,11 @@
+id = "TSK-001"
+uid = "6c09ad96-26b1-4200-8e75-854103a802b1"
+kind = "TSK"
+title = "Slice 1: lore check, read-only tree check"
+issuer = "admit:26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-21T15:48:09Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
