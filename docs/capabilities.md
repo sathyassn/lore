@@ -29,3 +29,21 @@
 
      One paragraph: what the capability does, from the outside.
 -->
+
+## CAP-001: Read-only tree check
+
+```yaml
+id: CAP-001
+name: Read-only tree check
+area: core
+status: building
+verified_by: []
+epics: []
+adrs: [ADR-0002]
+```
+
+`lore check` reads a declared Markdown tree and reports frontmatter,
+provenance, freshness, link and orphan problems as a deterministic
+`lore-report/v1` JSON report or a short text summary, with paths redacted by
+default. It writes no files and makes no network or model calls. Built by
+TSK-001.
