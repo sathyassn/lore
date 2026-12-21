@@ -1,0 +1,9 @@
+{
+  "types": [
+    {"name": "note", "include": ["notes/**/*.md"], "max_age_days": 14},
+    {"name": "guide", "include": ["**/*.md"], "max_age_days": 180}
+  ],
+  "required": ["owner", "status", "source", "last_reviewed"],
+  "entry_points": ["README.md"],
+  "exempt_status": ["archived"]
+}

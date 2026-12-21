@@ -1,0 +1,112 @@
+//! The command-line contract: arguments, defaults and exit codes.
+
+mod common;
+
+use common::{check, doc, lore, scratch, write, CONFIG};
+use lore_core::Date;
+
+fn clean_tree(name: &str) -> std::path::PathBuf {
+    let root = scratch(name);
+    write(&root, "lore.json", CONFIG);
+    write(&root, "README.md", doc("# Home\n"));
+    root
+}
+
+#[test]
+fn help_and_version_exit_zero() {
+    for args in [&["--help"][..], &["help"][..], &["check", "--help"][..]] {
+        let out = lore(args);
+        assert_eq!(out.code, 0);
+        assert!(
+            out.stdout.starts_with("usage: lore check"),
+            "{}",
+            out.stdout
+        );
+    }
+    let out = lore(["--version"]);
+    assert_eq!(out.code, 0);
+    assert!(out.stdout.starts_with("lore "));
+}
+
+#[test]
+fn bad_arguments_exit_two() {
+    let root = clean_tree("cli-bad-args");
+    let r = root.to_str().unwrap();
+    for args in [
+        vec![],
+        vec!["lint"],
+        vec!["check", r, "--bogus"],
+        vec!["check", r, "--as-of"],
+        vec!["check", r, "--as-of", "2026-02-30"],
+        vec!["check", r, "--as-of", "2026-06-30T00:00:00Z"],
+        vec!["check", r, "--as-of", "30/06/2026"],
+        vec!["check", r, "--format", "yaml"],
+        vec!["check", r, "second-path"],
+        vec!["check", r, "--reveal-paths=yes"],
+    ] {
+        let out = lore(&args);
+        assert_eq!(out.code, 2, "{args:?}: {}", out.stderr);
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(out.stderr.starts_with("lore: "), "{args:?}: {}", out.stderr);
+    }
+}
+
+#[test]
+fn exit_codes_follow_findings() {
+    let root = clean_tree("cli-exit");
+    assert_eq!(check(&root, &[]).code, 0);
+    write(&root, "orphan.md", doc("# Orphan\n"));
+    assert_eq!(check(&root, &[]).code, 1);
+}
+
+#[test]
+fn inline_values_and_config_override() {
+    let root = scratch("cli-config");
+    write(&root, "README.md", doc("# Home\n"));
+    let config_dir = scratch("cli-config-elsewhere");
+    write(&config_dir, "custom.json", CONFIG);
+    let config = config_dir.join("custom.json");
+    let out = lore([
+        "check".as_ref(),
+        root.as_os_str(),
+        "--as-of=2026-06-30".as_ref(),
+        "--format=json".as_ref(),
+        format!("--config={}", config.display()).as_ref(),
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("\"as_of\": \"2026-06-30\""));
+}
+
+#[test]
+fn as_of_defaults_to_today_in_utc() {
+    let root = clean_tree("cli-today");
+    let before = Date::today_utc().to_string();
+    let out = lore([
+        "check".as_ref(),
+        root.as_os_str(),
+        "--format".as_ref(),
+        "json".as_ref(),
+    ]);
+    let after = Date::today_utc().to_string();
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let report: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    let as_of = report["as_of"].as_str().unwrap();
+    assert!(as_of == before || as_of == after, "{as_of}");
+}
+
+#[test]
+fn path_defaults_to_the_current_folder() {
+    let root = clean_tree("cli-cwd");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["check", "--as-of", "2026-06-30"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("in 1 document "));
+}

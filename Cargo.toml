@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/lore-core", "crates/lore-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.80"
+publish = false
+
+[workspace.dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
+serde_json = "1"
+sha2 = "0.11"
+yaml-rust2 = { version = "0.13", default-features = false }
+
+[profile.release]
+lto = "thin"

@@ -1,8 +1,9 @@
 # Crates
 
-The Rust workspace for Lore lives here. Planned for the first slice:
+The Rust workspace for Lore lives here:
 
-- `docorg-core`: config, tree walk, the five checks and the canonical report.
-- `docorg-cli`: the `docorg check` command.
+- `lore-core`: config, tree walk, the five checks and the canonical report.
+- `lore-cli`: the `lore check` command (binary `lore`).
 
-A CI dependency check keeps every crate free of other projects' crates.
+`crates/lore-cli/tests/standalone.rs` keeps every crate free of other
+projects' crates and holds the reviewed dependency list (ADR-0002).
