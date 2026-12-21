@@ -153,7 +153,7 @@ last_reviewed: 2026-06-01
 Tailscale: https://laptop-01.tail99aa.ts.net/metrics
 CGNAT: 100.77.12.34
 RFC1918: 10.22.33.44 and 172.20.5.6 and 192.168.42.99
-macOS: /Users/sathyadev/projects/lore
+macOS: /Users/alice/projects/lore
 Linux: /home/opsuser/deploy.sh
 Windows: C:\\Users\\winadmin\\secrets.txt
 GitHub: {ghp} {gho} {pat}
@@ -209,7 +209,7 @@ AWS: {aws}
         "10.22.33.44",
         "172.20.5.6",
         "192.168.42.99",
-        "sathyadev",
+        "alice",
         "opsuser",
         "winadmin",
         "alice.personal",
