@@ -234,6 +234,25 @@ fn errors_hide_bad_values_unless_revealed() {
 }
 
 #[test]
+fn reveal_paths_as_the_value_of_an_option_reveals_nothing() {
+    let bad = "--format=/srv/client-folder";
+    let mut wrong = Vec::new();
+    for option in [
+        "--format",
+        "--config",
+        "--allow-email",
+        "--allow-private-ip",
+    ] {
+        let hidden = lore(["privacy", bad, option, "--reveal-paths"]);
+        let revealed = lore(["privacy", bad, option, "x", "--reveal-paths"]);
+        if hidden.stderr.contains("client-folder") || !revealed.stderr.contains("client-folder") {
+            wrong.push(option);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
 fn detects_all_categories_and_never_echoes_raw_secrets() {
     let root = TempDir::new("privacy-all-categories");
     write(&root, "lore.json", CONFIG);

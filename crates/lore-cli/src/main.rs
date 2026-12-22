@@ -1,5 +1,7 @@
 //! `lore`: the command line for lore-core.
 
+mod outputs;
+
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
@@ -7,14 +9,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use lore_core::index::{
-    build as build_index, check_drift, is_generated, resolve_location, tree_relative_path,
-};
+use lore_core::index::{build as build_index, check_drift, is_generated, tree_relative_path};
 use lore_core::privacy::{may_be_private, scan as scan_privacy, show_native_path, show_value};
 use lore_core::{
     check, load_config, load_config_as, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions,
     CONFIG_FILE,
 };
+use outputs::{is_same_file, write_outputs, ONE_FILE};
 
 const USAGE: &str = "\
 usage: lore check [PATH] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--reveal-paths]
@@ -322,13 +323,29 @@ fn parse_index_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Command,
     }))
 }
 
+/// Whether `--reveal-paths` stands among the arguments of `lore privacy` as an
+/// option of its own, not as the value of the option before it.
+fn reveals_paths(mut iter: std::slice::Iter<'_, OsString>) -> bool {
+    while let Some(arg) = iter.next() {
+        match split_flag(arg) {
+            (Some("--reveal-paths"), None) => return true,
+            // Each option of `parse_privacy_args` that takes a value.
+            (Some("--format" | "--config" | "--allow-email" | "--allow-private-ip"), None) => {
+                iter.next();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Command, ParseError> {
     let mut root: Option<PathBuf> = None;
     let mut format = Format::Text;
     let mut config = None;
     let mut options = PrivacyOptions::default();
     // Read ahead, so that an error in an earlier argument follows it too.
-    let paths = if iter.clone().any(|arg| arg == "--reveal-paths") {
+    let paths = if reveals_paths(iter.clone()) {
         Paths::Revealed
     } else {
         Paths::Redacted
@@ -548,28 +565,6 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     Ok(TargetMode::Files(targets))
 }
 
-const ONE_FILE: &str = "--output and --manifest must be different files";
-
-/// Whether two paths lead to one place or to one existing file. It does not
-/// compare spellings: whether two new names are one file is only known once
-/// one of them exists.
-fn is_same_file(a: &Path, b: &Path) -> bool {
-    let place = |p: &Path| resolve_location(p).unwrap_or_else(|| p.to_path_buf());
-    place(a) == place(b) || file_id(a).is_some_and(|id| file_id(b) == Some(id))
-}
-
-/// The device and inode of an existing file, equal for two hard links.
-#[cfg(unix)]
-fn file_id(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_id(_: &Path) -> Option<(u64, u64)> {
-    None
-}
-
 /// Whether an existing file has another hard link, which may be a document.
 #[cfg(unix)]
 fn has_other_links(path: &Path) -> bool {
@@ -582,30 +577,35 @@ fn has_other_links(_: &Path) -> bool {
     false
 }
 
-/// Refuses to write over the config, or over a file in the tree that
-/// `lore index` did not generate. An empty file holds nothing to lose, and an
-/// interrupted run may have left it.
-fn refuse_source_overwrite(
-    targets: &[(ArtifactKind, PathBuf)],
+/// Whether an output exists. Refuses to write over a symbolic link, the
+/// config, or a file in the tree that `lore index` did not generate. An empty
+/// file holds nothing to lose, and an interrupted run may have left it.
+fn may_replace(
+    kind: ArtifactKind,
+    target: &Path,
     canonical_root: &Path,
     config_path: &Path,
-) -> Result<(), String> {
-    for (kind, target) in targets {
-        if !target.is_file() {
-            continue;
-        }
-        let is_source = tree_relative_path(canonical_root, target).is_some()
-            || has_other_links(target)
-            || is_same_file(target, config_path);
-        let replaceable = |content: Vec<u8>| content.is_empty() || is_generated(&content);
-        if is_source && !fs::read(target).is_ok_and(replaceable) {
-            return Err(format!(
-                "refusing to overwrite the {} target: it exists and lore index did not generate it",
-                kind.as_str()
-            ));
-        }
+) -> Result<bool, String> {
+    if is_symlink_path(target) {
+        return Err(format!(
+            "refusing to write through symbolic link {}",
+            target.display()
+        ));
     }
-    Ok(())
+    if !target.is_file() {
+        return Ok(target.exists());
+    }
+    let is_source = tree_relative_path(canonical_root, target).is_some()
+        || has_other_links(target)
+        || is_same_file(target, config_path);
+    let replaceable = |content: Vec<u8>| content.is_empty() || is_generated(&content);
+    if is_source && !fs::read(target).is_ok_and(replaceable) {
+        return Err(format!(
+            "refusing to overwrite the {} target: it exists and lore index did not generate it",
+            kind.as_str()
+        ));
+    }
+    Ok(true)
 }
 
 fn run_check(args: CheckArgs) -> Result<(String, bool), String> {
@@ -686,12 +686,16 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
         return Err(format!("{} is not a directory", canonical_root.display()));
     }
 
+    let check_target = |kind: ArtifactKind, target: &Path| {
+        may_replace(kind, target, &canonical_root, &config_path)
+    };
+    let mut existed = Vec::new();
     let mut exclude_paths = HashSet::new();
     if let TargetMode::Files(targets) = &mode {
-        if !args.check {
-            refuse_source_overwrite(targets, &canonical_root, &config_path)?;
-        }
-        for (_, target) in targets {
+        for (kind, target) in targets {
+            if !args.check {
+                existed.push(check_target(*kind, target)?);
+            }
             if let Some(rel) = tree_relative_path(&canonical_root, target) {
                 exclude_paths.insert(rel);
             }
@@ -751,7 +755,7 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
                 });
             }
 
-            write_outputs(&rendered)?;
+            write_outputs(&rendered, &existed, &check_target)?;
             let count = rendered.len();
             let docs = index.documents.len();
             Ok(IndexRun {
@@ -765,145 +769,6 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
             })
         }
     }
-}
-
-/// Writes generated index artifacts requested via `--output` or `--manifest`.
-/// Never called by `lore check`, stdout mode, or `lore index --check`.
-fn write_outputs(rendered: &[(ArtifactKind, PathBuf, String)]) -> Result<(), String> {
-    for (_, path, _) in rendered {
-        if is_symlink_path(path) {
-            return Err(format!(
-                "refusing to write through symbolic link {}",
-                path.display()
-            ));
-        }
-    }
-    // Only the file system knows which new names are one file, so every name
-    // is reserved before anything is written.
-    let mut reserved = Vec::with_capacity(rendered.len());
-    for (n, (_, path, _)) in rendered.iter().enumerate() {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!(
-                        "cannot create output directory {}: {}",
-                        parent.display(),
-                        e.kind()
-                    )
-                })?;
-            }
-        }
-        match Created::at(path) {
-            Ok((_, reservation)) => reserved.push(Some(reservation)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let mut earlier = rendered[..n].iter();
-                if earlier.any(|(_, other, _)| is_same_file(other, path)) {
-                    return Err(ONE_FILE.to_string());
-                }
-                reserved.push(None);
-            }
-            Err(e) => return Err(cannot_write(path, &e)),
-        }
-    }
-    // Every output is complete before the first one is moved into place.
-    let mut complete = Vec::with_capacity(rendered.len());
-    for (_, path, content) in rendered {
-        complete.push(Unplaced::write(path, content)?);
-    }
-    for (output, reservation) in complete.iter().zip(&mut reserved) {
-        output.place()?;
-        if let Some(reservation) = reservation {
-            reservation.kept = true;
-        }
-    }
-    Ok(())
-}
-
-/// A new file of this run. Dropping it removes the file, unless it is kept or
-/// another file has taken its name since.
-struct Created {
-    path: PathBuf,
-    id: Option<(u64, u64)>,
-    kept: bool,
-}
-
-impl Created {
-    fn at(path: &Path) -> std::io::Result<(fs::File, Created)> {
-        let file = fs::File::create_new(path)?;
-        let created = Created {
-            path: path.to_path_buf(),
-            id: file_id(path),
-            kept: false,
-        };
-        Ok((file, created))
-    }
-}
-
-impl Drop for Created {
-    fn drop(&mut self) {
-        if !self.kept && file_id(&self.path) == self.id {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// A finished output in a temporary file next to its place. Moving it there
-/// is one step for the file system, so its place never holds half a file.
-struct Unplaced {
-    temporary: Created,
-    place: PathBuf,
-}
-
-impl Unplaced {
-    fn write(place: &Path, content: &str) -> Result<Unplaced, String> {
-        let failed = |e: std::io::Error| cannot_write(place, &e);
-        // Moving a file into place asks nothing of the file it replaces, so
-        // check here what writing into that file would have checked.
-        let old = match fs::metadata(place) {
-            Ok(meta) if !meta.is_file() => {
-                return Err(format!("output {} is not a regular file", place.display()));
-            }
-            Ok(meta) => {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(place)
-                    .map_err(failed)?;
-                Some(meta.permissions())
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(failed(e)),
-        };
-
-        let mut n = 0;
-        let (mut file, temporary) = loop {
-            let name = format!(".lore-index-{}-{n}.tmp", std::process::id());
-            match Created::at(&place.with_file_name(name)) {
-                Ok(created) => break created,
-                // An interrupted run with the same process number left it.
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
-                Err(e) => return Err(failed(e)),
-            }
-        };
-        let output = Unplaced {
-            temporary,
-            place: place.to_path_buf(),
-        };
-        // Before the content, so a private file is never readable by others.
-        if let Some(permissions) = old {
-            file.set_permissions(permissions).map_err(failed)?;
-        }
-        file.write_all(content.as_bytes()).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        Ok(output)
-    }
-
-    fn place(&self) -> Result<(), String> {
-        fs::rename(&self.temporary.path, &self.place).map_err(|e| cannot_write(&self.place, &e))
-    }
-}
-
-fn cannot_write(path: &Path, error: &std::io::Error) -> String {
-    format!("cannot write output {}: {}", path.display(), error.kind())
 }
 
 fn plural(n: usize) -> &'static str {

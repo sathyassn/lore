@@ -111,29 +111,16 @@ fn sources_have_no_write_network_or_process_calls() {
         "process::Command",
         "Command::new",
     ];
-    const BANNED_CLI: &[&str] = &[
-        "fs::write",
-        "remove_dir",
-        "fs::copy",
-        "hard_link",
-        "fs::symlink",
-        "symlink_file",
-        "symlink_dir",
-        "std::net",
-        "TcpStream",
-        "TcpListener",
-        "UdpSocket",
-        "process::Command",
-        "Command::new",
-    ];
-    // What `lore index` needs to write an output beside its place and move it
-    // there: each call stands exactly once.
-    const ONCE_IN_CLI: &[&str] = &[
+    // What `write_outputs` needs to write an output beside its place and move
+    // it there: each call stands exactly once in its file, `outputs.rs`, and
+    // nowhere else. For the rest the command line is as read-only as the core.
+    const ONCE_IN_OUTPUTS: &[&str] = &[
         "create_dir",
         "File::create",
         "OpenOptions",
         "set_permissions",
         "fs::rename",
+        "hard_link",
         "remove_file",
     ];
 
@@ -153,25 +140,39 @@ fn sources_have_no_write_network_or_process_calls() {
         "only {core_checked} core source files scanned"
     );
 
-    let mut cli_checked = 0;
-    let mut cli_source = String::new();
+    let mut callers = 0;
+    let mut outputs = None;
     for entry in fs::read_dir(workspace().join("crates/lore-cli/src")).expect("cli src") {
         let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|e| e == "rs") {
-            let text = fs::read_to_string(&path).expect("cli source");
-            for banned in BANNED_CLI {
-                assert!(!text.contains(banned), "{} uses `{banned}`", path.display());
-            }
-            cli_source.push_str(&text);
-            cli_checked += 1;
+        assert!(!path.is_dir(), "{} is not scanned", path.display());
+        let text = fs::read_to_string(&path).expect("cli source");
+        let is_outputs = path.ends_with("outputs.rs");
+        for banned in BANNED_CORE {
+            let allowed = usize::from(is_outputs && ONCE_IN_OUTPUTS.contains(banned));
+            let found = text.matches(banned).count();
+            assert_eq!(found, allowed, "`{banned}` in {}", path.display());
+        }
+        if is_outputs {
+            outputs = Some(text);
+        } else {
+            callers += text.matches("write_outputs(").count();
         }
     }
-    assert!(cli_checked >= 1, "no cli source files scanned");
-    for call in ONCE_IN_CLI {
-        assert_eq!(
-            cli_source.matches(call).count(),
-            1,
-            "expected exactly one isolated {call} call in lore-cli"
-        );
-    }
+    // Only `write_outputs` leads to those calls, and only one place calls it.
+    let outputs = outputs.expect("outputs.rs was scanned");
+    let public: Vec<&str> = outputs
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("pub"))
+        .map(|line| line.split(['(', ':', '=']).next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        public,
+        [
+            "pub const ONE_FILE",
+            "pub fn is_same_file",
+            "pub fn write_outputs"
+        ]
+    );
+    assert_eq!(callers, 1, "calls of write_outputs");
 }
