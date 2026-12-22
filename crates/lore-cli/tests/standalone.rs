@@ -112,16 +112,17 @@ fn sources_have_no_write_network_or_process_calls() {
         "Command::new",
     ];
     // What `write_outputs` needs to write an output beside its place and move
-    // it there: each call stands exactly once in its file, `outputs.rs`, and
-    // nowhere else. For the rest the command line is as read-only as the core.
-    const ONCE_IN_OUTPUTS: &[&str] = &[
-        "create_dir",
-        "File::create",
-        "OpenOptions",
-        "set_permissions",
-        "fs::rename",
-        "hard_link",
-        "remove_file",
+    // it there, and how often each word stands in its file, `outputs.rs`. They
+    // stand nowhere else; for the rest the command line is as read-only as the
+    // core.
+    const IN_OUTPUTS: &[(&str, usize)] = &[
+        ("create_dir", 1),
+        ("File::create", 1),
+        ("OpenOptions", 3), // one function: its type, its value, its mode
+        ("set_permissions", 1),
+        ("fs::rename", 1),
+        ("hard_link", 1),
+        ("remove_file", 1),
     ];
 
     let mut core_checked = 0;
@@ -145,10 +146,23 @@ fn sources_have_no_write_network_or_process_calls() {
     for entry in fs::read_dir(workspace().join("crates/lore-cli/src")).expect("cli src") {
         let path = entry.expect("entry").path();
         assert!(!path.is_dir(), "{} is not scanned", path.display());
-        let text = fs::read_to_string(&path).expect("cli source");
+        let mut text = fs::read_to_string(&path).expect("cli source");
         let is_outputs = path.ends_with("outputs.rs");
+        if is_outputs {
+            // Its unit tests are not part of the command. They come last.
+            let (shipped, tests) = text
+                .split_once("\n#[cfg(test)]\nmod tests {\n")
+                .expect("outputs.rs ends with its unit tests");
+            let outer = |line: &&str| !line.is_empty() && !line.starts_with(' ');
+            assert!(
+                tests.lines().filter(outer).eq(["}"]),
+                "code after the tests"
+            );
+            text = shipped.to_string();
+        }
         for banned in BANNED_CORE {
-            let allowed = usize::from(is_outputs && ONCE_IN_OUTPUTS.contains(banned));
+            let known = IN_OUTPUTS.iter().find(|(word, _)| word == banned);
+            let allowed = known.filter(|_| is_outputs).map_or(0, |(_, n)| *n);
             let found = text.matches(banned).count();
             assert_eq!(found, allowed, "`{banned}` in {}", path.display());
         }
@@ -173,8 +187,7 @@ fn sources_have_no_write_network_or_process_calls() {
             "pub const ONE_FILE",
             "pub fn is_same_file",
             "pub type FileId",
-            "pub fn file_id", // for Unix
-            "pub fn file_id", // for other systems
+            "pub fn file_id",
             "pub fn write_outputs"
         ]
     );

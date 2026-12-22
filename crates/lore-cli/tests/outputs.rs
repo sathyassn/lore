@@ -108,8 +108,51 @@ fn an_output_that_became_another_kind_of_file_is_kept() {
     if !is_pipe || !error.contains("not a regular file") {
         wrong.push(format!("pipe: {error}"));
     }
+    // The link leads to the very file that was checked first.
+    let moved = base.join("moved.txt");
+    let (target, error) = run("link.md", &|path| {
+        fs::rename(path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, path).unwrap();
+    });
+    let is_link = target.symlink_metadata().unwrap().is_symlink();
+    if !is_link || read(&moved) != "old\n" || !error.contains("not a regular file") {
+        wrong.push(format!("link: {error}"));
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!(fs::read_dir(&base).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 5);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_output_is_private_until_it_takes_the_permissions_of_its_target() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = scratch("outputs-permissions");
+    let (first, second) = (base.join("index.md"), base.join("manifest.json"));
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    write(&base, "index.md", "old\n");
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o644)).unwrap();
+    let staged = std::cell::RefCell::new(Vec::new());
+    let check = |_, path: &Path| {
+        for entry in fs::read_dir(&base).unwrap() {
+            let entry = entry.unwrap().path();
+            if entry.extension().is_some_and(|e| e == "tmp") {
+                staged.borrow_mut().push(mode(&entry));
+            }
+        }
+        // The owner closes the file to others while the run goes on.
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        Ok(true)
+    };
+    let rendered = [output(Markdown, &first), output(Manifest, &second)];
+    write_outputs(&rendered, &[Some(file_id(&first)), None], &check).unwrap();
+    assert_eq!(read(&first), "generated\n");
+    assert_eq!(read(&second), "generated\n");
+    // A new output gets what any new file gets here.
+    write(&base, "ordinary.txt", "");
+    let found = (staged.take(), mode(&first), mode(&second));
+    let ordinary = mode(&base.join("ordinary.txt"));
+    assert_eq!(found, (vec![0o600, 0o600], 0o600, ordinary));
 }
 
 #[test]

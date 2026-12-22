@@ -21,14 +21,18 @@ pub fn is_same_file(a: &Path, b: &Path) -> bool {
 pub type FileId = Option<(u64, u64)>;
 
 /// The device and inode of an existing file, equal for two hard links.
-#[cfg(unix)]
 pub fn file_id(path: &Path) -> FileId {
+    fs::metadata(path).ok().and_then(|meta| id_of(&meta))
+}
+
+#[cfg(unix)]
+fn id_of(meta: &fs::Metadata) -> FileId {
     use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    Some((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-pub fn file_id(_: &Path) -> FileId {
+fn id_of(_: &fs::Metadata) -> FileId {
     None
 }
 
@@ -58,8 +62,8 @@ pub fn write_outputs(
                 })?;
             }
         }
-        match Created::at(path, Remove::IfEmpty) {
-            Ok((_, reservation)) => reserved.push(Some(reservation)),
+        match fs::File::create_new(path) {
+            Ok(_) => reserved.push(Some(Created::at(path, Remove::IfEmpty))),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 let mut earlier = rendered[..n].iter();
                 if earlier.any(|(_, other, _)| is_same_file(other, path)) {
@@ -81,14 +85,23 @@ pub fn write_outputs(
     for (n, output) in complete.iter().enumerate() {
         let (kind, path, _) = &rendered[n];
         let reservation = reserved[n].take();
-        let exists = reservation.is_none() && check(*kind, path)?;
-        if exists && writable_file(path)?.is_some() {
-            if existed[n] != Some(file_id(path)) {
-                return Err(format!(
-                    "refusing to overwrite the {} target: it was replaced while lore index ran",
-                    kind.as_str()
-                ));
+        let target = if reservation.is_some() || check(*kind, path)? {
+            writable_file(path)?
+        } else {
+            None
+        };
+        let exists = target.is_some() && reservation.is_none();
+        // The output stays private if nothing is there to take these from.
+        if let Some((id, permissions)) = target {
+            match &reservation {
+                Some(reservation) if reservation.id != id => return Err(appeared(*kind)),
+                None if existed[n] != Some(id) => return Err(replaced(path)),
+                _ => {}
             }
+            let given = output.file.set_permissions(permissions);
+            given.map_err(|e| cannot_write(path, &e))?;
+        }
+        if exists {
             output.replace()?;
         } else {
             drop(reservation);
@@ -108,19 +121,17 @@ enum Remove {
 /// has taken its name since, or it was filled and only an empty one may go.
 struct Created {
     path: PathBuf,
-    id: Option<(u64, u64)>,
+    id: FileId,
     remove: Remove,
 }
 
 impl Created {
-    fn at(path: &Path, remove: Remove) -> std::io::Result<(fs::File, Created)> {
-        let file = fs::File::create_new(path)?;
-        let created = Created {
+    fn at(path: &Path, remove: Remove) -> Created {
+        Created {
             path: path.to_path_buf(),
             id: file_id(path),
             remove,
-        };
-        Ok((file, created))
+        }
     }
 }
 
@@ -137,8 +148,10 @@ impl Drop for Created {
 }
 
 /// A finished output in a temporary file next to its place. Moving it there
-/// is one step for the file system, so its place never holds half a file.
+/// is one step for the file system, so its place never holds half a file. Only
+/// its owner may read it until it takes the permissions of its place.
 struct Unplaced {
+    file: fs::File,
     temporary: Created,
     place: PathBuf,
 }
@@ -146,28 +159,27 @@ struct Unplaced {
 impl Unplaced {
     fn write(place: &Path, content: &str) -> Result<Unplaced, String> {
         let failed = |e: std::io::Error| cannot_write(place, &e);
-        let old = writable_file(place)?;
+        writable_file(place)?;
 
         let mut n = 0;
-        let (mut file, temporary) = loop {
+        let mut output = loop {
             let name = format!(".lore-index-{}-{n}.tmp", std::process::id());
-            match Created::at(&place.with_file_name(name), Remove::Always) {
-                Ok(created) => break created,
+            let path = place.with_file_name(name);
+            match write_options().create_new(true).open(&path) {
+                Ok(file) => {
+                    break Unplaced {
+                        file,
+                        temporary: Created::at(&path, Remove::Always),
+                        place: place.to_path_buf(),
+                    }
+                }
                 // An interrupted run with the same process number left it.
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 100 => n += 1,
                 Err(e) => return Err(failed(e)),
             }
         };
-        let output = Unplaced {
-            temporary,
-            place: place.to_path_buf(),
-        };
-        // Before the content, so a private file is never readable by others.
-        if let Some(permissions) = old {
-            file.set_permissions(permissions).map_err(failed)?;
-        }
-        file.write_all(content.as_bytes()).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
+        output.file.write_all(content.as_bytes()).map_err(failed)?;
+        output.file.sync_all().map_err(failed)?;
         Ok(output)
     }
 
@@ -194,22 +206,39 @@ impl Unplaced {
     }
 }
 
-/// The permissions of the file at `place`, if there is one. Moving a file into
-/// place asks nothing of the file it replaces, so this checks what writing
-/// into that file would have checked.
-fn writable_file(place: &Path) -> Result<Option<fs::Permissions>, String> {
-    match fs::metadata(place) {
-        Ok(meta) if !meta.is_file() => {
-            Err(format!("output {} is not a regular file", place.display()))
-        }
-        Ok(meta) => fs::OpenOptions::new()
-            .write(true)
-            .open(place)
-            .map(|_| Some(meta.permissions()))
-            .map_err(|e| cannot_write(place, &e)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(cannot_write(place, &e)),
+/// Opens a file for writing; one that is new is for its owner alone.
+fn write_options() -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.write(true);
+    options
+}
+
+/// The identity and permissions of the file at `place`, if there is one. A
+/// link is not followed. Moving a file into place asks nothing of the file it
+/// replaces, so this checks what writing into that file would have checked.
+fn writable_file(place: &Path) -> Result<Option<(FileId, fs::Permissions)>, String> {
+    let failed = |e: std::io::Error| cannot_write(place, &e);
+    let seen = match place.symlink_metadata() {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Err(format!("output {} is not a regular file", place.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(failed(e)),
+    };
+    let file = write_options().open(place).map_err(failed)?;
+    let opened = file.metadata().map_err(failed)?;
+    if id_of(&opened) != id_of(&seen) {
+        return Err(replaced(place));
     }
+    Ok(Some((id_of(&opened), opened.permissions())))
+}
+
+fn replaced(place: &Path) -> String {
+    format!(
+        "refusing to overwrite output {}: it was replaced while lore index ran",
+        place.display()
+    )
 }
 
 fn appeared(kind: ArtifactKind) -> String {
@@ -229,13 +258,19 @@ mod tests {
 
     #[test]
     fn a_new_output_is_refused_on_a_disk_that_cannot_link() {
-        let name = format!("lore-cannot-link-{}.md", std::process::id());
-        let place = std::env::temp_dir().join(name);
+        let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let name = format!("lore-cannot-link-{}-{time}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir(&folder).unwrap(); // fails if the folder exists
+        let place = folder.join("index.md");
         let output = Unplaced::write(&place, "generated\n").unwrap();
         let result = output.place_new(ArtifactKind::Markdown, |_, _| {
             Err(ErrorKind::Unsupported.into())
         });
-        assert!(!place.exists(), "the output was moved into place");
+        drop(output);
+        let left = fs::read_dir(&folder).unwrap().count();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, 0, "a file was left or moved into place");
         assert!(result.unwrap_err().contains("hard links"));
     }
 }
