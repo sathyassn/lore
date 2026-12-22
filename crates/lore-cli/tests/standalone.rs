@@ -112,13 +112,9 @@ fn sources_have_no_write_network_or_process_calls() {
         "Command::new",
     ];
     const BANNED_CLI: &[&str] = &[
-        "File::create",
-        "OpenOptions",
-        "remove_file",
+        "fs::write",
         "remove_dir",
-        "fs::rename",
         "fs::copy",
-        "set_permissions",
         "hard_link",
         "fs::symlink",
         "symlink_file",
@@ -129,6 +125,16 @@ fn sources_have_no_write_network_or_process_calls() {
         "UdpSocket",
         "process::Command",
         "Command::new",
+    ];
+    // What `lore index` needs to write an output beside its place and move it
+    // there: each call stands exactly once.
+    const ONCE_IN_CLI: &[&str] = &[
+        "create_dir",
+        "File::create",
+        "OpenOptions",
+        "set_permissions",
+        "fs::rename",
+        "remove_file",
     ];
 
     let mut core_checked = 0;
@@ -148,8 +154,7 @@ fn sources_have_no_write_network_or_process_calls() {
     );
 
     let mut cli_checked = 0;
-    let mut cli_writes = 0;
-    let mut cli_mkdirs = 0;
+    let mut cli_source = String::new();
     for entry in fs::read_dir(workspace().join("crates/lore-cli/src")).expect("cli src") {
         let path = entry.expect("entry").path();
         if path.extension().is_some_and(|e| e == "rs") {
@@ -157,18 +162,16 @@ fn sources_have_no_write_network_or_process_calls() {
             for banned in BANNED_CLI {
                 assert!(!text.contains(banned), "{} uses `{banned}`", path.display());
             }
-            cli_writes += text.matches("fs::write").count();
-            cli_mkdirs += text.matches("create_dir").count();
+            cli_source.push_str(&text);
             cli_checked += 1;
         }
     }
     assert!(cli_checked >= 1, "no cli source files scanned");
-    assert_eq!(
-        cli_writes, 1,
-        "expected exactly one isolated fs::write call in lore-cli"
-    );
-    assert_eq!(
-        cli_mkdirs, 1,
-        "expected exactly one isolated create_dir call in lore-cli"
-    );
+    for call in ONCE_IN_CLI {
+        assert_eq!(
+            cli_source.matches(call).count(),
+            1,
+            "expected exactly one isolated {call} call in lore-cli"
+        );
+    }
 }

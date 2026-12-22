@@ -778,6 +778,8 @@ fn write_outputs(rendered: &[(ArtifactKind, PathBuf, String)]) -> Result<(), Str
             ));
         }
     }
+    // Every output is complete before the first one is moved into place.
+    let mut complete = Vec::with_capacity(rendered.len());
     for (_, path, content) in rendered {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -790,10 +792,79 @@ fn write_outputs(rendered: &[(ArtifactKind, PathBuf, String)]) -> Result<(), Str
                 })?;
             }
         }
-        fs::write(path, content.as_bytes())
-            .map_err(|e| format!("cannot write output {}: {}", path.display(), e.kind()))?;
+        complete.push(Unplaced::write(path, content)?);
+    }
+    for output in &complete {
+        output.place()?;
     }
     Ok(())
+}
+
+/// A finished output in a temporary file next to its place. Moving it there
+/// is one step for the file system, so its place never holds half a file.
+/// Dropping it removes the temporary file if it was not moved.
+struct Unplaced {
+    temporary: PathBuf,
+    place: PathBuf,
+}
+
+impl Unplaced {
+    fn write(place: &Path, content: &str) -> Result<Unplaced, String> {
+        let failed = |e: std::io::Error| cannot_write(place, &e);
+        // Moving a file into place asks nothing of the file it replaces, so
+        // check here what writing into that file would have checked.
+        let old = match fs::metadata(place) {
+            Ok(meta) if !meta.is_file() => {
+                return Err(format!("output {} is not a regular file", place.display()));
+            }
+            Ok(meta) => {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(place)
+                    .map_err(failed)?;
+                Some(meta.permissions())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(failed(e)),
+        };
+
+        let mut n = 0;
+        let (mut file, temporary) = loop {
+            let name = format!(".lore-index-{}-{n}.tmp", std::process::id());
+            let path = place.with_file_name(name);
+            match fs::File::create_new(&path) {
+                Ok(file) => break (file, path),
+                // An interrupted run with the same process number left it.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+                Err(e) => return Err(failed(e)),
+            }
+        };
+        let output = Unplaced {
+            temporary,
+            place: place.to_path_buf(),
+        };
+        // Before the content, so a private file is never readable by others.
+        if let Some(permissions) = old {
+            file.set_permissions(permissions).map_err(failed)?;
+        }
+        file.write_all(content.as_bytes()).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        Ok(output)
+    }
+
+    fn place(&self) -> Result<(), String> {
+        fs::rename(&self.temporary, &self.place).map_err(|e| cannot_write(&self.place, &e))
+    }
+}
+
+impl Drop for Unplaced {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temporary);
+    }
+}
+
+fn cannot_write(path: &Path, error: &std::io::Error) -> String {
+    format!("cannot write output {}: {}", path.display(), error.kind())
 }
 
 fn plural(n: usize) -> &'static str {

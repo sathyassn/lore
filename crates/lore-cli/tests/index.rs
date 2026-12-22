@@ -495,6 +495,90 @@ fn links_of_an_index_in_a_subfolder_resolve_from_that_folder() {
     );
 }
 
+/// The owner shown for README.md, so two runs write different content.
+#[cfg(unix)]
+fn set_owner(root: &Path, owner: &str) {
+    let sections: String = (0..200).map(|n| format!("## Section {n}\n\n")).collect();
+    let text = format!("# Home\n\n[Guide](guide.md) [[plan]]\n\n{sections}");
+    write(root, "README.md", doc(&text).replace("docs-team", owner));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_run_leaves_the_old_file_whole() {
+    let root = valid_tree("index-interrupted");
+    let target = scratch("index-interrupted-out").join("manifest.json");
+    let target_text = target.to_str().unwrap();
+    set_owner(&root, "first-team");
+    let out = index_cmd(&root, &["--manifest", target_text]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let old = fs::read(&target).unwrap();
+
+    // The system kills the run once it writes past the file size limit.
+    set_owner(&root, "second-team");
+    let killed = std::process::Command::new("sh")
+        .args(["-c", "ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_lore"))
+        .args(["index", root.to_str().unwrap(), "--as-of", AS_OF])
+        .args(["--manifest", target_text])
+        .output()
+        .unwrap();
+    assert!(!killed.status.success());
+    assert!(
+        fs::read(&target).unwrap() == old,
+        "the old manifest changed: {} of {} bytes left",
+        fs::metadata(&target).unwrap().len(),
+        old.len()
+    );
+
+    // What the killed run left does not stop the next one.
+    let out = index_cmd(&root, &["--manifest", target_text]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(fs::read_to_string(&target).unwrap().contains("second-team"));
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_are_replaced_only_when_all_are_complete() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = valid_tree("index-replaced");
+    let base = scratch("index-replaced-out");
+    write(&base, "plain.txt", "not a folder\n");
+    let target = base.join("index.md");
+    let target_text = target.to_str().unwrap();
+    set_owner(&root, "first-team");
+    assert_eq!(index_cmd(&root, &["--output", target_text]).code, 0);
+    let mode = |mode| fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
+
+    // The second output cannot be written, so the first stays as it was.
+    set_owner(&root, "second-team");
+    let before = snapshot(&base);
+    let blocked = base.join("plain.txt/manifest.json");
+    let args = [
+        "--output",
+        target_text,
+        "--manifest",
+        blocked.to_str().unwrap(),
+    ];
+    let out = index_cmd(&root, &args);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(snapshot(&base) == before, "a failed run changed a file");
+
+    // A read-only file is not replaced; a private one stays private.
+    mode(0o444);
+    let out = index_cmd(&root, &["--output", target_text]);
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    mode(0o600);
+    let out = index_cmd(&root, &["--output", target_text]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let meta = fs::metadata(&target).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(fs::read_to_string(&target).unwrap().contains("second-team"));
+    // No temporary file is left.
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
+}
+
 #[test]
 fn invalid_tree_is_rejected_and_writes_nothing() {
     let root = scratch("index-invalid");
