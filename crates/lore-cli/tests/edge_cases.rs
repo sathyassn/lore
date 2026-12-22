@@ -273,6 +273,22 @@ fn every_folder_on_the_way_of_a_link_must_exist() {
 }
 
 #[test]
+fn unused_reference_definitions_neither_link_nor_break() {
+    let root = scratch("unused-definitions");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[used][u]\n\n[u]: used.md\n[x]: lonely.md\n[y]: missing.md\n"),
+    );
+    write(&root, "used.md", doc("# Used\n"));
+    write(&root, "lonely.md", doc("# Lonely\n"));
+    let (code, found) = revealed(&root);
+    assert_eq!(code, 1);
+    assert_eq!(found, pairs(&[("lonely.md", "orphans/orphan")]));
+}
+
+#[test]
 fn letter_case_must_match_on_every_file_system() {
     let root = scratch("case");
     write(&root, "lore.json", CONFIG);

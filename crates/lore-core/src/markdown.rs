@@ -36,7 +36,8 @@ pub struct Body {
 ///
 /// Text inside code fences, indented code and inline code is never read as a
 /// link. Reference-style links are read from their definitions, so each
-/// definition is checked once however often it is used.
+/// definition is checked once however often it is used, and one that no link
+/// or image uses is not a link.
 pub fn parse(body: &str, first_line: usize) -> Body {
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(body.match_indices('\n').map(|(i, _)| i + 1))
@@ -51,6 +52,7 @@ pub fn parse(body: &str, first_line: usize) -> Body {
     let mut out = Body::default();
     let mut slugger = Slugger::default();
     let mut heading: Option<(HeadingLevel, String)> = None;
+    let mut used_labels: BTreeSet<String> = BTreeSet::new();
 
     let mut events = Parser::new_ext(body, options).into_offset_iter();
     for (event, range) in events.by_ref() {
@@ -73,18 +75,24 @@ pub fn parse(body: &str, first_line: usize) -> Body {
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
+                id,
                 ..
             })
             | Event::Start(Tag::Image {
                 link_type,
                 dest_url,
+                id,
                 ..
             }) => {
                 let kind = match link_type {
                     LinkType::Inline | LinkType::Autolink => LinkKind::Markdown,
                     LinkType::WikiLink { .. } => LinkKind::Wiki,
-                    // Reference forms come from their definitions below;
-                    // bare e-mail autolinks are never files.
+                    // Reference forms come from their definitions below.
+                    LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => {
+                        used_labels.insert(id.to_string());
+                        continue;
+                    }
+                    // Bare e-mail autolinks are never files.
                     _ => continue,
                 };
                 out.links.push(Link {
@@ -96,10 +104,17 @@ pub fn parse(body: &str, first_line: usize) -> Body {
             _ => {}
         }
     }
-    let mut definitions: Vec<Link> = events
-        .reference_definitions()
+    // Looking each label up lets the parser ignore letter case; two spellings
+    // of one label find the same definition, kept once by its position.
+    let known = events.reference_definitions();
+    let used: BTreeMap<usize, _> = used_labels
         .iter()
-        .map(|(_, def)| Link {
+        .filter_map(|label| known.get(label))
+        .map(|def| (def.span.start, def))
+        .collect();
+    let mut definitions: Vec<Link> = used
+        .values()
+        .map(|def| Link {
             kind: LinkKind::Markdown,
             target: def.dest.to_string(),
             line: line_of(def.span.start),
@@ -183,6 +198,34 @@ Inline `[not](code.md)` here.
                 ("Note", 7, LinkKind::Wiki),
                 ("Other", 7, LinkKind::Wiki),
                 ("docs/ref.md", 18, LinkKind::Markdown),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_used_reference_definitions_are_links() {
+        let text = "\
+[Full text][One  Label], [again][ONE label], [two][], [three], ![pic][four].
+
+`[code][unused]` [^note]
+
+[one label]: one.md
+[TWO]: two.md
+[three]: three.md
+[four]: four.png
+[unused]: unused.md
+[two]: second-definition.md
+
+[^note]: A footnote.
+";
+        let body = parse(text, 1);
+        assert_eq!(
+            targets(&body),
+            vec![
+                ("one.md", 5, LinkKind::Markdown),
+                ("two.md", 6, LinkKind::Markdown),
+                ("three.md", 7, LinkKind::Markdown),
+                ("four.png", 8, LinkKind::Markdown),
             ]
         );
     }
