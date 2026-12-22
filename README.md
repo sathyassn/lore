@@ -165,11 +165,14 @@ lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]
 `schema`, `paths`, `summary` (`files`, `findings`, `by_category`) and
 `findings` ordered by path, line, column, category and code. File paths, also
 in error messages, are shown as `path#<sha256-12>` unless `--reveal-paths` is
-passed. Matched
-sensitive values are always redacted (for example `ghp_[REDACTED]`,
-`[REDACTED].ts.net`, `/Users/[REDACTED]/`, `[REDACTED]@[REDACTED]`), even
-with `--reveal-paths`. A file or folder name that holds such a value stays
-`path#<sha256-12>` inside the revealed path, allowlisted or not.
+passed.
+
+The value of a finding is always redacted (for example `ghp_[REDACTED]`,
+`[REDACTED].ts.net`, `/Users/[REDACTED]/`, `[REDACTED]@[REDACTED]`), even with
+`--reveal-paths`. In a revealed path, a file or folder name stays
+`path#<sha256-12>` when it holds a value of a category above, allowlisted or
+not, or when it follows `Users/` or `home/` at the start of the path. Other
+names are shown as they are, whatever they say.
 
 ## Layout
 

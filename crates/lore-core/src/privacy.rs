@@ -1084,25 +1084,37 @@ pub fn show_native_path(paths: Paths, path: &Path) -> String {
     )
 }
 
-/// A revealed path still hides each file or folder name that holds a private
-/// value, so `--reveal-paths` never prints what the scan would redact.
+/// A revealed path still hides the user name of a home path, and each file or
+/// folder name that holds a private value.
 fn show_path(paths: Paths, path: &TreePath) -> String {
-    match paths {
-        Paths::Revealed => path
-            .as_bytes()
-            .split(|&b| b == b'/')
-            .map(|name| {
-                let shown = TreePath::from_bytes(name.to_vec()).display().into_owned();
-                if holds_private_value(&shown) {
-                    redact_bytes(name)
-                } else {
-                    shown
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("/"),
-        Paths::Redacted => redact_bytes(path.as_bytes()),
+    if paths == Paths::Redacted {
+        return redact_bytes(path.as_bytes());
     }
+    let names: Vec<&[u8]> = path.as_bytes().split(|&b| b == b'/').collect();
+    let mut shown = Vec::with_capacity(names.len());
+    for (i, &name) in names.iter().enumerate() {
+        let text = TreePath::from_bytes(name.to_vec()).display().into_owned();
+        if is_home_user(&names[..i], name) || holds_private_value(&text) {
+            shown.push(redact_bytes(name));
+        } else {
+            shown.push(text);
+        }
+    }
+    shown.join("/")
+}
+
+/// Whether `name` is the user folder of a home path, given the names before
+/// it. The root of the tree counts as the root of the disk, since a copied
+/// home folder may be the tree.
+fn is_home_user(before: &[&[u8]], name: &[u8]) -> bool {
+    let Some((&homes, above)) = before.split_last() else {
+        return false;
+    };
+    let parent = above.last().copied().unwrap_or_default();
+    let starts_a_path = !parent.last().is_some_and(|&b| is_path_left_neighbor(b));
+    let on_a_drive = parent.ends_with(b":") && homes.eq_ignore_ascii_case(b"users");
+    let is_name = !matches!(name, b"" | b"." | b"..");
+    is_name && starts_a_path && (homes == b"Users" || homes == b"home" || on_a_drive)
 }
 
 /// Whether a file or folder name holds a value the scan looks for. Names join
@@ -1115,8 +1127,10 @@ fn holds_private_value(name: &str) -> bool {
     let lower = spaced.to_ascii_lowercase();
     let mut found = Vec::new();
     scan_home_paths(name, &mut found);
+    scan_emails(name, &[], &mut found);
     scan_emails(&spaced, &[], &mut found);
     !found.is_empty()
+        || holds_joined_address(name, &spaced)
         || lower.match_indices(".ts.net").any(|(i, host)| {
             let next = lower.as_bytes().get(i + host.len());
             i > 0 && is_dns_char(lower.as_bytes()[i - 1]) && !next.is_some_and(|&b| is_dns_char(b))
@@ -1128,6 +1142,23 @@ fn holds_private_value(name: &str) -> bool {
                 let ip = parse_ipv4_at(bytes, i);
                 !found.is_empty() || ip.is_some_and(|(ip, _)| classify_private_ip(ip).is_some())
             })
+}
+
+/// Finds an address that running text would not count: its first part ends in
+/// `_` or starts with `.`, or its domain goes on as `_old` or `.2024`.
+/// `spaced` is `name` with each `_` as a space.
+fn holds_joined_address(name: &str, spaced: &str) -> bool {
+    name.match_indices('@').any(|(at, _)| {
+        let before = at.checked_sub(1).map(|i| name.as_bytes()[i]);
+        let domain = &spaced[at..];
+        let ends = domain.match_indices('.').map(|(end, _)| end);
+        before.is_some_and(|b| is_email_local_char(b) || !b.is_ascii())
+            && ends.chain([domain.len()]).any(|end| {
+                let mut found = Vec::new();
+                scan_emails(&format!("x{}", &domain[..end]), &[], &mut found);
+                !found.is_empty()
+            })
+    })
 }
 
 fn plural(n: usize) -> &'static str {
@@ -1404,7 +1435,8 @@ Package version: crate@1.2.3
             "docs/8.8.8.8.md",
             "docs/logo@2x.png",
             "docs/tests.network.md",
-            "home/guide/intro.md",
+            "docs/home/guide/intro.md",
+            "docs/@types/node.md",
             "/srv/docs",
         ] {
             assert_eq!(show_path(Paths::Revealed, &TreePath::from(name)), name);
@@ -1424,6 +1456,31 @@ Package version: crate@1.2.3
             assert!(text.contains("docs/path#"), "{text}");
             assert!(!text.contains("corp.test"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_revealed_path_hides_user_names_and_joined_addresses() {
+        let mut leaks = Vec::new();
+        for (before, name, after) in [
+            ("/Users/", "jotest", "/docs/a.md"),
+            ("/home/", "jo test+old", "/docs"),
+            ("Users/", "jotest", "/a.md"),
+            ("home/", "jotest", "/a.md"),
+            ("backup:/Users/", "jotest", "/a.md"),
+            ("C:/users/", "jotest", "/a.md"),
+            ("docs/", "jo_@corp.test.md", ""),
+            ("docs/", "jo_@corp.test_old.md", ""),
+            ("docs/", ".jo@corp.test.md", ""),
+            ("docs/", "jo@corp.test.2024", "/a.md"),
+        ] {
+            let path = TreePath::from(format!("{before}{name}{after}").as_str());
+            let shown = show_path(Paths::Revealed, &path);
+            let hidden = redact_bytes(name.as_bytes());
+            if shown != format!("{before}{hidden}{after}") {
+                leaks.push(shown);
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:#?}");
     }
 
     #[test]
