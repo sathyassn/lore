@@ -8,15 +8,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use lore_core::index::{build as build_index, check_drift, tree_relative_path};
-use lore_core::{check, load_config, ArtifactKind, Date, IndexOutcome, Paths, CONFIG_FILE};
+use lore_core::privacy::scan as scan_privacy;
+use lore_core::{
+    check, load_config, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions, CONFIG_FILE,
+};
 
 const USAGE: &str = "\
 usage: lore check [PATH] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--reveal-paths]
        lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] [--output PATH] [--manifest FILE] [--check] [--reveal-paths]
+       lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]... [--allow-private-ip RULE]... [--reveal-paths]
 
-Checks the Markdown tree at PATH (default: the current folder) and writes a
-report to standard output, or generates a deterministic Markdown index and
-lore-manifest/v1 JSON manifest from validated documents.
+Checks the Markdown tree at PATH (default: the current folder), generates a
+deterministic Markdown index and lore-manifest/v1 JSON manifest, or runs a
+read-only privacy and secret scan.
 
 check options:
   --as-of YYYY-MM-DD  the date freshness is measured against (default: today, UTC)
@@ -24,7 +28,7 @@ check options:
   --config FILE       the config to use (default: PATH/lore.json)
   --reveal-paths      print tree paths and link targets instead of path#<sha256-12>
 
-Run `lore index --help` for index options.
+Run `lore index --help` or `lore privacy --help` for subcommand options.
 
 exit status: 0 clean or up to date, 1 findings or drift, 2 bad input or config";
 
@@ -43,6 +47,21 @@ a deterministic Markdown index and lore-manifest/v1 JSON manifest.
   --reveal-paths         print paths in validation findings or drift reports instead of path#<sha256-12>
 
 exit status: 0 generated or up to date, 1 validation findings or drift, 2 bad input or config";
+
+const PRIVACY_USAGE: &str = "\
+usage: lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]... [--allow-private-ip RULE]... [--reveal-paths]
+
+Scans Markdown files under PATH (default: the current folder) for private
+network literals, local home paths, common secrets and email addresses without
+writing any files. Matched sensitive values are always redacted.
+
+  --format text|json        a short text summary (default) or lore-privacy/v1 JSON
+  --config FILE             the config to use (default: PATH/lore.json if present, else **/*.md)
+  --allow-email PATTERN     allow emails matching case-insensitive glob PATTERN (repeatable)
+  --allow-private-ip RULE   allow private/CGNAT IPv4 matching CIDR or glob RULE (repeatable)
+  --reveal-paths            print tree paths instead of path#<sha256-12> (secrets stay redacted)
+
+exit status: 0 clean, 1 findings, 2 bad input or config";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Format {
@@ -75,11 +94,20 @@ struct IndexArgs {
     paths: Paths,
 }
 
+struct PrivacyArgs {
+    root: PathBuf,
+    format: Format,
+    config: Option<PathBuf>,
+    options: PrivacyOptions,
+    paths: Paths,
+}
+
 enum Command {
     Help(&'static str),
     Version,
     Check(CheckArgs),
     Index(IndexArgs),
+    Privacy(PrivacyArgs),
 }
 
 struct ParseError {
@@ -101,6 +129,13 @@ impl ParseError {
             usage: INDEX_USAGE,
         }
     }
+
+    fn privacy(message: impl Into<String>) -> Self {
+        ParseError {
+            message: message.into(),
+            usage: PRIVACY_USAGE,
+        }
+    }
 }
 
 /// Parses the arguments as the operating system gave them. Native paths
@@ -112,6 +147,7 @@ fn parse_args(args: &[OsString]) -> Result<Command, ParseError> {
     match iter.next().map(|a| a.to_str()) {
         Some(Some("check")) => parse_check_args(iter),
         Some(Some("index")) => parse_index_args(iter),
+        Some(Some("privacy")) => parse_privacy_args(iter),
         Some(Some("-h" | "--help" | "help")) => Ok(Command::Help(USAGE)),
         Some(Some("-V" | "--version")) => Ok(Command::Version),
         Some(_) => Err(ParseError::main(format!(
@@ -283,6 +319,81 @@ fn parse_index_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Command,
     }))
 }
 
+fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Command, ParseError> {
+    let mut root: Option<PathBuf> = None;
+    let mut format = Format::Text;
+    let mut config = None;
+    let mut options = PrivacyOptions::default();
+    let mut paths = Paths::Redacted;
+    while let Some(arg) = iter.next() {
+        let shown = arg.to_string_lossy();
+        let bytes = arg.as_encoded_bytes();
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            Some("-h" | "--help") => return Ok(Command::Help(PRIVACY_USAGE)),
+            Some("--format") => {
+                let raw = take_value("--format", inline, &mut iter).map_err(ParseError::privacy)?;
+                format = match raw.to_str() {
+                    Some("text") => Format::Text,
+                    Some("json") => Format::Json,
+                    _ => {
+                        return Err(ParseError::privacy(format!(
+                            "--format `{}` is not text or json",
+                            raw.to_string_lossy()
+                        )));
+                    }
+                };
+            }
+            Some("--config") => {
+                let raw = take_value("--config", inline, &mut iter).map_err(ParseError::privacy)?;
+                if raw.is_empty() {
+                    return Err(ParseError::privacy("--config cannot be empty"));
+                }
+                config = Some(PathBuf::from(raw));
+            }
+            Some("--allow-email") => {
+                let raw =
+                    take_value("--allow-email", inline, &mut iter).map_err(ParseError::privacy)?;
+                let text = raw.to_str().ok_or_else(|| {
+                    ParseError::privacy("--allow-email value must be valid UTF-8")
+                })?;
+                let glob = PrivacyOptions::parse_email_pattern(text)
+                    .map_err(|e| ParseError::privacy(format!("--allow-email: {e}")))?;
+                options.allow_emails.push(glob);
+            }
+            Some("--allow-private-ip") => {
+                let raw = take_value("--allow-private-ip", inline, &mut iter)
+                    .map_err(ParseError::privacy)?;
+                let text = raw.to_str().ok_or_else(|| {
+                    ParseError::privacy("--allow-private-ip value must be valid UTF-8")
+                })?;
+                let rule = PrivacyOptions::parse_ip_rule(text)
+                    .map_err(|e| ParseError::privacy(format!("--allow-private-ip: {e}")))?;
+                options.allow_private_ips.push(rule);
+            }
+            Some("--reveal-paths") if inline.is_none() => paths = Paths::Revealed,
+            _ if bytes.starts_with(b"-") && bytes != b"-" => {
+                return Err(ParseError::privacy(format!("unknown option `{shown}`")));
+            }
+            _ => {
+                if root.is_some() {
+                    return Err(ParseError::privacy(format!(
+                        "unexpected argument `{shown}`"
+                    )));
+                }
+                root = Some(PathBuf::from(arg));
+            }
+        }
+    }
+    Ok(Command::Privacy(PrivacyArgs {
+        root: root.unwrap_or_else(|| PathBuf::from(".")),
+        format,
+        config,
+        options,
+        paths,
+    }))
+}
+
 /// The value after `--flag=`, from its exact bytes.
 #[cfg(unix)]
 fn os_from_bytes(bytes: &[u8]) -> Option<OsString> {
@@ -423,6 +534,38 @@ fn run_check(args: CheckArgs) -> Result<(String, bool), String> {
     let config = load_config(&config_path).map_err(|e| e.to_string())?;
     let as_of = args.as_of.unwrap_or_else(Date::today_utc);
     let report = check(&args.root, &config, as_of).map_err(|e| e.to_string())?;
+    let output = match args.format {
+        Format::Json => report.to_json(args.paths),
+        Format::Text => report.to_text(args.paths),
+    };
+    Ok((output, report.is_clean()))
+}
+
+fn run_privacy(args: PrivacyArgs) -> Result<(String, bool), String> {
+    let canonical_root = fs::canonicalize(&args.root)
+        .map_err(|e| format!("cannot open tree {}: {}", args.root.display(), e.kind()))?;
+    if !canonical_root.is_dir() {
+        return Err(format!("{} is not a directory", canonical_root.display()));
+    }
+    let config = match args.config {
+        Some(path) => Some(load_config(&path).map_err(|e| e.to_string())?),
+        None => {
+            let default_path = canonical_root.join(CONFIG_FILE);
+            match default_path.symlink_metadata() {
+                Ok(_) => Some(load_config(&default_path).map_err(|e| e.to_string())?),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Err(format!(
+                        "cannot read config {}: {}",
+                        default_path.display(),
+                        e.kind()
+                    ));
+                }
+            }
+        }
+    };
+    let report =
+        scan_privacy(&canonical_root, config.as_ref(), &args.options).map_err(|e| e.to_string())?;
     let output = match args.format {
         Format::Json => report.to_json(args.paths),
         Format::Text => report.to_text(args.paths),
@@ -611,6 +754,20 @@ fn main() -> ExitCode {
                     eprint!("{}", res.stderr);
                 }
                 ExitCode::from(res.code)
+            }
+            Err(message) => {
+                eprintln!("lore: {message}");
+                ExitCode::from(2)
+            }
+        },
+        Command::Privacy(args) => match run_privacy(args) {
+            Ok((output, clean)) => {
+                write_stdout(&output);
+                if clean {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                }
             }
             Err(message) => {
                 eprintln!("lore: {message}");

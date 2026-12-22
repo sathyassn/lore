@@ -143,7 +143,7 @@ fn sources_have_no_write_network_or_process_calls() {
         }
     }
     assert!(
-        core_checked >= 8,
+        core_checked >= 9,
         "only {core_checked} core source files scanned"
     );
 

@@ -1,11 +1,13 @@
-//! lore-core: read-only checks and index generation for a Markdown tree.
+//! lore-core: read-only checks, index generation and privacy scanning for a
+//! Markdown tree.
 //!
 //! [`check`] walks a tree, reads the documents its [`Config`] puts in scope,
 //! and returns a [`Report`] of frontmatter, provenance, freshness, link and
 //! orphan findings. [`index::build`] reuses the same validation pipeline to
 //! produce a deterministic Markdown index and `lore-manifest/v1` manifest.
-//! Nothing in `lore-core` writes a file, opens a network connection or runs
-//! another program.
+//! [`privacy::scan`] runs the read-only privacy and secret scanner and returns
+//! a redacted `lore-privacy/v1` [`PrivacyReport`]. Nothing in `lore-core`
+//! writes a file, opens a network connection or runs another program.
 
 pub mod config;
 pub mod date;
@@ -13,6 +15,7 @@ pub mod frontmatter;
 pub mod glob;
 pub mod index;
 pub mod markdown;
+pub mod privacy;
 pub mod report;
 pub mod walk;
 
@@ -21,11 +24,14 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use config::{Config, ConfigError, CONFIG_FILE};
+pub use config::{Config, ConfigError, PrivacyConfig, CONFIG_FILE};
 pub use date::Date;
 pub use index::{
     ArtifactKind, DriftItem, DriftReport, DriftStatus, Index, IndexDoc, IndexOutcome,
     MANIFEST_SCHEMA,
+};
+pub use privacy::{
+    IpAllowRule, PrivacyCategory, PrivacyFinding, PrivacyOptions, PrivacyReport, PRIVACY_SCHEMA,
 };
 pub use report::{Check, Fact, Finding, Paths, Report, TreePath, SCHEMA};
 
