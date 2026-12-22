@@ -114,7 +114,8 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   in it are overwritten at the next run.
 - `lore index` exits `2` before it writes when an output exists, is not a
   generated file, and is the config, lies inside `PATH` or has another hard
-  link. Any other existing file is replaced.
+  link. It also refuses an output that is a symbolic link, a read-only file or
+  not a regular file. Any other existing file is replaced.
 - `lore index` exits `2` before it writes when both outputs are one existing
   file, or when their paths are the same or differ only in letter case. It does
   not notice two new names that the file system treats as one for another
