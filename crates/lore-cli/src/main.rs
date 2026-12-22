@@ -604,6 +604,9 @@ fn run_check(args: CheckArgs) -> Result<(String, bool), String> {
 }
 
 fn run_privacy(args: PrivacyArgs) -> Result<(String, bool), String> {
+    if is_symlink_path(&args.root) {
+        return Err("the tree is a symbolic link; pass the folder it leads to".to_string());
+    }
     let canonical_root = fs::canonicalize(&args.root)
         .map_err(|e| format!("cannot open tree {}: {}", args.root.display(), e.kind()))?;
     if !canonical_root.is_dir() {
@@ -614,6 +617,11 @@ fn run_privacy(args: PrivacyArgs) -> Result<(String, bool), String> {
         None => {
             let default_path = canonical_root.join(CONFIG_FILE);
             match default_path.symlink_metadata() {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(format!(
+                        "{CONFIG_FILE} in the tree is a symbolic link; pass the file with --config"
+                    ));
+                }
                 Ok(_) => Some(load_config(&default_path).map_err(|e| e.to_string())?),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => {

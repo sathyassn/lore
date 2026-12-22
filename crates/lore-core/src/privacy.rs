@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 
 use crate::config::{Config, DEFAULT_MAX_FILE_BYTES};
 use crate::glob::Glob;
+use crate::index::is_symlink_path;
 use crate::report::{redact_bytes, Paths, TreePath};
 use crate::{walk, InputError};
 
@@ -294,13 +295,16 @@ impl PrivacyReport {
 /// When `config` is provided, in-scope files follow `config.types`,
 /// `config.exclude`, `config.max_file_bytes` and `config.privacy`. When
 /// `config` is `None`, all `.md` and `.markdown` files under `root` are
-/// scanned with [`DEFAULT_MAX_FILE_BYTES`]. Symbolic links are never followed
-/// and `.git` directories are skipped.
+/// scanned with [`DEFAULT_MAX_FILE_BYTES`]. Symbolic links are never followed,
+/// a `root` that is one is refused, and `.git` directories are skipped.
 pub fn scan(
     root: &Path,
     config: Option<&Config>,
     extra: &PrivacyOptions,
 ) -> Result<PrivacyReport, InputError> {
+    if is_symlink_path(root) {
+        return Err(InputError("the tree is a symbolic link".to_string()));
+    }
     let root = fs::canonicalize(root)
         .map_err(|e| InputError(format!("cannot open tree {}: {}", root.display(), e.kind())))?;
     if !root.is_dir() {

@@ -446,7 +446,7 @@ fn escape_link_label(text: &str) -> String {
     out
 }
 
-fn is_symlink_path(path: &Path) -> bool {
+pub(crate) fn is_symlink_path(path: &Path) -> bool {
     let mut cleaned = PathBuf::new();
     for component in path.components() {
         cleaned.push(component.as_os_str());

@@ -410,6 +410,43 @@ fn symlink_safety_non_utf8_and_oversized_files() {
     assert!(!out.stdout.contains(&ghp));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_symlinked_root_or_default_config_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let outside = clean_tree("privacy-symlink-outside");
+    let base = TempDir::new("privacy-symlink-root");
+    symlink(&*outside, base.join("tree")).unwrap();
+    let link = base.join("tree");
+    for root in [link.clone(), link.join(""), link.join(".")] {
+        let out = privacy_cmd(&root, &[]);
+        assert_eq!(out.code, 2, "{root:?}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{root:?}");
+        assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    }
+    let err = lore_core::privacy::scan(&link, None, &Default::default())
+        .expect_err("scan refuses a symlinked root");
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+
+    // A folder above the root may be a link: the tree is still the one named.
+    write(&outside, "docs/page.md", "# Page\n");
+    assert_eq!(privacy_cmd(&link.join("docs"), &[]).code, 0);
+
+    // An outside config could switch the scan off for every file.
+    let tree = TempDir::new("privacy-symlink-config");
+    write(&tree, "README.md", "Contact leak@corp.test\n");
+    write(&outside, "off.json", r#"{"types": []}"#);
+    symlink(outside.join("off.json"), tree.join("lore.json")).unwrap();
+    let out = privacy_cmd(&tree, &[]);
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    // Naming that config is a choice, so it is used.
+    let named = outside.join("off.json");
+    let out = privacy_cmd(&tree, &["--config", named.to_str().unwrap()]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+}
+
 #[test]
 fn privacy_scan_fix_rescan_journey() {
     // End-to-end journey:

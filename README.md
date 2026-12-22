@@ -139,6 +139,8 @@ lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]
   `PATH/lore.json` exists, `lore privacy` uses its `types`, `exclude`,
   `max_file_bytes` and optional `privacy` allowlists. When no `lore.json` is
   present, it scans `**/*.md` and `**/*.markdown`.
+- A `PATH` or a `PATH/lore.json` that is itself a symbolic link is refused with
+  exit `2`. A config named with `--config` may be one.
 - `--allow-email PATTERN` (repeatable) allows emails matching a
   case-insensitive glob such as `*@example.com`.
 - `--allow-private-ip RULE` (repeatable) allows private or CGNAT IPv4 literals
