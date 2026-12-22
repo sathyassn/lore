@@ -244,6 +244,35 @@ fn duplicate_headings_take_numbered_anchors() {
 }
 
 #[test]
+fn every_folder_on_the_way_of_a_link_must_exist() {
+    let root = scratch("missing-folder");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[ok](docs/../guide.md)\n[no folder](gone/../guide.md)\n[a file](guide.md/../docs/a.md)\n[case](Docs/../guide.md)\n[a](docs/a.md)\n"),
+    );
+    write(&root, "guide.md", doc("# Guide\n"));
+    write(
+        &root,
+        "docs/a.md",
+        doc("# A\n\n[up](../docs/../guide.md)\n"),
+    );
+    let out = check(&root, &["--reveal-paths"]);
+    let lines: Vec<&str> = out.stdout.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        [
+            "README.md:11 links/broken-link target=gone/../guide.md",
+            "README.md:12 links/broken-link target=guide.md/../docs/a.md",
+            "README.md:13 links/broken-link target=Docs/../guide.md",
+        ],
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
 fn letter_case_must_match_on_every_file_system() {
     let root = scratch("case");
     write(&root, "lore.json", CONFIG);

@@ -164,6 +164,7 @@ pub(crate) fn analyze(
             .chain(tree.dirs.iter())
             .map(TreePath::as_bytes)
             .collect(),
+        folders: tree.dirs.iter().map(TreePath::as_bytes).collect(),
         has_symlinks: !tree.symlinks.is_empty(),
     };
     let mut inbound = vec![false; docs.len()];
@@ -536,6 +537,8 @@ struct Resolver<'a> {
     /// exactly, so a link whose letter case differs from the file name is
     /// broken on every file system, as it is on a case-sensitive one.
     known: HashSet<&'a [u8]>,
+    /// The walked folders alone: `x/..` works only when `x` is one.
+    folders: HashSet<&'a [u8]>,
     has_symlinks: bool,
 }
 
@@ -568,10 +571,12 @@ impl Resolver<'_> {
         } else {
             dir.split(|&b| b == b'/').collect()
         };
+        let mut missing_folder = false;
         for part in path_text.as_bytes().split(|&b| b == b'/') {
             match part {
                 b"" | b"." => {}
                 b".." => {
+                    missing_folder |= !self.folders.contains(parts.join(&b'/').as_slice());
                     if parts.pop().is_none() {
                         return Resolved::Escapes;
                     }
@@ -584,7 +589,7 @@ impl Resolver<'_> {
         // physical path, and the walk already lists every file and folder.
         let written = parts.join(&b'/');
         if !self.has_symlinks {
-            return if self.known.contains(written.as_slice()) {
+            return if !missing_folder && self.known.contains(written.as_slice()) {
                 Resolved::File {
                     path: written,
                     fragment,
