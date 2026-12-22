@@ -166,7 +166,8 @@ in error messages, are shown as `path#<sha256-12>` unless `--reveal-paths` is
 passed. Matched
 sensitive values are always redacted (for example `ghp_[REDACTED]`,
 `[REDACTED].ts.net`, `/Users/[REDACTED]/`, `[REDACTED]@[REDACTED]`), even
-with `--reveal-paths`.
+with `--reveal-paths`. A file or folder name that holds such a value stays
+`path#<sha256-12>` inside the revealed path, allowlisted or not.
 
 ## Layout
 

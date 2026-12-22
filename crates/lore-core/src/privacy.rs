@@ -1084,11 +1084,50 @@ pub fn show_native_path(paths: Paths, path: &Path) -> String {
     )
 }
 
+/// A revealed path still hides each file or folder name that holds a private
+/// value, so `--reveal-paths` never prints what the scan would redact.
 fn show_path(paths: Paths, path: &TreePath) -> String {
     match paths {
-        Paths::Revealed => path.display().into_owned(),
+        Paths::Revealed => path
+            .as_bytes()
+            .split(|&b| b == b'/')
+            .map(|name| {
+                let shown = TreePath::from_bytes(name.to_vec()).display().into_owned();
+                if holds_private_value(&shown) {
+                    redact_bytes(name)
+                } else {
+                    shown
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/"),
         Paths::Redacted => redact_bytes(path.as_bytes()),
     }
+}
+
+/// Whether a file or folder name holds a value the scan looks for. Names join
+/// words with `_`, `-` and `.`, so a value may start or end at any of them,
+/// where running text would not count it.
+fn holds_private_value(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    // `_` is one byte, as is the space, so offsets stay the same.
+    let spaced = name.replace('_', " ");
+    let lower = spaced.to_ascii_lowercase();
+    let mut found = Vec::new();
+    scan_home_paths(name, &mut found);
+    scan_emails(&spaced, &[], &mut found);
+    !found.is_empty()
+        || lower.match_indices(".ts.net").any(|(i, host)| {
+            let next = lower.as_bytes().get(i + host.len());
+            i > 0 && is_dns_char(lower.as_bytes()[i - 1]) && !next.is_some_and(|&b| is_dns_char(b))
+        })
+        || (0..bytes.len())
+            .filter(|&i| i == 0 || matches!(bytes[i - 1], b'_' | b'-' | b'.' | b' '))
+            .any(|i| {
+                scan_secrets(&name[i..], &mut found);
+                let ip = parse_ipv4_at(bytes, i);
+                !found.is_empty() || ip.is_some_and(|(ip, _)| classify_private_ip(ip).is_some())
+            })
 }
 
 fn plural(n: usize) -> &'static str {
@@ -1335,6 +1374,56 @@ Package version: crate@1.2.3
             findings[0].redacted.as_deref(),
             Some("[REDACTED]@[REDACTED]")
         );
+    }
+
+    #[test]
+    fn a_revealed_path_hides_names_that_hold_private_values() {
+        let token = format!("{}{}", "ghp_", "0123456789abcdefghij0123456789ABCDEF");
+        let private = [
+            "jo.test@corp.test.md".to_string(),
+            "mail_jo_test@corp.test_old.md".to_string(),
+            "10.1.2.3.md".to_string(),
+            "server_10.1.2.3_notes.md".to_string(),
+            "host.10.1.2.3".to_string(),
+            "box.tail0test.ts.net.md".to_string(),
+            "box.tail0test.ts.net_old".to_string(),
+            "C:\\Users\\jotest\\a.md".to_string(),
+            format!("{token}.md"),
+            format!("backup_{token}.md"),
+        ];
+        for name in &private {
+            let hidden = redact_bytes(name.as_bytes());
+            let shown = show_path(
+                Paths::Revealed,
+                &TreePath::from(format!("docs/{name}/a.md").as_str()),
+            );
+            assert_eq!(shown, format!("docs/{hidden}/a.md"));
+        }
+        for name in [
+            "docs/release-10.2.md",
+            "docs/8.8.8.8.md",
+            "docs/logo@2x.png",
+            "docs/tests.network.md",
+            "home/guide/intro.md",
+            "/srv/docs",
+        ] {
+            assert_eq!(show_path(Paths::Revealed, &TreePath::from(name)), name);
+        }
+
+        let report = PrivacyReport {
+            files: 1,
+            findings: vec![PrivacyFinding::input(
+                "not-utf8",
+                TreePath::from("docs/jo.test@corp.test.md"),
+            )],
+        };
+        for text in [
+            report.to_text(Paths::Revealed),
+            report.to_json(Paths::Revealed),
+        ] {
+            assert!(text.contains("docs/path#"), "{text}");
+            assert!(!text.contains("corp.test"), "{text}");
+        }
     }
 
     #[test]
