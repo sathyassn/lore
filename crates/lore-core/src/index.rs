@@ -461,21 +461,26 @@ pub(crate) fn is_symlink_path(path: &Path) -> bool {
         .is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
-/// The path from the tree folder `folder` to the document at `path`.
-fn relative_link(folder: &TreePath, path: &TreePath) -> String {
+/// The exact path from the tree folder `folder` to the document at `path`. A
+/// first name with a colon gets `./`, or it would read as a URL scheme.
+fn relative_link(folder: &TreePath, path: &TreePath) -> Vec<u8> {
     let from: Vec<&[u8]> = match folder.as_bytes() {
         b"" => Vec::new(),
         bytes => bytes.split(|&b| b == b'/').collect(),
     };
     let to: Vec<&[u8]> = path.as_bytes().split(|&b| b == b'/').collect();
     let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    let rest = TreePath::from_bytes(to[shared..].join(&b'/'));
-    "../".repeat(from.len() - shared) + &rest.display()
+    let mut link = b"../".repeat(from.len() - shared);
+    if link.is_empty() && to.get(shared).is_some_and(|name| name.contains(&b':')) {
+        link.extend_from_slice(b"./");
+    }
+    link.extend(to[shared..].join(&b'/'));
+    link
 }
 
-fn encode_markdown_destination(path: &str) -> String {
+fn encode_markdown_destination(path: &[u8]) -> String {
     let mut out = String::with_capacity(path.len());
-    for &byte in path.as_bytes() {
+    for &byte in path {
         match byte {
             b' '
             | b'('
@@ -563,6 +568,35 @@ mod tests {
     }
 
     #[test]
+    fn links_never_gain_a_scheme_and_keep_the_exact_name() {
+        let mut odd = sample_doc("notes/odd.md", "note", "Odd");
+        odd.path = TreePath::from_bytes(b"notes/a\xff.md".to_vec());
+        let index = Index {
+            type_counts: vec![("note".into(), 3)],
+            documents: vec![
+                sample_doc("notes/data:plan.md", "note", "Colon"),
+                sample_doc("mail:to/x.md", "note", "Folder"),
+                odd,
+            ],
+            total_links: 0,
+        };
+        let links = |md: String| -> Vec<String> {
+            md.lines()
+                .filter_map(|line| line.split_once("]("))
+                .map(|(_, rest)| rest.split_once(')').unwrap().0.to_string())
+                .collect()
+        };
+        assert_eq!(
+            links(index.to_markdown_in(&TreePath::from("notes"))),
+            ["./data:plan.md", "../mail:to/x.md", "a%FF.md"]
+        );
+        assert_eq!(
+            links(index.to_markdown()),
+            ["notes/data:plan.md", "./mail:to/x.md", "notes/a%FF.md"]
+        );
+    }
+
+    #[test]
     fn manifest_json_is_canonical_and_sorted() {
         let mut readme = sample_doc("README.md", "doc", "Home");
         readme.links_out.push(TreePath::from("notes/plan.md"));
@@ -625,15 +659,15 @@ mod tests {
     #[test]
     fn encoding_preserves_slashes_and_escapes_link_chars() {
         assert_eq!(
-            encode_markdown_destination("docs/my guide (v1).md"),
+            encode_markdown_destination(b"docs/my guide (v1).md"),
             "docs/my%20guide%20%28v1%29.md"
         );
         assert_eq!(
-            encode_markdown_destination("docs/café.md"),
+            encode_markdown_destination("docs/café.md".as_bytes()),
             "docs/caf%C3%A9.md"
         );
         assert_eq!(
-            encode_markdown_destination("docs/日本語.md"),
+            encode_markdown_destination("docs/日本語.md".as_bytes()),
             "docs/%E6%97%A5%E6%9C%AC%E8%AA%9E.md"
         );
         assert_eq!(table_cell(None), "-");
