@@ -15,7 +15,7 @@ use lore_core::{
     check, load_config, load_config_as, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions,
     CONFIG_FILE,
 };
-use outputs::{is_same_file, write_outputs, ONE_FILE};
+use outputs::{file_id, is_same_file, write_outputs, ONE_FILE};
 
 const USAGE: &str = "\
 usage: lore check [PATH] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--reveal-paths]
@@ -694,7 +694,8 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
     if let TargetMode::Files(targets) = &mode {
         for (kind, target) in targets {
             if !args.check {
-                existed.push(check_target(*kind, target)?);
+                let id = file_id(target);
+                existed.push(check_target(*kind, target)?.then_some(id));
             }
             if let Some(rel) = tree_relative_path(&canonical_root, target) {
                 exclude_paths.insert(rel);

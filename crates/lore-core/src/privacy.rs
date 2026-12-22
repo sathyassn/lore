@@ -897,28 +897,17 @@ fn match_unix_home(line: &str, i: usize) -> Option<(&'static str, &'static str, 
 
 fn match_windows_home(line: &str, i: usize) -> Option<usize> {
     let bytes = line.as_bytes();
-    let rest = &bytes[i + 2..];
-    let after_users = if rest.len() >= 7
-        && rest[0] == b'\\'
-        && rest[1..6].eq_ignore_ascii_case(b"users")
-        && rest[6] == b'\\'
-    {
-        i + 2 + 7
-    } else if rest.len() >= 9
-        && rest.starts_with(b"\\\\")
-        && rest[2..7].eq_ignore_ascii_case(b"users")
-        && rest[7..9] == *b"\\\\"
-    {
-        i + 2 + 9
-    } else if rest.len() >= 7
-        && rest[0] == b'/'
-        && rest[1..6].eq_ignore_ascii_case(b"users")
-        && rest[6] == b'/'
-    {
-        i + 2 + 7
-    } else {
-        return None;
+    // The end of the separator at `at`: `/`, `\` or an escaped `\\`.
+    let after_separator = |at: usize| match bytes.get(at..)? {
+        [b'\\', b'\\', ..] => Some(at + 2),
+        [b'\\' | b'/', ..] => Some(at + 1),
+        _ => None,
     };
+    let users = after_separator(i + 2)?;
+    if !bytes.get(users..users + 5)?.eq_ignore_ascii_case(b"users") {
+        return None;
+    }
+    let after_users = after_separator(users + 5)?;
 
     let (user_end, next) = match_username(line, after_users)?;
     match next {
@@ -1309,6 +1298,27 @@ Web URL: https://example.com/Users/notlocal/ and https://example.com/home/page/
                 assert!(!r.contains(name), "leaked `{name}` in `{r}`");
             }
         }
+    }
+
+    #[test]
+    fn detects_windows_home_paths_with_mixed_separators() {
+        let text = "\
+C:\\Users/jotest/docs
+C:/Users\\jotest\\docs
+D:\\\\users/jotest\\docs
+C:/Users\\\\jotest
+Placeholder: C:\\Users/<name>/docs
+";
+        let findings = scan_single(text, &[], &[]);
+        let found: Vec<(usize, &str, Option<&str>)> = findings
+            .iter()
+            .map(|f| (f.line.unwrap(), f.code, f.redacted.as_deref()))
+            .collect();
+        let shown = Some("<drive>:\\Users\\[REDACTED]\\");
+        assert_eq!(
+            found,
+            [1, 2, 3, 4].map(|line| (line, "windows-home-path", shown))
+        );
     }
 
     #[test]

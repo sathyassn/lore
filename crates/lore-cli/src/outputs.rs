@@ -18,15 +18,17 @@ pub fn is_same_file(a: &Path, b: &Path) -> bool {
     place(a) == place(b) || file_id(a).is_some_and(|id| file_id(b) == Some(id))
 }
 
+pub type FileId = Option<(u64, u64)>;
+
 /// The device and inode of an existing file, equal for two hard links.
 #[cfg(unix)]
-fn file_id(path: &Path) -> Option<(u64, u64)> {
+pub fn file_id(path: &Path) -> FileId {
     use std::os::unix::fs::MetadataExt;
     fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 #[cfg(not(unix))]
-fn file_id(_: &Path) -> Option<(u64, u64)> {
+pub fn file_id(_: &Path) -> FileId {
     None
 }
 
@@ -34,11 +36,11 @@ fn file_id(_: &Path) -> Option<(u64, u64)> {
 /// Never called by `lore check`, stdout mode, or `lore index --check`.
 ///
 /// `check` says whether an output exists, and refuses one that may not be
-/// replaced. `existed` holds its answers from before the tree was read; it is
-/// asked again right before a file is replaced.
+/// replaced. `existed` holds the identity of each output that existed before
+/// the tree was read; both are checked again right before a file is replaced.
 pub fn write_outputs(
     rendered: &[(ArtifactKind, PathBuf, String)],
-    existed: &[bool],
+    existed: &[Option<FileId>],
     check: &dyn Fn(ArtifactKind, &Path) -> Result<bool, String>,
 ) -> Result<(), String> {
     // Only the file system knows which new names are one file, so every name
@@ -63,7 +65,7 @@ pub fn write_outputs(
                 if earlier.any(|(_, other, _)| is_same_file(other, path)) {
                     return Err(ONE_FILE.to_string());
                 }
-                if !existed[n] {
+                if existed[n].is_none() {
                     return Err(appeared(*kind));
                 }
                 reserved.push(None);
@@ -79,11 +81,18 @@ pub fn write_outputs(
     for (n, output) in complete.iter().enumerate() {
         let (kind, path, _) = &rendered[n];
         let reservation = reserved[n].take();
-        if reservation.is_none() && check(*kind, path)? {
+        let exists = reservation.is_none() && check(*kind, path)?;
+        if exists && writable_file(path)?.is_some() {
+            if existed[n] != Some(file_id(path)) {
+                return Err(format!(
+                    "refusing to overwrite the {} target: it was replaced while lore index ran",
+                    kind.as_str()
+                ));
+            }
             output.replace()?;
         } else {
             drop(reservation);
-            output.place_new(*kind)?;
+            output.place_new(*kind, |from, to| fs::hard_link(from, to))?;
         }
     }
     Ok(())
@@ -137,22 +146,7 @@ struct Unplaced {
 impl Unplaced {
     fn write(place: &Path, content: &str) -> Result<Unplaced, String> {
         let failed = |e: std::io::Error| cannot_write(place, &e);
-        // Moving a file into place asks nothing of the file it replaces, so
-        // check here what writing into that file would have checked.
-        let old = match fs::metadata(place) {
-            Ok(meta) if !meta.is_file() => {
-                return Err(format!("output {} is not a regular file", place.display()));
-            }
-            Ok(meta) => {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(place)
-                    .map_err(failed)?;
-                Some(meta.permissions())
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(failed(e)),
-        };
+        let old = writable_file(place)?;
 
         let mut n = 0;
         let (mut file, temporary) = loop {
@@ -183,13 +177,38 @@ impl Unplaced {
 
     /// Puts the output where no file is. A hard link fails if one appeared,
     /// and dropping the temporary file then leaves the output its only name.
-    fn place_new(&self, kind: ArtifactKind) -> Result<(), String> {
-        match fs::hard_link(&self.temporary.path, &self.place) {
+    fn place_new(
+        &self,
+        kind: ArtifactKind,
+        link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        match link(&self.temporary.path, &self.place) {
             Ok(()) => Ok(()),
             Err(_) if self.place.symlink_metadata().is_ok() => Err(appeared(kind)),
-            // Some disks have no hard links: move it, having just looked.
-            Err(_) => self.replace(),
+            // A move would overwrite a file that appears right now.
+            Err(e) => Err(format!(
+                "{}; a new output needs a disk with hard links, so that no file is overwritten",
+                cannot_write(&self.place, &e)
+            )),
         }
+    }
+}
+
+/// The permissions of the file at `place`, if there is one. Moving a file into
+/// place asks nothing of the file it replaces, so this checks what writing
+/// into that file would have checked.
+fn writable_file(place: &Path) -> Result<Option<fs::Permissions>, String> {
+    match fs::metadata(place) {
+        Ok(meta) if !meta.is_file() => {
+            Err(format!("output {} is not a regular file", place.display()))
+        }
+        Ok(meta) => fs::OpenOptions::new()
+            .write(true)
+            .open(place)
+            .map(|_| Some(meta.permissions()))
+            .map_err(|e| cannot_write(place, &e)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(cannot_write(place, &e)),
     }
 }
 
@@ -202,4 +221,21 @@ fn appeared(kind: ArtifactKind) -> String {
 
 fn cannot_write(path: &Path, error: &std::io::Error) -> String {
     format!("cannot write output {}: {}", path.display(), error.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_output_is_refused_on_a_disk_that_cannot_link() {
+        let name = format!("lore-cannot-link-{}.md", std::process::id());
+        let place = std::env::temp_dir().join(name);
+        let output = Unplaced::write(&place, "generated\n").unwrap();
+        let result = output.place_new(ArtifactKind::Markdown, |_, _| {
+            Err(ErrorKind::Unsupported.into())
+        });
+        assert!(!place.exists(), "the output was moved into place");
+        assert!(result.unwrap_err().contains("hard links"));
+    }
 }

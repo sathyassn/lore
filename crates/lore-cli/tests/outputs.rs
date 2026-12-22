@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use common::{scratch, write};
 use lore_core::ArtifactKind::{self, Manifest, Markdown};
-use outputs::write_outputs;
+use outputs::{file_id, write_outputs};
 
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| format!("({:?})", e.kind()))
@@ -26,7 +26,7 @@ fn a_file_that_appears_before_the_reservation_is_kept() {
     let base = scratch("outputs-appears-early");
     let target = base.join("index.md");
     write(&base, "index.md", "hand-written\n");
-    let result = write_outputs(&[output(Markdown, &target)], &[false], &|_, _| Ok(true));
+    let result = write_outputs(&[output(Markdown, &target)], &[None], &|_, _| Ok(true));
     assert_eq!(read(&target), "hand-written\n");
     assert!(result.unwrap_err().contains("appeared"));
     assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
@@ -45,7 +45,7 @@ fn a_file_that_takes_the_place_of_a_reservation_is_kept() {
         Ok(true)
     };
     let rendered = [output(Markdown, &first), output(Manifest, &second)];
-    let result = write_outputs(&rendered, &[true, false], &check);
+    let result = write_outputs(&rendered, &[Some(file_id(&first)), None], &check);
     assert_eq!(read(&second), "hand-written\n");
     assert!(result.unwrap_err().contains("appeared"));
     assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
@@ -60,10 +60,56 @@ fn an_existing_output_is_checked_again_before_it_is_replaced() {
         "hand-written since\n" => Err("a source file".to_string()),
         _ => Ok(true),
     };
-    let result = write_outputs(&[output(Markdown, &target)], &[true], &check);
+    let existed = [Some(file_id(&target))];
+    let result = write_outputs(&[output(Markdown, &target)], &existed, &check);
     assert_eq!(read(&target), "hand-written since\n");
     assert_eq!(result.unwrap_err(), "a source file");
     assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_output_that_became_another_kind_of_file_is_kept() {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    let base = scratch("outputs-changed");
+    let run = |name: &str, change: &dyn Fn(&Path)| {
+        let target = base.join(name);
+        write(&base, name, "old\n");
+        let existed = [Some(file_id(&target))];
+        let check = |_, path: &Path| {
+            change(path);
+            Ok(true)
+        };
+        let result = write_outputs(&[output(Markdown, &target)], &existed, &check);
+        (target, result.err().unwrap_or_default())
+    };
+    let mut wrong = Vec::new();
+
+    let (target, error) = run("read-only.md", &|path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+    });
+    if read(&target) != "old\n" || !error.contains("cannot write") {
+        wrong.push(format!("read-only: {error}"));
+    }
+    let (target, error) = run("replaced.md", &|path| {
+        write(&base, "other.txt", "of another program\n");
+        fs::rename(base.join("other.txt"), path).unwrap();
+    });
+    if read(&target) != "of another program\n" || !error.contains("replaced while") {
+        wrong.push(format!("replaced: {error}"));
+    }
+    let (target, error) = run("pipe.md", &|path| {
+        fs::remove_file(path).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success());
+    });
+    let is_pipe = fs::metadata(&target).unwrap().file_type().is_fifo();
+    if !is_pipe || !error.contains("not a regular file") {
+        wrong.push(format!("pipe: {error}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 3);
 }
 
 #[test]
@@ -81,7 +127,8 @@ fn a_failed_run_keeps_a_reserved_file_that_was_filled() {
         Ok(true)
     };
     let rendered = [output(Markdown, &first), output(Manifest, &second)];
-    assert!(write_outputs(&rendered, &[true, false], &check).is_err());
+    let existed = [Some(file_id(&first)), None];
+    assert!(write_outputs(&rendered, &existed, &check).is_err());
     assert_eq!(read(&second), "of another run\n");
     assert_eq!(fs::read_dir(&base).unwrap().count(), 2);
 }

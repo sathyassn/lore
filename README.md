@@ -120,9 +120,10 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   empty nor a generated file, and is the config, lies inside `PATH` or has
   another hard link. It also refuses an output that is a symbolic link, a
   read-only file or not a regular file. Any other existing file is replaced.
-  An existing output is checked again right before it is replaced, and a file
-  that appears at a new output's place during the run is kept: the run then
-  exits `2`.
+  An existing output is checked again right before it is replaced, and must
+  still be the same file. A file that appears at a new output's place during the
+  run is kept. This needs a disk with hard links: without them no new output is
+  written. In each of these cases the run exits `2`.
 - `lore index` exits `2` and writes no content when both outputs are one file.
   The file system decides: `lore index` first creates each missing output as an
   empty file, so two names that differ only in letter case or Unicode form are

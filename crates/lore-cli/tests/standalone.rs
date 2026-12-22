@@ -165,12 +165,16 @@ fn sources_have_no_write_network_or_process_calls() {
         .map(str::trim_start)
         .filter(|line| line.starts_with("pub"))
         .map(|line| line.split(['(', ':', '=']).next().unwrap_or_default())
+        .map(str::trim_end)
         .collect();
     assert_eq!(
         public,
         [
             "pub const ONE_FILE",
             "pub fn is_same_file",
+            "pub type FileId",
+            "pub fn file_id", // for Unix
+            "pub fn file_id", // for other systems
             "pub fn write_outputs"
         ]
     );
