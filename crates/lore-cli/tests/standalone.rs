@@ -111,24 +111,18 @@ fn sources_have_no_write_network_or_process_calls() {
         "process::Command",
         "Command::new",
     ];
-    const BANNED_CLI: &[&str] = &[
-        "File::create",
-        "OpenOptions",
-        "remove_file",
-        "remove_dir",
-        "fs::rename",
-        "fs::copy",
-        "set_permissions",
-        "hard_link",
-        "fs::symlink",
-        "symlink_file",
-        "symlink_dir",
-        "std::net",
-        "TcpStream",
-        "TcpListener",
-        "UdpSocket",
-        "process::Command",
-        "Command::new",
+    // What `write_outputs` needs to write an output beside its place and move
+    // it there, and how often each word stands in its file, `outputs.rs`. They
+    // stand nowhere else; for the rest the command line is as read-only as the
+    // core.
+    const IN_OUTPUTS: &[(&str, usize)] = &[
+        ("create_dir", 1),
+        ("File::create", 1),
+        ("OpenOptions", 3), // one function: its type, its value, its mode
+        ("set_permissions", 1),
+        ("fs::rename", 1),
+        ("hard_link", 1),
+        ("remove_file", 1),
     ];
 
     let mut core_checked = 0;
@@ -147,28 +141,55 @@ fn sources_have_no_write_network_or_process_calls() {
         "only {core_checked} core source files scanned"
     );
 
-    let mut cli_checked = 0;
-    let mut cli_writes = 0;
-    let mut cli_mkdirs = 0;
+    let mut callers = 0;
+    let mut outputs = None;
     for entry in fs::read_dir(workspace().join("crates/lore-cli/src")).expect("cli src") {
         let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|e| e == "rs") {
-            let text = fs::read_to_string(&path).expect("cli source");
-            for banned in BANNED_CLI {
-                assert!(!text.contains(banned), "{} uses `{banned}`", path.display());
-            }
-            cli_writes += text.matches("fs::write").count();
-            cli_mkdirs += text.matches("create_dir").count();
-            cli_checked += 1;
+        assert!(!path.is_dir(), "{} is not scanned", path.display());
+        let mut text = fs::read_to_string(&path).expect("cli source");
+        let is_outputs = path.ends_with("outputs.rs");
+        if is_outputs {
+            // Its unit tests are not part of the command. They come last.
+            let (shipped, tests) = text
+                .split_once("\n#[cfg(test)]\nmod tests {\n")
+                .expect("outputs.rs ends with its unit tests");
+            let outer = |line: &&str| !line.is_empty() && !line.starts_with(' ');
+            assert!(
+                tests.lines().filter(outer).eq(["}"]),
+                "code after the tests"
+            );
+            text = shipped.to_string();
+        }
+        for banned in BANNED_CORE {
+            let known = IN_OUTPUTS.iter().find(|(word, _)| word == banned);
+            let allowed = known.filter(|_| is_outputs).map_or(0, |(_, n)| *n);
+            let found = text.matches(banned).count();
+            assert_eq!(found, allowed, "`{banned}` in {}", path.display());
+        }
+        if is_outputs {
+            outputs = Some(text);
+        } else {
+            callers += text.matches("write_outputs(").count();
         }
     }
-    assert!(cli_checked >= 1, "no cli source files scanned");
+    // Only `write_outputs` leads to those calls, and only one place calls it.
+    let outputs = outputs.expect("outputs.rs was scanned");
+    let public: Vec<&str> = outputs
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("pub"))
+        .map(|line| line.split(['(', ':', '=']).next().unwrap_or_default())
+        .map(str::trim_end)
+        .collect();
     assert_eq!(
-        cli_writes, 1,
-        "expected exactly one isolated fs::write call in lore-cli"
+        public,
+        [
+            "pub const ONE_FILE",
+            "pub fn is_same_file",
+            "pub type FileId",
+            "pub fn file_id",
+            "pub fn write_outputs"
+        ]
     );
-    assert_eq!(
-        cli_mkdirs, 1,
-        "expected exactly one isolated create_dir call in lore-cli"
-    );
+    assert_eq!(callers, 1, "calls of write_outputs");
 }

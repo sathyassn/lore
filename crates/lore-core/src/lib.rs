@@ -36,6 +36,7 @@ pub use privacy::{
 pub use report::{Check, Fact, Finding, Paths, Report, TreePath, SCHEMA};
 
 use frontmatter::{FieldValue, Fields, Split};
+use glob::Show;
 use markdown::{Body, LinkKind};
 
 /// Input the check cannot run on: a missing tree or an unusable config.
@@ -52,17 +53,18 @@ impl std::error::Error for InputError {}
 
 /// Reads and validates a config file.
 pub fn load_config(path: &Path) -> Result<Config, InputError> {
-    let bytes = fs::read(path).map_err(|e| {
-        InputError(format!(
-            "cannot read config {}: {}",
-            path.display(),
-            e.kind()
-        ))
-    })?;
+    load_config_as(path, &path.display().to_string(), &str::to_string)
+}
+
+/// [`load_config`], with errors that call the file `shown` and give the
+/// values written in it as `show` does.
+pub fn load_config_as(path: &Path, shown: &str, show: Show) -> Result<Config, InputError> {
+    let bytes = fs::read(path)
+        .map_err(|e| InputError(format!("cannot read config {shown}: {}", e.kind())))?;
     let text = std::str::from_utf8(&bytes)
-        .map_err(|_| InputError(format!("config {} is not UTF-8", path.display())))?;
+        .map_err(|_| InputError(format!("config {shown} is not UTF-8")))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    Config::parse(text).map_err(|e| InputError(format!("config {}: {e}", path.display())))
+    Config::parse_as(text, show).map_err(|e| InputError(format!("config {shown}: {e}")))
 }
 
 struct Doc<'a> {
@@ -164,6 +166,7 @@ pub(crate) fn analyze(
             .chain(tree.dirs.iter())
             .map(TreePath::as_bytes)
             .collect(),
+        folders: tree.dirs.iter().map(TreePath::as_bytes).collect(),
         has_symlinks: !tree.symlinks.is_empty(),
     };
     let mut inbound = vec![false; docs.len()];
@@ -536,10 +539,25 @@ struct Resolver<'a> {
     /// exactly, so a link whose letter case differs from the file name is
     /// broken on every file system, as it is on a case-sensitive one.
     known: HashSet<&'a [u8]>,
+    /// The walked folders alone, a subset of what [`Resolver::is_folder`] finds.
+    folders: HashSet<&'a [u8]>,
     has_symlinks: bool,
 }
 
 impl Resolver<'_> {
+    /// Whether the folder at the tree path `rel` exists, walked or skipped
+    /// (as `.git` is), under exactly this name and not through a link.
+    fn is_folder(&self, rel: &[u8]) -> bool {
+        if self.folders.contains(rel) {
+            return true;
+        }
+        let Ok(rel) = std::str::from_utf8(rel) else {
+            return false;
+        };
+        let full = self.root.join(rel);
+        full.is_dir() && fs::canonicalize(&full).is_ok_and(|real| real == full)
+    }
+
     /// Resolves a Markdown link target written in a document in the folder
     /// `dir` (exact relative bytes), which is `native_dir` on disk.
     fn markdown(&mut self, dir: &[u8], native_dir: &Path, raw: &str) -> Resolved {
@@ -568,10 +586,12 @@ impl Resolver<'_> {
         } else {
             dir.split(|&b| b == b'/').collect()
         };
+        let mut missing_folder = false;
         for part in path_text.as_bytes().split(|&b| b == b'/') {
             match part {
                 b"" | b"." => {}
                 b".." => {
+                    missing_folder |= !self.is_folder(&parts.join(&b'/'));
                     if parts.pop().is_none() {
                         return Resolved::Escapes;
                     }
@@ -584,7 +604,7 @@ impl Resolver<'_> {
         // physical path, and the walk already lists every file and folder.
         let written = parts.join(&b'/');
         if !self.has_symlinks {
-            return if self.known.contains(written.as_slice()) {
+            return if !missing_folder && self.known.contains(written.as_slice()) {
                 Resolved::File {
                     path: written,
                     fragment,

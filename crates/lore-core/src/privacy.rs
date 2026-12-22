@@ -17,7 +17,8 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 
 use crate::config::{Config, DEFAULT_MAX_FILE_BYTES};
-use crate::glob::Glob;
+use crate::glob::{Glob, GlobError};
+use crate::index::is_symlink_path;
 use crate::report::{redact_bytes, Paths, TreePath};
 use crate::{walk, InputError};
 
@@ -116,19 +117,24 @@ pub enum IpAllowRule {
 
 impl IpAllowRule {
     /// Parses a CIDR block (`a.b.c.d/prefix`) or a glob pattern.
-    pub fn parse(raw: &str) -> Result<Self, String> {
+    pub fn parse(raw: &str) -> Result<Self, GlobError> {
         let trimmed = raw.trim();
+        let error = |what, reason| GlobError {
+            what,
+            pattern: trimmed.to_string(),
+            reason,
+        };
         if trimmed.is_empty() {
-            return Err("IP allow rule cannot be empty".to_string());
+            return Err(error("IP allow rule", "it is empty"));
         }
         if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
-            let octets = parse_ipv4_exact(ip_part)
-                .ok_or_else(|| format!("invalid IPv4 CIDR `{trimmed}`: bad IPv4 address"))?;
+            let octets =
+                parse_ipv4_exact(ip_part).ok_or_else(|| error("IPv4 CIDR", "bad IPv4 address"))?;
             let prefix: u32 = prefix_part
                 .parse()
                 .ok()
                 .filter(|&p| p <= 32)
-                .ok_or_else(|| format!("invalid IPv4 CIDR `{trimmed}`: prefix must be 0 to 32"))?;
+                .ok_or_else(|| error("IPv4 CIDR", "prefix must be 0 to 32"))?;
             let ip_u32 = u32::from_be_bytes(octets);
             let mask = if prefix == 0 {
                 0
@@ -140,8 +146,7 @@ impl IpAllowRule {
                 mask,
             });
         }
-        let glob = Glob::new(trimmed).map_err(|e| e.to_string())?;
-        Ok(IpAllowRule::Pattern(glob))
+        Glob::new(trimmed).map(IpAllowRule::Pattern)
     }
 
     /// True when `ip` matches this rule.
@@ -166,21 +171,24 @@ pub struct PrivacyOptions {
 
 impl PrivacyOptions {
     /// Compiles a case-insensitive email allowlist glob (for example `*@example.com`).
-    pub fn parse_email_pattern(raw: &str) -> Result<Glob, String> {
+    pub fn parse_email_pattern(raw: &str) -> Result<Glob, GlobError> {
         let trimmed = raw.trim();
+        let error = |reason| GlobError {
+            what: "email allow pattern",
+            pattern: trimmed.to_string(),
+            reason,
+        };
         if trimmed.is_empty() {
-            return Err("email allow pattern cannot be empty".to_string());
+            return Err(error("it is empty"));
         }
         if trimmed.contains('/') {
-            return Err(format!(
-                "invalid email allow pattern `{trimmed}`: `/` is not allowed"
-            ));
+            return Err(error("`/` is not allowed"));
         }
-        Glob::new(&trimmed.to_ascii_lowercase()).map_err(|e| e.to_string())
+        Glob::new(&trimmed.to_ascii_lowercase())
     }
 
     /// Compiles a private IP allowlist rule (CIDR or glob).
-    pub fn parse_ip_rule(raw: &str) -> Result<IpAllowRule, String> {
+    pub fn parse_ip_rule(raw: &str) -> Result<IpAllowRule, GlobError> {
         IpAllowRule::parse(raw)
     }
 }
@@ -294,17 +302,20 @@ impl PrivacyReport {
 /// When `config` is provided, in-scope files follow `config.types`,
 /// `config.exclude`, `config.max_file_bytes` and `config.privacy`. When
 /// `config` is `None`, all `.md` and `.markdown` files under `root` are
-/// scanned with [`DEFAULT_MAX_FILE_BYTES`]. Symbolic links are never followed
-/// and `.git` directories are skipped.
+/// scanned with [`DEFAULT_MAX_FILE_BYTES`]. Symbolic links are never followed,
+/// a `root` that is one is refused, and `.git` directories are skipped.
 pub fn scan(
     root: &Path,
     config: Option<&Config>,
     extra: &PrivacyOptions,
 ) -> Result<PrivacyReport, InputError> {
+    if is_symlink_path(root) {
+        return Err(InputError("the tree is a symbolic link".to_string()));
+    }
     let root = fs::canonicalize(root)
-        .map_err(|e| InputError(format!("cannot open tree {}: {}", root.display(), e.kind())))?;
+        .map_err(|e| InputError(format!("cannot open the tree: {}", e.kind())))?;
     if !root.is_dir() {
-        return Err(InputError(format!("{} is not a directory", root.display())));
+        return Err(InputError("the tree is not a directory".to_string()));
     }
 
     let max_file_bytes = config.map_or(DEFAULT_MAX_FILE_BYTES, |c| c.max_file_bytes);
@@ -800,7 +811,7 @@ fn scan_home_paths(line: &str, out: &mut Vec<LineMatch>) {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'/' && (i == 0 || !is_path_left_neighbor(bytes[i - 1])) {
-            if let Some((code, redacted, end)) = match_unix_home(bytes, i) {
+            if let Some((code, redacted, end)) = match_unix_home(line, i) {
                 if !overlaps_any(out, i, end) {
                     out.push(LineMatch {
                         start: i,
@@ -817,7 +828,7 @@ fn scan_home_paths(line: &str, out: &mut Vec<LineMatch>) {
             && bytes.get(i + 1) == Some(&b':')
             && (i == 0 || !is_path_left_neighbor(bytes[i - 1]))
         {
-            if let Some(end) = match_windows_home(bytes, i) {
+            if let Some(end) = match_windows_home(line, i) {
                 if !overlaps_any(out, i, end) {
                     out.push(LineMatch {
                         start: i,
@@ -839,11 +850,35 @@ fn is_path_left_neighbor(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-'
 }
 
-fn is_username_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-'
+/// Outside ASCII a name may hold letters, combining marks and joiners, so
+/// everything counts except white space and common punctuation.
+fn is_username_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    }
+    !c.is_whitespace()
+        && !matches!(c,
+            '\u{80}'..='\u{9f}'                          // control characters
+            | '\u{ab}' | '\u{bb}'                        // angle quotes
+            | '\u{2010}'..='\u{205e}'                    // dashes, quotes, ellipsis
+            | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}'
+            | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' // full-width marks
+            | '\u{ff3b}'..='\u{ff3d}' | '\u{ff5b}'..='\u{ff65}')
 }
 
-fn match_unix_home(bytes: &[u8], i: usize) -> Option<(&'static str, &'static str, usize)> {
+/// The end of the user name starting at `start`, unless it is empty, `.` or
+/// `..`, and the character after it, if any.
+fn match_username(line: &str, start: usize) -> Option<(usize, Option<char>)> {
+    let rest = &line[start..];
+    let len = rest.find(|c| !is_username_char(c)).unwrap_or(rest.len());
+    if matches!(&rest[..len], "" | "." | "..") {
+        return None;
+    }
+    Some((start + len, rest[len..].chars().next()))
+}
+
+fn match_unix_home(line: &str, i: usize) -> Option<(&'static str, &'static str, usize)> {
+    let bytes = line.as_bytes();
     let (prefix_len, code, redacted) = if bytes[i..].starts_with(b"/Users/") {
         (7, "macos-home-path", "/Users/[REDACTED]/")
     } else if bytes[i..].starts_with(b"/home/") {
@@ -851,64 +886,44 @@ fn match_unix_home(bytes: &[u8], i: usize) -> Option<(&'static str, &'static str
     } else {
         return None;
     };
-    let user_start = i + prefix_len;
-    let user_end = scan_while(bytes, user_start, is_username_char);
-    let user = &bytes[user_start..user_end];
-    if user.is_empty() || user == b"." || user == b".." {
-        return None;
-    }
-    let end = match bytes.get(user_end) {
-        Some(&b'/') => user_end + 1,
-        Some(&c) if is_path_terminator(c) => user_end,
-        None => user_end,
-        _ => return None,
+    let (user_end, next) = match_username(line, i + prefix_len)?;
+    let end = match next {
+        Some('/') => user_end + 1,
+        Some(c) if !is_path_terminator(c) => return None,
+        _ => user_end,
     };
     Some((code, redacted, end))
 }
 
-fn match_windows_home(bytes: &[u8], i: usize) -> Option<usize> {
-    let rest = &bytes[i + 2..];
-    let after_users = if rest.len() >= 7
-        && rest[0] == b'\\'
-        && rest[1..6].eq_ignore_ascii_case(b"users")
-        && rest[6] == b'\\'
-    {
-        i + 2 + 7
-    } else if rest.len() >= 9
-        && rest.starts_with(b"\\\\")
-        && rest[2..7].eq_ignore_ascii_case(b"users")
-        && rest[7..9] == *b"\\\\"
-    {
-        i + 2 + 9
-    } else if rest.len() >= 7
-        && rest[0] == b'/'
-        && rest[1..6].eq_ignore_ascii_case(b"users")
-        && rest[6] == b'/'
-    {
-        i + 2 + 7
-    } else {
-        return None;
+fn match_windows_home(line: &str, i: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    // The end of the separator at `at`: `/`, `\` or an escaped `\\`.
+    let after_separator = |at: usize| match bytes.get(at..)? {
+        [b'\\', b'\\', ..] => Some(at + 2),
+        [b'\\' | b'/', ..] => Some(at + 1),
+        _ => None,
     };
-
-    let user_end = scan_while(bytes, after_users, is_username_char);
-    let user = &bytes[after_users..user_end];
-    if user.is_empty() || user == b"." || user == b".." {
+    let users = after_separator(i + 2)?;
+    if !bytes.get(users..users + 5)?.eq_ignore_ascii_case(b"users") {
         return None;
     }
-    let end = match bytes.get(user_end) {
-        Some(&b'\\') | Some(&b'/') => user_end + 1,
-        Some(&c) if is_path_terminator(c) => user_end,
-        None => user_end,
-        _ => return None,
-    };
-    Some(end)
+    let after_users = after_separator(users + 5)?;
+
+    let (user_end, next) = match_username(line, after_users)?;
+    match next {
+        Some('\\' | '/') => Some(user_end + 1),
+        Some(c) if !is_path_terminator(c) => None,
+        _ => Some(user_end),
+    }
 }
 
-fn is_path_terminator(b: u8) -> bool {
-    b.is_ascii_whitespace()
+/// Outside ASCII, whatever cannot be in a user name ends the path.
+fn is_path_terminator(c: char) -> bool {
+    !c.is_ascii()
+        || c.is_ascii_whitespace()
         || matches!(
-            b,
-            b'"' | b'\'' | b'`' | b')' | b']' | b'>' | b',' | b';' | b':' | b'}'
+            c,
+            '"' | '\'' | '`' | ')' | ']' | '>' | ',' | ';' | ':' | '}'
         )
 }
 
@@ -1057,11 +1072,108 @@ fn longest_run(bytes: &[u8], pred: impl Fn(&u8) -> bool) -> usize {
     best
 }
 
+/// How an error names a path the user passed to `lore privacy`.
+pub fn show_native_path(paths: Paths, path: &Path) -> String {
+    show_path(
+        paths,
+        &TreePath::from_bytes(path.as_os_str().as_encoded_bytes().to_vec()),
+    )
+}
+
+/// How an error shows a value the user wrote where a path or a private value
+/// may stand.
+pub fn show_value(paths: Paths, value: &str) -> String {
+    show_path(paths, &TreePath::from(value))
+}
+
+/// Whether a word that should be a plain name, such as a config key or an
+/// option, is a path or holds a private value.
+pub fn may_be_private(word: &str) -> bool {
+    word.contains(['/', '\\']) || holds_private_value(word)
+}
+
+/// A revealed path still hides the user name of a home path, and each file or
+/// folder name that holds a private value.
 fn show_path(paths: Paths, path: &TreePath) -> String {
-    match paths {
-        Paths::Revealed => path.display().into_owned(),
-        Paths::Redacted => redact_bytes(path.as_bytes()),
+    if paths == Paths::Redacted {
+        return redact_bytes(path.as_bytes());
     }
+    let names: Vec<&[u8]> = path.as_bytes().split(|&b| b == b'/').collect();
+    let mut shown = Vec::with_capacity(names.len());
+    for (i, &name) in names.iter().enumerate() {
+        let text = TreePath::from_bytes(name.to_vec()).display().into_owned();
+        // A Windows path may mix both separators, so its user name may stand
+        // in this name and its drive in an earlier one.
+        let so_far = String::from_utf8_lossy(&names[..=i].join(&b'\\')).into_owned();
+        let mut homes = Vec::new();
+        scan_home_paths(&so_far, &mut homes);
+        let start = so_far.len() - String::from_utf8_lossy(name).len();
+        let ends_here = homes.iter().any(|home| home.end > start);
+        if ends_here || is_home_user(&names[..i], name) || holds_private_value(&text) {
+            shown.push(redact_bytes(name));
+        } else {
+            shown.push(text);
+        }
+    }
+    shown.join("/")
+}
+
+/// Whether `name` is the user folder of a home path, given the names before
+/// it. The root of the tree counts as the root of the disk, since a copied
+/// home folder may be the tree.
+fn is_home_user(before: &[&[u8]], name: &[u8]) -> bool {
+    let Some((&homes, above)) = before.split_last() else {
+        return false;
+    };
+    let parent = above.last().copied().unwrap_or_default();
+    let starts_a_path = !parent.last().is_some_and(|&b| is_path_left_neighbor(b));
+    let on_a_drive = parent.ends_with(b":") && homes.eq_ignore_ascii_case(b"users");
+    let is_name = !matches!(name, b"" | b"." | b"..");
+    is_name && starts_a_path && (homes == b"Users" || homes == b"home" || on_a_drive)
+}
+
+/// Whether a file or folder name holds a value the scan looks for. Names join
+/// words with `_`, `-` and `.`, so a value may start or end at any of them,
+/// where running text would not count it.
+fn holds_private_value(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    // `_` is one byte, as is the space, so offsets stay the same.
+    let spaced = name.replace('_', " ");
+    let lower = spaced.to_ascii_lowercase();
+    let mut found = Vec::new();
+    scan_home_paths(name, &mut found);
+    scan_emails(name, &[], &mut found);
+    scan_emails(&spaced, &[], &mut found);
+    !found.is_empty()
+        || holds_joined_address(name, &spaced)
+        || lower.match_indices(".ts.net").any(|(i, host)| {
+            let next = lower.as_bytes().get(i + host.len());
+            i > 0 && is_dns_char(lower.as_bytes()[i - 1]) && !next.is_some_and(|&b| is_dns_char(b))
+        })
+        || (0..bytes.len())
+            .filter(|&i| i == 0 || matches!(bytes[i - 1], b'_' | b'-' | b'.' | b' '))
+            .any(|i| {
+                scan_secrets(&name[i..], &mut found);
+                let ip = parse_ipv4_at(bytes, i);
+                !found.is_empty() || ip.is_some_and(|(ip, _)| classify_private_ip(ip).is_some())
+            })
+}
+
+/// Finds an address that running text would not count: its first part ends in
+/// `_` or starts with `.`, or its domain goes on as `_old` or `.2024`.
+/// `spaced` is `name` with each `_` as a space.
+fn holds_joined_address(name: &str, spaced: &str) -> bool {
+    name.match_indices('@').any(|(at, _)| {
+        let before = at.checked_sub(1).map(|i| name.as_bytes()[i]);
+        let domain = &spaced[at..];
+        let ends = domain.match_indices('.').map(|(end, _)| end);
+        before.is_some_and(|b| is_email_local_char(b) || !b.is_ascii())
+            && ends.chain([domain.len()]).any(|end| {
+                let mut found = Vec::new();
+                scan_emails(&format!("x{}", &domain[..end]), &[], &mut found);
+                !found.is_empty()
+            })
+    })
 }
 
 fn plural(n: usize) -> &'static str {
@@ -1189,6 +1301,55 @@ Web URL: https://example.com/Users/notlocal/ and https://example.com/home/page/
     }
 
     #[test]
+    fn detects_windows_home_paths_with_mixed_separators() {
+        let text = "\
+C:\\Users/jotest/docs
+C:/Users\\jotest\\docs
+D:\\\\users/jotest\\docs
+C:/Users\\\\jotest
+Placeholder: C:\\Users/<name>/docs
+";
+        let findings = scan_single(text, &[], &[]);
+        let found: Vec<(usize, &str, Option<&str>)> = findings
+            .iter()
+            .map(|f| (f.line.unwrap(), f.code, f.redacted.as_deref()))
+            .collect();
+        let shown = Some("<drive>:\\Users\\[REDACTED]\\");
+        assert_eq!(
+            found,
+            [1, 2, 3, 4].map(|line| (line, "windows-home-path", shown))
+        );
+    }
+
+    #[test]
+    fn detects_home_paths_with_non_ascii_user_names() {
+        // Precomposed, decomposed, CJK, Devanagari with a virama, Windows.
+        let text = "\
+/Users/zo\u{eb}test/docs
+/home/zoe\u{308}test/docs
+/home/\u{6e2c}\u{8a66}/docs
+/home/\u{92a}\u{930}\u{940}\u{915}\u{94d}\u{937}\u{93e}/docs
+C:\\Users\\zo\u{eb}test\\Documents
+\u{201c}/home/zo\u{eb}test\u{201d}
+Placeholders: /Users/\u{2026}/ and /home/\u{ab}name\u{bb}/
+";
+        let findings = scan_single(text, &[], &[]);
+        let codes: Vec<(usize, &str)> =
+            findings.iter().map(|f| (f.line.unwrap(), f.code)).collect();
+        assert_eq!(
+            codes,
+            vec![
+                (1, "macos-home-path"),
+                (2, "linux-home-path"),
+                (3, "linux-home-path"),
+                (4, "linux-home-path"),
+                (5, "windows-home-path"),
+                (6, "linux-home-path"),
+            ]
+        );
+    }
+
+    #[test]
     fn detects_secrets_and_redacts_all_secret_payloads() {
         // Construct synthetic secret literals dynamically so source scanners
         // never mistake test fixtures for real credentials.
@@ -1280,6 +1441,85 @@ Package version: crate@1.2.3
             findings[0].redacted.as_deref(),
             Some("[REDACTED]@[REDACTED]")
         );
+    }
+
+    #[test]
+    fn a_revealed_path_hides_names_that_hold_private_values() {
+        let token = format!("{}{}", "ghp_", "0123456789abcdefghij0123456789ABCDEF");
+        let private = [
+            "jo.test@corp.test.md".to_string(),
+            "mail_jo_test@corp.test_old.md".to_string(),
+            "10.1.2.3.md".to_string(),
+            "server_10.1.2.3_notes.md".to_string(),
+            "host.10.1.2.3".to_string(),
+            "box.tail0test.ts.net.md".to_string(),
+            "box.tail0test.ts.net_old".to_string(),
+            "C:\\Users\\jotest\\a.md".to_string(),
+            format!("{token}.md"),
+            format!("backup_{token}.md"),
+        ];
+        for name in &private {
+            let hidden = redact_bytes(name.as_bytes());
+            let shown = show_path(
+                Paths::Revealed,
+                &TreePath::from(format!("docs/{name}/a.md").as_str()),
+            );
+            assert_eq!(shown, format!("docs/{hidden}/a.md"));
+        }
+        for name in [
+            "docs/release-10.2.md",
+            "docs/203.0.113.8.md",
+            "docs/logo@2x.png",
+            "docs/tests.network.md",
+            "docs/home/guide/intro.md",
+            "docs/@types/node.md",
+            "/srv/docs",
+        ] {
+            assert_eq!(show_path(Paths::Revealed, &TreePath::from(name)), name);
+        }
+
+        let report = PrivacyReport {
+            files: 1,
+            findings: vec![PrivacyFinding::input(
+                "not-utf8",
+                TreePath::from("docs/jo.test@corp.test.md"),
+            )],
+        };
+        for text in [
+            report.to_text(Paths::Revealed),
+            report.to_json(Paths::Revealed),
+        ] {
+            assert!(text.contains("docs/path#"), "{text}");
+            assert!(!text.contains("corp.test"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_revealed_path_hides_user_names_and_joined_addresses() {
+        let mut leaks = Vec::new();
+        for (before, name, after) in [
+            ("/Users/", "jotest", "/docs/a.md"),
+            ("/home/", "jo test+old", "/docs"),
+            ("Users/", "jotest", "/a.md"),
+            ("home/", "jotest", "/a.md"),
+            ("backup:/Users/", "jotest", "/a.md"),
+            ("C:/users/", "jotest", "/a.md"),
+            ("C:\\Users/", "jotest", "/a.md"),
+            ("C:/", "Users\\jotest", "/a.md"),
+            ("C:\\Users/", "jotest\\docs", "/a.md"),
+            ("docs/", "jo_@corp.test.md", ""),
+            ("docs/", "jo_@corp.test_old.md", ""),
+            ("docs/", ".jo@corp.test.md", ""),
+            ("docs/", "jo@corp.test.2024", "/a.md"),
+        ] {
+            let path = TreePath::from(format!("{before}{name}{after}").as_str());
+            let shown = show_path(Paths::Revealed, &path);
+            let hidden = redact_bytes(name.as_bytes());
+            if shown != format!("{before}{hidden}{after}") {
+                leaks.push(shown);
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:#?}");
     }
 
     #[test]

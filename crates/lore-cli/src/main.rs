@@ -1,5 +1,7 @@
 //! `lore`: the command line for lore-core.
 
+mod outputs;
+
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
@@ -7,11 +9,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use lore_core::index::{build as build_index, check_drift, tree_relative_path};
-use lore_core::privacy::scan as scan_privacy;
+use lore_core::index::{build as build_index, check_drift, is_generated, tree_relative_path};
+use lore_core::privacy::{may_be_private, scan as scan_privacy, show_native_path, show_value};
 use lore_core::{
-    check, load_config, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions, CONFIG_FILE,
+    check, load_config, load_config_as, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions,
+    CONFIG_FILE,
 };
+use outputs::{file_id, is_same_file, write_outputs, ONE_FILE};
 
 const USAGE: &str = "\
 usage: lore check [PATH] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--reveal-paths]
@@ -319,12 +323,34 @@ fn parse_index_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Command,
     }))
 }
 
+/// Whether `--reveal-paths` stands among the arguments of `lore privacy` as an
+/// option of its own, not as the value of the option before it.
+fn reveals_paths(mut iter: std::slice::Iter<'_, OsString>) -> bool {
+    while let Some(arg) = iter.next() {
+        match split_flag(arg) {
+            (Some("--reveal-paths"), None) => return true,
+            // Each option of `parse_privacy_args` that takes a value.
+            (Some("--format" | "--config" | "--allow-email" | "--allow-private-ip"), None) => {
+                iter.next();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Command, ParseError> {
     let mut root: Option<PathBuf> = None;
     let mut format = Format::Text;
     let mut config = None;
     let mut options = PrivacyOptions::default();
-    let mut paths = Paths::Redacted;
+    // Read ahead, so that an error in an earlier argument follows it too.
+    let paths = if reveals_paths(iter.clone()) {
+        Paths::Revealed
+    } else {
+        Paths::Redacted
+    };
+    let show = |value: &str| show_value(paths, value);
     while let Some(arg) = iter.next() {
         let shown = arg.to_string_lossy();
         let bytes = arg.as_encoded_bytes();
@@ -339,7 +365,7 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
                     _ => {
                         return Err(ParseError::privacy(format!(
                             "--format `{}` is not text or json",
-                            raw.to_string_lossy()
+                            show_native_path(paths, Path::new(&raw))
                         )));
                     }
                 };
@@ -358,7 +384,8 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
                     ParseError::privacy("--allow-email value must be valid UTF-8")
                 })?;
                 let glob = PrivacyOptions::parse_email_pattern(text)
-                    .map_err(|e| ParseError::privacy(format!("--allow-email: {e}")))?;
+                    .map_err(|e| format!("--allow-email: {}", e.message(&show)))
+                    .map_err(ParseError::privacy)?;
                 options.allow_emails.push(glob);
             }
             Some("--allow-private-ip") => {
@@ -368,17 +395,26 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
                     ParseError::privacy("--allow-private-ip value must be valid UTF-8")
                 })?;
                 let rule = PrivacyOptions::parse_ip_rule(text)
-                    .map_err(|e| ParseError::privacy(format!("--allow-private-ip: {e}")))?;
+                    .map_err(|e| format!("--allow-private-ip: {}", e.message(&show)))
+                    .map_err(ParseError::privacy)?;
                 options.allow_private_ips.push(rule);
             }
-            Some("--reveal-paths") if inline.is_none() => paths = Paths::Revealed,
+            Some("--reveal-paths") if inline.is_none() => {}
             _ if bytes.starts_with(b"-") && bytes != b"-" => {
-                return Err(ParseError::privacy(format!("unknown option `{shown}`")));
+                // The value after `=` may be a path, and so may the whole word.
+                let name = shown.split('=').next().unwrap_or_default();
+                let name = if may_be_private(name) {
+                    show(name)
+                } else {
+                    name.to_string()
+                };
+                return Err(ParseError::privacy(format!("unknown option `{name}`")));
             }
             _ => {
                 if root.is_some() {
                     return Err(ParseError::privacy(format!(
-                        "unexpected argument `{shown}`"
+                        "unexpected argument {}",
+                        show_native_path(paths, Path::new(arg))
                     )));
                 }
                 root = Some(PathBuf::from(arg));
@@ -509,8 +545,8 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     }
 
     if let (Some(md), Some(mf)) = (&md_target, &manifest_target) {
-        if md == mf {
-            return Err("--output and --manifest must be different files".to_string());
+        if is_same_file(md, mf) {
+            return Err(ONE_FILE.to_string());
         }
     }
 
@@ -529,6 +565,49 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     Ok(TargetMode::Files(targets))
 }
 
+/// Whether an existing file has another hard link, which may be a document.
+#[cfg(unix)]
+fn has_other_links(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).is_ok_and(|m| m.nlink() > 1)
+}
+
+#[cfg(not(unix))]
+fn has_other_links(_: &Path) -> bool {
+    false
+}
+
+/// Whether an output exists. Refuses to write over a symbolic link, the
+/// config, or a file in the tree that `lore index` did not generate. An empty
+/// file holds nothing to lose, and an interrupted run may have left it.
+fn may_replace(
+    kind: ArtifactKind,
+    target: &Path,
+    canonical_root: &Path,
+    config_path: &Path,
+) -> Result<bool, String> {
+    if is_symlink_path(target) {
+        return Err(format!(
+            "refusing to write through symbolic link {}",
+            target.display()
+        ));
+    }
+    if !target.is_file() {
+        return Ok(target.exists());
+    }
+    let is_source = tree_relative_path(canonical_root, target).is_some()
+        || has_other_links(target)
+        || is_same_file(target, config_path);
+    let replaceable = |content: Vec<u8>| content.is_empty() || is_generated(&content);
+    if is_source && !fs::read(target).is_ok_and(replaceable) {
+        return Err(format!(
+            "refusing to overwrite the {} target: it exists and lore index did not generate it",
+            kind.as_str()
+        ));
+    }
+    Ok(true)
+}
+
 fn run_check(args: CheckArgs) -> Result<(String, bool), String> {
     let config_path = args.config.unwrap_or_else(|| args.root.join(CONFIG_FILE));
     let config = load_config(&config_path).map_err(|e| e.to_string())?;
@@ -542,22 +621,35 @@ fn run_check(args: CheckArgs) -> Result<(String, bool), String> {
 }
 
 fn run_privacy(args: PrivacyArgs) -> Result<(String, bool), String> {
-    let canonical_root = fs::canonicalize(&args.root)
-        .map_err(|e| format!("cannot open tree {}: {}", args.root.display(), e.kind()))?;
-    if !canonical_root.is_dir() {
-        return Err(format!("{} is not a directory", canonical_root.display()));
+    if is_symlink_path(&args.root) {
+        return Err("the tree is a symbolic link; pass the folder it leads to".to_string());
     }
-    let config = match args.config {
-        Some(path) => Some(load_config(&path).map_err(|e| e.to_string())?),
+    let show = |path: &Path| show_native_path(args.paths, path);
+    let load = |path: &Path| {
+        load_config_as(path, &show(path), &|value| show_value(args.paths, value))
+            .map_err(|e| e.to_string())
+    };
+    let canonical_root = fs::canonicalize(&args.root)
+        .map_err(|e| format!("cannot open tree {}: {}", show(&args.root), e.kind()))?;
+    if !canonical_root.is_dir() {
+        return Err(format!("{} is not a directory", show(&canonical_root)));
+    }
+    let config = match &args.config {
+        Some(path) => Some(load(path)?),
         None => {
             let default_path = canonical_root.join(CONFIG_FILE);
             match default_path.symlink_metadata() {
-                Ok(_) => Some(load_config(&default_path).map_err(|e| e.to_string())?),
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(format!(
+                        "{CONFIG_FILE} in the tree is a symbolic link; pass the file with --config"
+                    ));
+                }
+                Ok(_) => Some(load(&default_path)?),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => {
                     return Err(format!(
                         "cannot read config {}: {}",
-                        default_path.display(),
+                        show(&default_path),
                         e.kind()
                     ));
                 }
@@ -594,9 +686,17 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
         return Err(format!("{} is not a directory", canonical_root.display()));
     }
 
+    let check_target = |kind: ArtifactKind, target: &Path| {
+        may_replace(kind, target, &canonical_root, &config_path)
+    };
+    let mut existed = Vec::new();
     let mut exclude_paths = HashSet::new();
     if let TargetMode::Files(targets) = &mode {
-        for (_, target) in targets {
+        for (kind, target) in targets {
+            if !args.check {
+                let id = file_id(target);
+                existed.push(check_target(*kind, target)?.then_some(id));
+            }
             if let Some(rel) = tree_relative_path(&canonical_root, target) {
                 exclude_paths.insert(rel);
             }
@@ -635,7 +735,12 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
                 .into_iter()
                 .map(|(kind, path)| {
                     let body = match kind {
-                        ArtifactKind::Markdown => index.to_markdown(),
+                        ArtifactKind::Markdown => {
+                            let folder = path
+                                .parent()
+                                .and_then(|dir| tree_relative_path(&canonical_root, dir));
+                            index.to_markdown_in(&folder.unwrap_or_default())
+                        }
                         ArtifactKind::Manifest => index.to_manifest_json(),
                     };
                     (kind, path, body)
@@ -651,7 +756,7 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
                 });
             }
 
-            write_outputs(&rendered)?;
+            write_outputs(&rendered, &existed, &check_target)?;
             let count = rendered.len();
             let docs = index.documents.len();
             Ok(IndexRun {
@@ -665,35 +770,6 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
             })
         }
     }
-}
-
-/// Writes generated index artifacts requested via `--output` or `--manifest`.
-/// Never called by `lore check`, stdout mode, or `lore index --check`.
-fn write_outputs(rendered: &[(ArtifactKind, PathBuf, String)]) -> Result<(), String> {
-    for (_, path, _) in rendered {
-        if is_symlink_path(path) {
-            return Err(format!(
-                "refusing to write through symbolic link {}",
-                path.display()
-            ));
-        }
-    }
-    for (_, path, content) in rendered {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!(
-                        "cannot create output directory {}: {}",
-                        parent.display(),
-                        e.kind()
-                    )
-                })?;
-            }
-        }
-        fs::write(path, content.as_bytes())
-            .map_err(|e| format!("cannot write output {}: {}", path.display(), e.kind()))?;
-    }
-    Ok(())
 }
 
 fn plural(n: usize) -> &'static str {

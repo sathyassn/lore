@@ -244,6 +244,77 @@ fn duplicate_headings_take_numbered_anchors() {
 }
 
 #[test]
+fn every_folder_on_the_way_of_a_link_must_exist() {
+    let root = scratch("missing-folder");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[ok](docs/../guide.md)\n[no folder](gone/../guide.md)\n[a file](guide.md/../docs/a.md)\n[case](Docs/../guide.md)\n[a](docs/a.md)\n"),
+    );
+    write(&root, "guide.md", doc("# Guide\n"));
+    write(
+        &root,
+        "docs/a.md",
+        doc("# A\n\n[up](../docs/../guide.md)\n"),
+    );
+    let out = check(&root, &["--reveal-paths"]);
+    let lines: Vec<&str> = out.stdout.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        [
+            "README.md:11 links/broken-link target=gone/../guide.md",
+            "README.md:12 links/broken-link target=guide.md/../docs/a.md",
+            "README.md:13 links/broken-link target=Docs/../guide.md",
+        ],
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn a_link_may_pass_through_a_folder_the_walk_skips() {
+    let root = scratch("skipped-folder");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[ok](.git/../guide.md) [deep](.git/hooks/../../guide.md)\n[no](.git/gone/../../guide.md)\n[a file](.git/HEAD/../../guide.md)\n[case](.GIT/../guide.md)\n"),
+    );
+    write(&root, "guide.md", doc("# Guide\n"));
+    write(&root, ".git/HEAD", "ref\n");
+    std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    let out = check(&root, &["--reveal-paths"]);
+    let lines: Vec<&str> = out.stdout.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        [
+            "README.md:11 links/broken-link target=.git/gone/../../guide.md",
+            "README.md:12 links/broken-link target=.git/HEAD/../../guide.md",
+            "README.md:13 links/broken-link target=.GIT/../guide.md",
+        ],
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn unused_reference_definitions_neither_link_nor_break() {
+    let root = scratch("unused-definitions");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[used][u]\n\n[u]: used.md\n[x]: lonely.md\n[y]: missing.md\n"),
+    );
+    write(&root, "used.md", doc("# Used\n"));
+    write(&root, "lonely.md", doc("# Lonely\n"));
+    let (code, found) = revealed(&root);
+    assert_eq!(code, 1);
+    assert_eq!(found, pairs(&[("lonely.md", "orphans/orphan")]));
+}
+
+#[test]
 fn letter_case_must_match_on_every_file_system() {
     let root = scratch("case");
     write(&root, "lore.json", CONFIG);

@@ -131,6 +131,128 @@ fn privacy_help_and_bad_arguments() {
 }
 
 #[test]
+fn errors_hide_paths_unless_revealed() {
+    let base = TempDir::new("privacy-error-paths");
+    write(&base, "client-folder/file.md", "# File\n");
+    write(&base, "client-folder/bad.json", "{ nope");
+    write(&base, "client-folder/binary.json", [0xff, 0xfe]);
+    write(&base, "bad-tree/client-folder/lore.json", "[]");
+    let tree = base.join("client-folder").to_str().unwrap().to_string();
+    let bad_tree = base.join("bad-tree/client-folder");
+    let bad_tree = bad_tree.to_str().unwrap().to_string();
+
+    for args in [
+        vec![format!("{tree}/missing")],
+        vec![format!("{tree}/file.md")],
+        vec![bad_tree],
+        vec![tree.clone(), format!("--config={tree}/missing.json")],
+        vec![tree.clone(), format!("--config={tree}/bad.json")],
+        vec![tree.clone(), format!("--config={tree}/binary.json")],
+        vec![tree.clone(), format!("{tree}/second")],
+    ] {
+        let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+        args.insert(0, "privacy");
+        let hidden = lore(&args);
+        assert_eq!(hidden.code, 2, "{args:?}: {}", hidden.stderr);
+        assert!(
+            !hidden.stderr.contains("client-folder"),
+            "{args:?}: {}",
+            hidden.stderr
+        );
+        assert!(hidden.stderr.contains("path#"), "{}", hidden.stderr);
+
+        args.insert(1, "--reveal-paths");
+        let revealed = lore(&args);
+        assert_eq!(revealed.code, 2, "{args:?}");
+        assert!(
+            revealed.stderr.contains("client-folder"),
+            "{args:?}: {}",
+            revealed.stderr
+        );
+    }
+
+    // A mistyped option is named without its value.
+    let out = lore(["privacy", &format!("--confg={tree}/lore.json")]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("`--confg`"), "{}", out.stderr);
+    assert!(!out.stderr.contains("client-folder"), "{}", out.stderr);
+}
+
+#[test]
+fn errors_hide_bad_values_unless_revealed() {
+    let root = clean_tree("privacy-error-values");
+    let tree = root.to_str().unwrap();
+    let mut cases: Vec<Vec<String>> = [
+        "--format=/srv/client-folder",
+        "--allow-email=client-folder/x@corp.test",
+        "--allow-email=[client-folder",
+        "--allow-private-ip=client-folder/8",
+        "--allow-private-ip=[client-folder",
+        "-/srv/client-folder",
+    ]
+    .iter()
+    .map(|arg| vec![arg.to_string()])
+    .collect();
+    let doc_type = r#""types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 1}]"#;
+    let configs = [
+        r#"{"types": [{"name": "d", "include": ["[client-folder"], "max_age_days": 1}]}"#.into(),
+        format!(r#"{{{doc_type}, "exclude": ["client-folder//x"]}}"#),
+        format!(r#"{{{doc_type}, "entry_points": ["client-folder/{{a"]}}"#),
+        format!(r#"{{{doc_type}, "/srv/client-folder": 1}}"#),
+        format!(r#"{{{doc_type}, "privacy": {{"allow_paths": ["[client-folder"]}}}}"#),
+        format!(r#"{{{doc_type}, "privacy": {{"allow_emails": ["client-folder/a"]}}}}"#),
+        format!(r#"{{{doc_type}, "privacy": {{"allow_private_ips": ["client-folder/8"]}}}}"#),
+        r#"{"types": [{"name": "a/client-folder", "include": ["a"], "max_age_days": 1},
+            {"name": "a/client-folder", "include": ["b"], "max_age_days": 1}]}"#
+            .into(),
+    ];
+    let folder = TempDir::new("privacy-error-values-config");
+    for (n, text) in configs.iter().enumerate() {
+        write(&folder, &format!("{n}.json"), text);
+        let path = folder.join(format!("{n}.json"));
+        cases.push(vec![format!("--config={}", path.to_str().unwrap())]);
+    }
+
+    let mut wrong = Vec::new();
+    for case in &cases {
+        let mut args = vec!["privacy", tree];
+        args.extend(case.iter().map(String::as_str));
+        let hidden = lore(&args);
+        args.push("--reveal-paths");
+        let revealed = lore(&args);
+        let right = hidden.code == 2
+            && hidden.stderr.contains("path#")
+            && !hidden.stderr.contains("client-folder")
+            && revealed.code == 2
+            && revealed.stderr.contains("client-folder");
+        if !right {
+            let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
+            wrong.push((first(&hidden.stderr), first(&revealed.stderr)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn reveal_paths_as_the_value_of_an_option_reveals_nothing() {
+    let bad = "--format=/srv/client-folder";
+    let mut wrong = Vec::new();
+    for option in [
+        "--format",
+        "--config",
+        "--allow-email",
+        "--allow-private-ip",
+    ] {
+        let hidden = lore(["privacy", bad, option, "--reveal-paths"]);
+        let revealed = lore(["privacy", bad, option, "x", "--reveal-paths"]);
+        if hidden.stderr.contains("client-folder") || !revealed.stderr.contains("client-folder") {
+            wrong.push(option);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
 fn detects_all_categories_and_never_echoes_raw_secrets() {
     let root = TempDir::new("privacy-all-categories");
     write(&root, "lore.json", CONFIG);
@@ -408,6 +530,43 @@ fn symlink_safety_non_utf8_and_oversized_files() {
     assert_eq!(parsed["findings"][1]["path"], "big.md");
     assert_eq!(parsed["findings"][1]["code"], "file-too-large");
     assert!(!out.stdout.contains(&ghp));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_root_or_default_config_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let outside = clean_tree("privacy-symlink-outside");
+    let base = TempDir::new("privacy-symlink-root");
+    symlink(&*outside, base.join("tree")).unwrap();
+    let link = base.join("tree");
+    for root in [link.clone(), link.join(""), link.join(".")] {
+        let out = privacy_cmd(&root, &[]);
+        assert_eq!(out.code, 2, "{root:?}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{root:?}");
+        assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    }
+    let err = lore_core::privacy::scan(&link, None, &Default::default())
+        .expect_err("scan refuses a symlinked root");
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+
+    // A folder above the root may be a link: the tree is still the one named.
+    write(&outside, "docs/page.md", "# Page\n");
+    assert_eq!(privacy_cmd(&link.join("docs"), &[]).code, 0);
+
+    // An outside config could switch the scan off for every file.
+    let tree = TempDir::new("privacy-symlink-config");
+    write(&tree, "README.md", "Contact leak@corp.test\n");
+    write(&outside, "off.json", r#"{"types": []}"#);
+    symlink(outside.join("off.json"), tree.join("lore.json")).unwrap();
+    let out = privacy_cmd(&tree, &[]);
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
+    // Naming that config is a choice, so it is used.
+    let named = outside.join("off.json");
+    let out = privacy_cmd(&tree, &["--config", named.to_str().unwrap()]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
 }
 
 #[test]

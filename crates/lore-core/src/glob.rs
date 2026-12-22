@@ -37,16 +37,33 @@ enum Token {
     },
 }
 
+/// How a message shows a value the user wrote, which may be private.
+pub type Show<'a> = &'a dyn Fn(&str) -> String;
+
 /// Why a pattern could not be compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlobError {
+    /// What the pattern was meant to be, such as `glob`.
+    pub what: &'static str,
     pub pattern: String,
     pub reason: &'static str,
 }
 
+impl GlobError {
+    /// The error text, with the pattern as `show` gives it.
+    pub fn message(&self, show: Show) -> String {
+        format!(
+            "invalid {} `{}`: {}",
+            self.what,
+            show(&self.pattern),
+            self.reason
+        )
+    }
+}
+
 impl fmt::Display for GlobError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid glob `{}`: {}", self.pattern, self.reason)
+        f.write_str(&self.message(&str::to_string))
     }
 }
 
@@ -58,6 +75,7 @@ impl Glob {
     /// Compiles `pattern`.
     pub fn new(pattern: &str) -> Result<Glob, GlobError> {
         let error = |reason| GlobError {
+            what: "glob",
             pattern: pattern.to_string(),
             reason,
         };
@@ -274,28 +292,63 @@ fn tokens(chars: &[char]) -> Result<Vec<Token>, &'static str> {
 }
 
 fn match_segments(segments: &[Segment], parts: &[Vec<char>]) -> bool {
-    match segments.split_first() {
-        None => parts.is_empty(),
-        Some((Segment::AnyDepth, rest)) => {
-            (0..=parts.len()).any(|skip| match_segments(rest, &parts[skip..]))
-        }
-        Some((Segment::Tokens(tokens), rest)) => match parts.split_first() {
-            Some((part, remaining)) => {
-                match_tokens(tokens, part) && match_segments(rest, remaining)
-            }
-            None => false,
+    match_run(
+        segments,
+        parts,
+        |segment| matches!(segment, Segment::AnyDepth),
+        |segment, part| match segment {
+            Segment::AnyDepth => true,
+            Segment::Tokens(tokens) => match_tokens(tokens, part),
         },
-    }
+    )
 }
 
 fn match_tokens(tokens: &[Token], text: &[char]) -> bool {
-    match tokens.split_first() {
-        None => text.is_empty(),
-        Some((Token::AnyRun, rest)) => (0..=text.len()).any(|n| match_tokens(rest, &text[n..])),
-        Some((token, rest)) => match text.split_first() {
-            Some((&c, remaining)) => match_one(token, c) && match_tokens(rest, remaining),
-            None => false,
-        },
+    match_run(
+        tokens,
+        text,
+        |token| matches!(token, Token::AnyRun),
+        |token, &c| match_one(token, c),
+    )
+}
+
+/// Matches all of `items` against `pattern`, where a wildcard takes any run
+/// of items and every other element takes one.
+///
+/// On a mismatch only the last wildcard needs to take one item more: what
+/// came before it already matched as early as it can. So the time is at most
+/// `pattern` times `items`, and the stack does not grow with either.
+fn match_run<P, T>(
+    pattern: &[P],
+    items: &[T],
+    is_wildcard: impl Fn(&P) -> bool,
+    matches_one: impl Fn(&P, &T) -> bool,
+) -> bool {
+    let (mut p, mut i) = (0, 0);
+    // The element after the last wildcard, and the item it was tried at.
+    let mut retry: Option<(usize, usize)> = None;
+    loop {
+        match pattern.get(p) {
+            Some(element) if is_wildcard(element) => {
+                p += 1;
+                retry = Some((p, i));
+                continue;
+            }
+            Some(element) if items.get(i).is_some_and(|item| matches_one(element, item)) => {
+                p += 1;
+                i += 1;
+                continue;
+            }
+            None if i == items.len() => return true,
+            _ => {}
+        }
+        match retry {
+            Some((after, tried)) if tried < items.len() => {
+                (p, i) = (after, tried + 1);
+                retry = Some((after, tried + 1));
+            }
+            _ => return false,
+        }
     }
 }
 
@@ -334,6 +387,27 @@ mod tests {
         assert!(m("docs/**", "docs/a/b.md"));
         assert!(m("docs/**/x.md", "docs/x.md"));
         assert!(!m("docs/**/x.md", "other/x.md"));
+    }
+
+    #[test]
+    fn many_wildcards_match_without_blowup() {
+        // Each of these took exponential time when every `*` tried each rest.
+        let path = vec!["a"; 60].join("/");
+        assert!(!m(&format!("{}b", "**/a/".repeat(30)), &path));
+        assert!(m(&format!("{}a", "**/a/".repeat(30)), &path));
+        assert!(!m(&format!("{}b", "*a".repeat(30)), &"a".repeat(60)));
+        assert!(m(&format!("{}*", "*a".repeat(30)), &"a".repeat(60)));
+        // A failed later run must give text back to an earlier wildcard.
+        assert!(m("**/a/b/**/c", "a/a/b/x/c/c"));
+        assert!(m("*ab*c", "aabxcc"));
+    }
+
+    #[test]
+    fn a_very_long_pattern_does_not_exhaust_the_stack() {
+        assert!(m(&format!("{}a.md", "**/".repeat(200_000)), "x/a.md"));
+        assert!(!m(&format!("{}a.md", "**/".repeat(200_000)), "x/b.md"));
+        let long = "a".repeat(200_000);
+        assert!(m(&long, &long));
     }
 
     #[test]
