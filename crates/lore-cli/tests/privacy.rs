@@ -179,6 +179,61 @@ fn errors_hide_paths_unless_revealed() {
 }
 
 #[test]
+fn errors_hide_bad_values_unless_revealed() {
+    let root = clean_tree("privacy-error-values");
+    let tree = root.to_str().unwrap();
+    let mut cases: Vec<Vec<String>> = [
+        "--format=/srv/client-folder",
+        "--allow-email=client-folder/x@corp.test",
+        "--allow-email=[client-folder",
+        "--allow-private-ip=client-folder/8",
+        "--allow-private-ip=[client-folder",
+        "-/srv/client-folder",
+    ]
+    .iter()
+    .map(|arg| vec![arg.to_string()])
+    .collect();
+    let doc_type = r#""types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 1}]"#;
+    let configs = [
+        r#"{"types": [{"name": "d", "include": ["[client-folder"], "max_age_days": 1}]}"#.into(),
+        format!(r#"{{{doc_type}, "exclude": ["client-folder//x"]}}"#),
+        format!(r#"{{{doc_type}, "entry_points": ["client-folder/{{a"]}}"#),
+        format!(r#"{{{doc_type}, "/srv/client-folder": 1}}"#),
+        format!(r#"{{{doc_type}, "privacy": {{"allow_paths": ["[client-folder"]}}}}"#),
+        format!(r#"{{{doc_type}, "privacy": {{"allow_emails": ["client-folder/a"]}}}}"#),
+        format!(r#"{{{doc_type}, "privacy": {{"allow_private_ips": ["client-folder/8"]}}}}"#),
+        r#"{"types": [{"name": "a/client-folder", "include": ["a"], "max_age_days": 1},
+            {"name": "a/client-folder", "include": ["b"], "max_age_days": 1}]}"#
+            .into(),
+    ];
+    let folder = TempDir::new("privacy-error-values-config");
+    for (n, text) in configs.iter().enumerate() {
+        write(&folder, &format!("{n}.json"), text);
+        let path = folder.join(format!("{n}.json"));
+        cases.push(vec![format!("--config={}", path.to_str().unwrap())]);
+    }
+
+    let mut wrong = Vec::new();
+    for case in &cases {
+        let mut args = vec!["privacy", tree];
+        args.extend(case.iter().map(String::as_str));
+        let hidden = lore(&args);
+        args.push("--reveal-paths");
+        let revealed = lore(&args);
+        let right = hidden.code == 2
+            && hidden.stderr.contains("path#")
+            && !hidden.stderr.contains("client-folder")
+            && revealed.code == 2
+            && revealed.stderr.contains("client-folder");
+        if !right {
+            let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
+            wrong.push((first(&hidden.stderr), first(&revealed.stderr)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn detects_all_categories_and_never_echoes_raw_secrets() {
     let root = TempDir::new("privacy-all-categories");
     write(&root, "lore.json", CONFIG);

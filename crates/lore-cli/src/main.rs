@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use lore_core::index::{
     build as build_index, check_drift, is_generated, resolve_location, tree_relative_path,
 };
-use lore_core::privacy::{scan as scan_privacy, show_native_path};
+use lore_core::privacy::{may_be_private, scan as scan_privacy, show_native_path, show_value};
 use lore_core::{
     check, load_config, load_config_as, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions,
     CONFIG_FILE,
@@ -327,7 +327,13 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
     let mut format = Format::Text;
     let mut config = None;
     let mut options = PrivacyOptions::default();
-    let mut paths = Paths::Redacted;
+    // Read ahead, so that an error in an earlier argument follows it too.
+    let paths = if iter.clone().any(|arg| arg == "--reveal-paths") {
+        Paths::Revealed
+    } else {
+        Paths::Redacted
+    };
+    let show = |value: &str| show_value(paths, value);
     while let Some(arg) = iter.next() {
         let shown = arg.to_string_lossy();
         let bytes = arg.as_encoded_bytes();
@@ -342,7 +348,7 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
                     _ => {
                         return Err(ParseError::privacy(format!(
                             "--format `{}` is not text or json",
-                            raw.to_string_lossy()
+                            show_native_path(paths, Path::new(&raw))
                         )));
                     }
                 };
@@ -361,7 +367,8 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
                     ParseError::privacy("--allow-email value must be valid UTF-8")
                 })?;
                 let glob = PrivacyOptions::parse_email_pattern(text)
-                    .map_err(|e| ParseError::privacy(format!("--allow-email: {e}")))?;
+                    .map_err(|e| format!("--allow-email: {}", e.message(&show)))
+                    .map_err(ParseError::privacy)?;
                 options.allow_emails.push(glob);
             }
             Some("--allow-private-ip") => {
@@ -371,13 +378,19 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
                     ParseError::privacy("--allow-private-ip value must be valid UTF-8")
                 })?;
                 let rule = PrivacyOptions::parse_ip_rule(text)
-                    .map_err(|e| ParseError::privacy(format!("--allow-private-ip: {e}")))?;
+                    .map_err(|e| format!("--allow-private-ip: {}", e.message(&show)))
+                    .map_err(ParseError::privacy)?;
                 options.allow_private_ips.push(rule);
             }
-            Some("--reveal-paths") if inline.is_none() => paths = Paths::Revealed,
+            Some("--reveal-paths") if inline.is_none() => {}
             _ if bytes.starts_with(b"-") && bytes != b"-" => {
-                // The value after `=` may be a path.
+                // The value after `=` may be a path, and so may the whole word.
                 let name = shown.split('=').next().unwrap_or_default();
+                let name = if may_be_private(name) {
+                    show(name)
+                } else {
+                    name.to_string()
+                };
                 return Err(ParseError::privacy(format!("unknown option `{name}`")));
             }
             _ => {
@@ -612,7 +625,10 @@ fn run_privacy(args: PrivacyArgs) -> Result<(String, bool), String> {
         return Err("the tree is a symbolic link; pass the folder it leads to".to_string());
     }
     let show = |path: &Path| show_native_path(args.paths, path);
-    let load = |path: &Path| load_config_as(path, &show(path)).map_err(|e| e.to_string());
+    let load = |path: &Path| {
+        load_config_as(path, &show(path), &|value| show_value(args.paths, value))
+            .map_err(|e| e.to_string())
+    };
     let canonical_root = fs::canonicalize(&args.root)
         .map_err(|e| format!("cannot open tree {}: {}", show(&args.root), e.kind()))?;
     if !canonical_root.is_dir() {

@@ -37,16 +37,33 @@ enum Token {
     },
 }
 
+/// How a message shows a value the user wrote, which may be private.
+pub type Show<'a> = &'a dyn Fn(&str) -> String;
+
 /// Why a pattern could not be compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlobError {
+    /// What the pattern was meant to be, such as `glob`.
+    pub what: &'static str,
     pub pattern: String,
     pub reason: &'static str,
 }
 
+impl GlobError {
+    /// The error text, with the pattern as `show` gives it.
+    pub fn message(&self, show: Show) -> String {
+        format!(
+            "invalid {} `{}`: {}",
+            self.what,
+            show(&self.pattern),
+            self.reason
+        )
+    }
+}
+
 impl fmt::Display for GlobError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid glob `{}`: {}", self.pattern, self.reason)
+        f.write_str(&self.message(&str::to_string))
     }
 }
 
@@ -58,6 +75,7 @@ impl Glob {
     /// Compiles `pattern`.
     pub fn new(pattern: &str) -> Result<Glob, GlobError> {
         let error = |reason| GlobError {
+            what: "glob",
             pattern: pattern.to_string(),
             reason,
         };

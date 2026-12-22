@@ -17,7 +17,7 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 
 use crate::config::{Config, DEFAULT_MAX_FILE_BYTES};
-use crate::glob::Glob;
+use crate::glob::{Glob, GlobError};
 use crate::index::is_symlink_path;
 use crate::report::{redact_bytes, Paths, TreePath};
 use crate::{walk, InputError};
@@ -117,19 +117,24 @@ pub enum IpAllowRule {
 
 impl IpAllowRule {
     /// Parses a CIDR block (`a.b.c.d/prefix`) or a glob pattern.
-    pub fn parse(raw: &str) -> Result<Self, String> {
+    pub fn parse(raw: &str) -> Result<Self, GlobError> {
         let trimmed = raw.trim();
+        let error = |what, reason| GlobError {
+            what,
+            pattern: trimmed.to_string(),
+            reason,
+        };
         if trimmed.is_empty() {
-            return Err("IP allow rule cannot be empty".to_string());
+            return Err(error("IP allow rule", "it is empty"));
         }
         if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
-            let octets = parse_ipv4_exact(ip_part)
-                .ok_or_else(|| format!("invalid IPv4 CIDR `{trimmed}`: bad IPv4 address"))?;
+            let octets =
+                parse_ipv4_exact(ip_part).ok_or_else(|| error("IPv4 CIDR", "bad IPv4 address"))?;
             let prefix: u32 = prefix_part
                 .parse()
                 .ok()
                 .filter(|&p| p <= 32)
-                .ok_or_else(|| format!("invalid IPv4 CIDR `{trimmed}`: prefix must be 0 to 32"))?;
+                .ok_or_else(|| error("IPv4 CIDR", "prefix must be 0 to 32"))?;
             let ip_u32 = u32::from_be_bytes(octets);
             let mask = if prefix == 0 {
                 0
@@ -141,8 +146,7 @@ impl IpAllowRule {
                 mask,
             });
         }
-        let glob = Glob::new(trimmed).map_err(|e| e.to_string())?;
-        Ok(IpAllowRule::Pattern(glob))
+        Glob::new(trimmed).map(IpAllowRule::Pattern)
     }
 
     /// True when `ip` matches this rule.
@@ -167,21 +171,24 @@ pub struct PrivacyOptions {
 
 impl PrivacyOptions {
     /// Compiles a case-insensitive email allowlist glob (for example `*@example.com`).
-    pub fn parse_email_pattern(raw: &str) -> Result<Glob, String> {
+    pub fn parse_email_pattern(raw: &str) -> Result<Glob, GlobError> {
         let trimmed = raw.trim();
+        let error = |reason| GlobError {
+            what: "email allow pattern",
+            pattern: trimmed.to_string(),
+            reason,
+        };
         if trimmed.is_empty() {
-            return Err("email allow pattern cannot be empty".to_string());
+            return Err(error("it is empty"));
         }
         if trimmed.contains('/') {
-            return Err(format!(
-                "invalid email allow pattern `{trimmed}`: `/` is not allowed"
-            ));
+            return Err(error("`/` is not allowed"));
         }
-        Glob::new(&trimmed.to_ascii_lowercase()).map_err(|e| e.to_string())
+        Glob::new(&trimmed.to_ascii_lowercase())
     }
 
     /// Compiles a private IP allowlist rule (CIDR or glob).
-    pub fn parse_ip_rule(raw: &str) -> Result<IpAllowRule, String> {
+    pub fn parse_ip_rule(raw: &str) -> Result<IpAllowRule, GlobError> {
         IpAllowRule::parse(raw)
     }
 }
@@ -1082,6 +1089,18 @@ pub fn show_native_path(paths: Paths, path: &Path) -> String {
         paths,
         &TreePath::from_bytes(path.as_os_str().as_encoded_bytes().to_vec()),
     )
+}
+
+/// How an error shows a value the user wrote where a path or a private value
+/// may stand.
+pub fn show_value(paths: Paths, value: &str) -> String {
+    show_path(paths, &TreePath::from(value))
+}
+
+/// Whether a word that should be a plain name, such as a config key or an
+/// option, is a path or holds a private value.
+pub fn may_be_private(word: &str) -> bool {
+    word.contains(['/', '\\']) || holds_private_value(word)
 }
 
 /// A revealed path still hides the user name of a home path, and each file or

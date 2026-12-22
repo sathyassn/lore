@@ -36,6 +36,7 @@ pub use privacy::{
 pub use report::{Check, Fact, Finding, Paths, Report, TreePath, SCHEMA};
 
 use frontmatter::{FieldValue, Fields, Split};
+use glob::Show;
 use markdown::{Body, LinkKind};
 
 /// Input the check cannot run on: a missing tree or an unusable config.
@@ -52,17 +53,18 @@ impl std::error::Error for InputError {}
 
 /// Reads and validates a config file.
 pub fn load_config(path: &Path) -> Result<Config, InputError> {
-    load_config_as(path, &path.display().to_string())
+    load_config_as(path, &path.display().to_string(), &str::to_string)
 }
 
-/// [`load_config`], with errors that call the file `shown`.
-pub fn load_config_as(path: &Path, shown: &str) -> Result<Config, InputError> {
+/// [`load_config`], with errors that call the file `shown` and give the
+/// values written in it as `show` does.
+pub fn load_config_as(path: &Path, shown: &str, show: Show) -> Result<Config, InputError> {
     let bytes = fs::read(path)
         .map_err(|e| InputError(format!("cannot read config {shown}: {}", e.kind())))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| InputError(format!("config {shown} is not UTF-8")))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    Config::parse(text).map_err(|e| InputError(format!("config {shown}: {e}")))
+    Config::parse_as(text, show).map_err(|e| InputError(format!("config {shown}: {e}")))
 }
 
 struct Doc<'a> {

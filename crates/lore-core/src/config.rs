@@ -4,8 +4,8 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-use crate::glob::Glob;
-use crate::privacy::{IpAllowRule, PrivacyOptions};
+use crate::glob::{Glob, GlobError, Show};
+use crate::privacy::{may_be_private, IpAllowRule, PrivacyOptions};
 
 /// The file name lore reads at the tree root.
 pub const CONFIG_FILE: &str = "lore.json";
@@ -74,6 +74,12 @@ const PRIVACY_KEYS: &[&str] = &["allow_emails", "allow_private_ips", "allow_path
 impl Config {
     /// Parses and validates the text of a `lore.json` file.
     pub fn parse(text: &str) -> Result<Config, ConfigError> {
+        Config::parse_as(text, &str::to_string)
+    }
+
+    /// [`Config::parse`], with errors that give patterns, and names that may
+    /// be paths, as `show` does.
+    pub fn parse_as(text: &str, show: Show) -> Result<Config, ConfigError> {
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(e) => return err(format!("config is not valid JSON: {e}")),
@@ -81,7 +87,7 @@ impl Config {
         let Value::Object(top) = value else {
             return err("config must be a JSON object");
         };
-        reject_unknown(&top, TOP_KEYS, "config")?;
+        reject_unknown(&top, TOP_KEYS, "config", show)?;
 
         let Some(types_value) = top.get("types") else {
             return err("config is missing `types`");
@@ -95,17 +101,18 @@ impl Config {
             let Value::Object(object) = item else {
                 return err(format!("`{where_}` must be an object"));
             };
-            reject_unknown(object, TYPE_KEYS, &where_)?;
+            reject_unknown(object, TYPE_KEYS, &where_, show)?;
             let name = match object.get("name") {
                 Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
                 Some(_) => return err(format!("`{where_}.name` must be a non-empty string")),
                 None => return err(format!("`{where_}` is missing `name`")),
             };
             if types.iter().any(|t| t.name == name) {
+                let name = show_name(&name, show);
                 return err(format!("type name `{name}` is used twice"));
             }
             let include = match object.get("include") {
-                Some(value) => globs(value, &format!("{where_}.include"))?,
+                Some(value) => globs(value, &format!("{where_}.include"), show)?,
                 None => return err(format!("`{where_}` is missing `include`")),
             };
             if include.is_empty() {
@@ -132,7 +139,7 @@ impl Config {
         }
 
         let exclude = match top.get("exclude") {
-            Some(value) => globs(value, "exclude")?,
+            Some(value) => globs(value, "exclude", show)?,
             None => Vec::new(),
         };
         let required = match top.get("required") {
@@ -143,7 +150,7 @@ impl Config {
                 .collect(),
         };
         let entry_points = match top.get("entry_points") {
-            Some(value) => globs(value, "entry_points")?,
+            Some(value) => globs(value, "entry_points", show)?,
             None => vec![
                 Glob::new("README.md").expect("valid default"),
                 Glob::new("index.md").expect("valid default"),
@@ -162,7 +169,7 @@ impl Config {
             None => DEFAULT_MAX_FILE_BYTES,
         };
         let privacy = match top.get("privacy") {
-            Some(value) => parse_privacy(value)?,
+            Some(value) => parse_privacy(value, show)?,
             None => PrivacyConfig::default(),
         };
 
@@ -199,16 +206,27 @@ impl Config {
     }
 }
 
+/// A key or type name in an error: as written, unless it may be private.
+fn show_name(name: &str, show: Show) -> String {
+    if may_be_private(name) {
+        show(name)
+    } else {
+        name.to_string()
+    }
+}
+
 fn reject_unknown(
     object: &Map<String, Value>,
     allowed: &[&str],
     where_: &str,
+    show: Show,
 ) -> Result<(), ConfigError> {
     // serde_json's map is ordered, so the first unknown key is deterministic.
     for key in object.keys() {
         if !allowed.contains(&key.as_str()) {
             return err(format!(
-                "unknown key `{key}` in {where_}; allowed: {}",
+                "unknown key `{}` in {where_}; allowed: {}",
+                show_name(key, show),
                 allowed.join(", ")
             ));
         }
@@ -230,40 +248,47 @@ fn strings(value: &Value, where_: &str) -> Result<Vec<String>, ConfigError> {
     Ok(out)
 }
 
-fn globs(value: &Value, where_: &str) -> Result<Vec<Glob>, ConfigError> {
+fn globs(value: &Value, where_: &str, show: Show) -> Result<Vec<Glob>, ConfigError> {
+    patterns(value, where_, show, Glob::new)
+}
+
+fn patterns<T>(
+    value: &Value,
+    where_: &str,
+    show: Show,
+    compile: impl Fn(&str) -> Result<T, GlobError>,
+) -> Result<Vec<T>, ConfigError> {
     strings(value, where_)?
         .iter()
-        .map(|s| Glob::new(s).map_err(|e| ConfigError(format!("`{where_}`: {e}"))))
+        .map(|s| compile(s).map_err(|e| ConfigError(format!("`{where_}`: {}", e.message(show)))))
         .collect()
 }
 
-fn parse_privacy(value: &Value) -> Result<PrivacyConfig, ConfigError> {
+fn parse_privacy(value: &Value, show: Show) -> Result<PrivacyConfig, ConfigError> {
     let Value::Object(object) = value else {
         return err("`privacy` must be an object");
     };
-    reject_unknown(object, PRIVACY_KEYS, "privacy")?;
+    reject_unknown(object, PRIVACY_KEYS, "privacy", show)?;
     let allow_emails = match object.get("allow_emails") {
-        Some(v) => strings(v, "privacy.allow_emails")?
-            .iter()
-            .map(|s| {
-                PrivacyOptions::parse_email_pattern(s)
-                    .map_err(|e| ConfigError(format!("`privacy.allow_emails`: {e}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
+        Some(v) => patterns(
+            v,
+            "privacy.allow_emails",
+            show,
+            PrivacyOptions::parse_email_pattern,
+        )?,
         None => Vec::new(),
     };
     let allow_private_ips = match object.get("allow_private_ips") {
-        Some(v) => strings(v, "privacy.allow_private_ips")?
-            .iter()
-            .map(|s| {
-                PrivacyOptions::parse_ip_rule(s)
-                    .map_err(|e| ConfigError(format!("`privacy.allow_private_ips`: {e}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
+        Some(v) => patterns(
+            v,
+            "privacy.allow_private_ips",
+            show,
+            PrivacyOptions::parse_ip_rule,
+        )?,
         None => Vec::new(),
     };
     let allow_paths = match object.get("allow_paths") {
-        Some(v) => globs(v, "privacy.allow_paths")?,
+        Some(v) => globs(v, "privacy.allow_paths", show)?,
         None => Vec::new(),
     };
     Ok(PrivacyConfig {
