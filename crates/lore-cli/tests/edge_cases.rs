@@ -273,6 +273,32 @@ fn every_folder_on_the_way_of_a_link_must_exist() {
 }
 
 #[test]
+fn a_link_may_pass_through_a_folder_the_walk_skips() {
+    let root = scratch("skipped-folder");
+    write(&root, "lore.json", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[ok](.git/../guide.md) [deep](.git/hooks/../../guide.md)\n[no](.git/gone/../../guide.md)\n[a file](.git/HEAD/../../guide.md)\n[case](.GIT/../guide.md)\n"),
+    );
+    write(&root, "guide.md", doc("# Guide\n"));
+    write(&root, ".git/HEAD", "ref\n");
+    std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    let out = check(&root, &["--reveal-paths"]);
+    let lines: Vec<&str> = out.stdout.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        [
+            "README.md:11 links/broken-link target=.git/gone/../../guide.md",
+            "README.md:12 links/broken-link target=.git/HEAD/../../guide.md",
+            "README.md:13 links/broken-link target=.GIT/../guide.md",
+        ],
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
 fn unused_reference_definitions_neither_link_nor_break() {
     let root = scratch("unused-definitions");
     write(&root, "lore.json", CONFIG);

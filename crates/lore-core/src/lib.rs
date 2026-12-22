@@ -537,12 +537,25 @@ struct Resolver<'a> {
     /// exactly, so a link whose letter case differs from the file name is
     /// broken on every file system, as it is on a case-sensitive one.
     known: HashSet<&'a [u8]>,
-    /// The walked folders alone: `x/..` works only when `x` is one.
+    /// The walked folders alone, a subset of what [`Resolver::is_folder`] finds.
     folders: HashSet<&'a [u8]>,
     has_symlinks: bool,
 }
 
 impl Resolver<'_> {
+    /// Whether the folder at the tree path `rel` exists, walked or skipped
+    /// (as `.git` is), under exactly this name and not through a link.
+    fn is_folder(&self, rel: &[u8]) -> bool {
+        if self.folders.contains(rel) {
+            return true;
+        }
+        let Ok(rel) = std::str::from_utf8(rel) else {
+            return false;
+        };
+        let full = self.root.join(rel);
+        full.is_dir() && fs::canonicalize(&full).is_ok_and(|real| real == full)
+    }
+
     /// Resolves a Markdown link target written in a document in the folder
     /// `dir` (exact relative bytes), which is `native_dir` on disk.
     fn markdown(&mut self, dir: &[u8], native_dir: &Path, raw: &str) -> Resolved {
@@ -576,7 +589,7 @@ impl Resolver<'_> {
             match part {
                 b"" | b"." => {}
                 b".." => {
-                    missing_folder |= !self.folders.contains(parts.join(&b'/').as_slice());
+                    missing_folder |= !self.is_folder(&parts.join(&b'/'));
                     if parts.pop().is_none() {
                         return Resolved::Escapes;
                     }
