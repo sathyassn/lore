@@ -1113,7 +1113,14 @@ fn show_path(paths: Paths, path: &TreePath) -> String {
     let mut shown = Vec::with_capacity(names.len());
     for (i, &name) in names.iter().enumerate() {
         let text = TreePath::from_bytes(name.to_vec()).display().into_owned();
-        if is_home_user(&names[..i], name) || holds_private_value(&text) {
+        // A Windows path may mix both separators, so its user name may stand
+        // in this name and its drive in an earlier one.
+        let so_far = String::from_utf8_lossy(&names[..=i].join(&b'\\')).into_owned();
+        let mut homes = Vec::new();
+        scan_home_paths(&so_far, &mut homes);
+        let start = so_far.len() - String::from_utf8_lossy(name).len();
+        let ends_here = homes.iter().any(|home| home.end > start);
+        if ends_here || is_home_user(&names[..i], name) || holds_private_value(&text) {
             shown.push(redact_bytes(name));
         } else {
             shown.push(text);
@@ -1451,7 +1458,7 @@ Package version: crate@1.2.3
         }
         for name in [
             "docs/release-10.2.md",
-            "docs/8.8.8.8.md",
+            "docs/203.0.113.8.md",
             "docs/logo@2x.png",
             "docs/tests.network.md",
             "docs/home/guide/intro.md",
@@ -1487,6 +1494,9 @@ Package version: crate@1.2.3
             ("home/", "jotest", "/a.md"),
             ("backup:/Users/", "jotest", "/a.md"),
             ("C:/users/", "jotest", "/a.md"),
+            ("C:\\Users/", "jotest", "/a.md"),
+            ("C:/", "Users\\jotest", "/a.md"),
+            ("C:\\Users/", "jotest\\docs", "/a.md"),
             ("docs/", "jo_@corp.test.md", ""),
             ("docs/", "jo_@corp.test_old.md", ""),
             ("docs/", ".jo@corp.test.md", ""),
