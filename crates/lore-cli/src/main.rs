@@ -529,7 +529,7 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
 
     if let (Some(md), Some(mf)) = (&md_target, &manifest_target) {
         if is_same_file(md, mf) {
-            return Err("--output and --manifest must be different files".to_string());
+            return Err(ONE_FILE.to_string());
         }
     }
 
@@ -548,16 +548,14 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     Ok(TargetMode::Files(targets))
 }
 
-/// Whether two paths name one file, existing or not. Names that differ only
-/// in letter case count as one, since many file systems treat them so.
+const ONE_FILE: &str = "--output and --manifest must be different files";
+
+/// Whether two paths lead to one place or to one existing file. It does not
+/// compare spellings: whether two new names are one file is only known once
+/// one of them exists.
 fn is_same_file(a: &Path, b: &Path) -> bool {
     let place = |p: &Path| resolve_location(p).unwrap_or_else(|| p.to_path_buf());
-    let (a, b) = (place(a), place(b));
-    let same_name = match (a.to_str(), b.to_str()) {
-        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
-        _ => a == b,
-    };
-    same_name || file_id(&a).is_some_and(|id| file_id(&b) == Some(id))
+    place(a) == place(b) || file_id(a).is_some_and(|id| file_id(b) == Some(id))
 }
 
 /// The device and inode of an existing file, equal for two hard links.
@@ -585,7 +583,8 @@ fn has_other_links(_: &Path) -> bool {
 }
 
 /// Refuses to write over the config, or over a file in the tree that
-/// `lore index` did not generate.
+/// `lore index` did not generate. An empty file holds nothing to lose, and an
+/// interrupted run may have left it.
 fn refuse_source_overwrite(
     targets: &[(ArtifactKind, PathBuf)],
     canonical_root: &Path,
@@ -598,7 +597,8 @@ fn refuse_source_overwrite(
         let is_source = tree_relative_path(canonical_root, target).is_some()
             || has_other_links(target)
             || is_same_file(target, config_path);
-        if is_source && !fs::read(target).is_ok_and(|content| is_generated(&content)) {
+        let replaceable = |content: Vec<u8>| content.is_empty() || is_generated(&content);
+        if is_source && !fs::read(target).is_ok_and(replaceable) {
             return Err(format!(
                 "refusing to overwrite the {} target: it exists and lore index did not generate it",
                 kind.as_str()
@@ -778,9 +778,10 @@ fn write_outputs(rendered: &[(ArtifactKind, PathBuf, String)]) -> Result<(), Str
             ));
         }
     }
-    // Every output is complete before the first one is moved into place.
-    let mut complete = Vec::with_capacity(rendered.len());
-    for (_, path, content) in rendered {
+    // Only the file system knows which new names are one file, so every name
+    // is reserved before anything is written.
+    let mut reserved = Vec::with_capacity(rendered.len());
+    for (n, (_, path, _)) in rendered.iter().enumerate() {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|e| {
@@ -792,19 +793,64 @@ fn write_outputs(rendered: &[(ArtifactKind, PathBuf, String)]) -> Result<(), Str
                 })?;
             }
         }
+        match Created::at(path) {
+            Ok((_, reservation)) => reserved.push(Some(reservation)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let mut earlier = rendered[..n].iter();
+                if earlier.any(|(_, other, _)| is_same_file(other, path)) {
+                    return Err(ONE_FILE.to_string());
+                }
+                reserved.push(None);
+            }
+            Err(e) => return Err(cannot_write(path, &e)),
+        }
+    }
+    // Every output is complete before the first one is moved into place.
+    let mut complete = Vec::with_capacity(rendered.len());
+    for (_, path, content) in rendered {
         complete.push(Unplaced::write(path, content)?);
     }
-    for output in &complete {
+    for (output, reservation) in complete.iter().zip(&mut reserved) {
         output.place()?;
+        if let Some(reservation) = reservation {
+            reservation.kept = true;
+        }
     }
     Ok(())
 }
 
+/// A new file of this run. Dropping it removes the file, unless it is kept or
+/// another file has taken its name since.
+struct Created {
+    path: PathBuf,
+    id: Option<(u64, u64)>,
+    kept: bool,
+}
+
+impl Created {
+    fn at(path: &Path) -> std::io::Result<(fs::File, Created)> {
+        let file = fs::File::create_new(path)?;
+        let created = Created {
+            path: path.to_path_buf(),
+            id: file_id(path),
+            kept: false,
+        };
+        Ok((file, created))
+    }
+}
+
+impl Drop for Created {
+    fn drop(&mut self) {
+        if !self.kept && file_id(&self.path) == self.id {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// A finished output in a temporary file next to its place. Moving it there
 /// is one step for the file system, so its place never holds half a file.
-/// Dropping it removes the temporary file if it was not moved.
 struct Unplaced {
-    temporary: PathBuf,
+    temporary: Created,
     place: PathBuf,
 }
 
@@ -831,9 +877,8 @@ impl Unplaced {
         let mut n = 0;
         let (mut file, temporary) = loop {
             let name = format!(".lore-index-{}-{n}.tmp", std::process::id());
-            let path = place.with_file_name(name);
-            match fs::File::create_new(&path) {
-                Ok(file) => break (file, path),
+            match Created::at(&place.with_file_name(name)) {
+                Ok(created) => break created,
                 // An interrupted run with the same process number left it.
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
                 Err(e) => return Err(failed(e)),
@@ -853,13 +898,7 @@ impl Unplaced {
     }
 
     fn place(&self) -> Result<(), String> {
-        fs::rename(&self.temporary, &self.place).map_err(|e| cannot_write(&self.place, &e))
-    }
-}
-
-impl Drop for Unplaced {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temporary);
+        fs::rename(&self.temporary.path, &self.place).map_err(|e| cannot_write(&self.place, &e))
     }
 }
 

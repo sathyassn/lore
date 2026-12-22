@@ -367,7 +367,6 @@ fn two_outputs_that_reach_one_file_are_refused() {
     #[allow(unused_mut)]
     let mut pairs = vec![
         (md.clone(), base.join("new/deeper/../out.md")),
-        (md.clone(), base.join("new/OUT.md")),
         (base.join("new"), base.join("new/./sub/../index.md")),
     ];
     #[cfg(unix)]
@@ -395,6 +394,85 @@ fn two_outputs_that_reach_one_file_are_refused() {
         }
     }
     assert_eq!(snapshot(&base), before);
+}
+
+#[test]
+fn the_file_system_decides_whether_two_output_names_are_one_file() {
+    let root = valid_tree("index-folded-names");
+    let mut wrong = Vec::new();
+    // Letter case, Unicode form, and case pairs newer than some disks know.
+    for (n, (first, second)) in [
+        ("out.md", "OUT.md"),
+        ("caf\u{e9}.md", "cafe\u{301}.md"),
+        ("\u{10d0}.md", "\u{1c90}.md"),
+        ("\u{10597}.md", "\u{10570}.md"),
+        ("\u{10d70}.md", "\u{10d50}.md"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = scratch(&format!("index-folded-names-{n}"));
+        for folder in ["probe", "new", "old"] {
+            fs::create_dir(base.join(folder)).unwrap();
+        }
+        if fs::write(base.join("probe").join(first), "").is_err() {
+            continue; // this file system refuses the name
+        }
+        let one_file = base.join("probe").join(second).exists();
+        // The first file does not exist yet in `new`, and does in `old`.
+        let first_alone = base.join("old").join(first);
+        let made = index_cmd(&root, &["--output", first_alone.to_str().unwrap()]);
+        assert_eq!(made.code, 0, "{}", made.stderr);
+        for folder in ["new", "old"] {
+            let at = |name: &str| base.join(folder).join(name).to_str().unwrap().to_string();
+            let before = snapshot(&base.join(folder));
+            let out = index_cmd(&root, &["--output", &at(first), "--manifest", &at(second)]);
+            let made = fs::read_dir(base.join(folder)).unwrap().count();
+            let right = if one_file {
+                out.code == 2
+                    && out.stderr.contains("must be different files")
+                    && snapshot(&base.join(folder)) == before
+            } else {
+                out.code == 0 && made == 2
+            };
+            if !right {
+                wrong.push(format!(
+                    "{folder} {first} {second} one_file={one_file} code={} files={made} {}",
+                    out.code, out.stderr
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_failed_run_removes_the_files_it_reserved() {
+    let root = valid_tree("index-reserved");
+    let base = scratch("index-reserved-out");
+    write(&base, "plain.txt", "not a folder\n");
+    let before = snapshot(&base);
+    let output = base.join("index.md");
+    let blocked = base.join("plain.txt/manifest.json");
+    let args = [
+        "--output",
+        output.to_str().unwrap(),
+        "--manifest",
+        blocked.to_str().unwrap(),
+    ];
+    let out = index_cmd(&root, &args);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert_eq!(snapshot(&base), before);
+}
+
+#[test]
+fn an_empty_file_an_interrupted_run_left_is_replaced() {
+    let root = valid_tree("index-left-empty");
+    write(&root, "site/index.md", "");
+    let target = root.join("site/index.md");
+    let out = index_cmd(&root, &["--output", target.to_str().unwrap()]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(fs::metadata(&target).unwrap().len() > 0);
 }
 
 #[test]
