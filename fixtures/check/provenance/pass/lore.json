@@ -1,0 +1,7 @@
+{
+  "types": [
+    {"name": "note", "include": ["notes/**/*.md"], "max_age_days": 30},
+    {"name": "doc", "include": ["**/*.md"], "max_age_days": 365}
+  ],
+  "exclude": ["drafts/**"]
+}

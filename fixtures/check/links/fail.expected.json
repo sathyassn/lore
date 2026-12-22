@@ -1,0 +1,69 @@
+{
+  "as_of": "2026-06-30",
+  "findings": [
+    {
+      "check": "links",
+      "code": "broken-anchor",
+      "line": 16,
+      "path": "path#dc0dbe13416a",
+      "target": "path#292a911f9862"
+    },
+    {
+      "check": "links",
+      "code": "broken-anchor",
+      "line": 16,
+      "path": "path#dc0dbe13416a",
+      "target": "path#c83ebbc66b4b"
+    },
+    {
+      "check": "links",
+      "code": "broken-link",
+      "line": 16,
+      "path": "path#dc0dbe13416a",
+      "target": "path#586b1a63e9c2"
+    },
+    {
+      "check": "links",
+      "code": "link-escapes-root",
+      "line": 16,
+      "path": "path#dc0dbe13416a",
+      "target": "path#bd44b89043df"
+    },
+    {
+      "check": "links",
+      "code": "wikilink-ambiguous",
+      "line": 18,
+      "matches": 2,
+      "path": "path#dc0dbe13416a",
+      "target": "path#ab5aa97074c4"
+    },
+    {
+      "check": "links",
+      "code": "wikilink-unresolved",
+      "line": 18,
+      "path": "path#dc0dbe13416a",
+      "target": "path#20aeff0494e8"
+    },
+    {
+      "check": "links",
+      "code": "broken-link",
+      "line": 28,
+      "path": "path#dc0dbe13416a",
+      "target": "path#6d3cfd6c9fa9"
+    }
+  ],
+  "paths": "redacted",
+  "schema": "lore-report/v1",
+  "summary": {
+    "by_check": {
+      "freshness": 0,
+      "frontmatter": 0,
+      "input": 0,
+      "links": 7,
+      "orphans": 0,
+      "provenance": 0
+    },
+    "documents": 4,
+    "findings": 7
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "as_of": "2026-06-30",
+  "findings": [
+    {
+      "age_days": -1,
+      "check": "freshness",
+      "code": "future-date",
+      "last_reviewed": "2026-07-01",
+      "line": 5,
+      "max_age_days": 30,
+      "path": "path#f5b350b03809",
+      "type": "note"
+    },
+    {
+      "age_days": 31,
+      "check": "freshness",
+      "code": "stale",
+      "last_reviewed": "2026-05-30",
+      "line": 5,
+      "max_age_days": 30,
+      "path": "path#6fac8975f535",
+      "type": "note"
+    },
+    {
+      "age_days": 366,
+      "check": "freshness",
+      "code": "stale",
+      "last_reviewed": "2025-06-29",
+      "line": 5,
+      "max_age_days": 365,
+      "path": "path#9fe09c608da8",
+      "type": "doc"
+    }
+  ],
+  "paths": "redacted",
+  "schema": "lore-report/v1",
+  "summary": {
+    "by_check": {
+      "freshness": 3,
+      "frontmatter": 0,
+      "input": 0,
+      "links": 0,
+      "orphans": 0,
+      "provenance": 0
+    },
+    "documents": 7,
+    "findings": 3
+  }
+}
