@@ -804,7 +804,7 @@ fn scan_home_paths(line: &str, out: &mut Vec<LineMatch>) {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'/' && (i == 0 || !is_path_left_neighbor(bytes[i - 1])) {
-            if let Some((code, redacted, end)) = match_unix_home(bytes, i) {
+            if let Some((code, redacted, end)) = match_unix_home(line, i) {
                 if !overlaps_any(out, i, end) {
                     out.push(LineMatch {
                         start: i,
@@ -821,7 +821,7 @@ fn scan_home_paths(line: &str, out: &mut Vec<LineMatch>) {
             && bytes.get(i + 1) == Some(&b':')
             && (i == 0 || !is_path_left_neighbor(bytes[i - 1]))
         {
-            if let Some(end) = match_windows_home(bytes, i) {
+            if let Some(end) = match_windows_home(line, i) {
                 if !overlaps_any(out, i, end) {
                     out.push(LineMatch {
                         start: i,
@@ -843,11 +843,35 @@ fn is_path_left_neighbor(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-'
 }
 
-fn is_username_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-'
+/// Outside ASCII a name may hold letters, combining marks and joiners, so
+/// everything counts except white space and common punctuation.
+fn is_username_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    }
+    !c.is_whitespace()
+        && !matches!(c,
+            '\u{80}'..='\u{9f}'                          // control characters
+            | '\u{ab}' | '\u{bb}'                        // angle quotes
+            | '\u{2010}'..='\u{205e}'                    // dashes, quotes, ellipsis
+            | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}'
+            | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' // full-width marks
+            | '\u{ff3b}'..='\u{ff3d}' | '\u{ff5b}'..='\u{ff65}')
 }
 
-fn match_unix_home(bytes: &[u8], i: usize) -> Option<(&'static str, &'static str, usize)> {
+/// The end of the user name starting at `start`, unless it is empty, `.` or
+/// `..`, and the character after it, if any.
+fn match_username(line: &str, start: usize) -> Option<(usize, Option<char>)> {
+    let rest = &line[start..];
+    let len = rest.find(|c| !is_username_char(c)).unwrap_or(rest.len());
+    if matches!(&rest[..len], "" | "." | "..") {
+        return None;
+    }
+    Some((start + len, rest[len..].chars().next()))
+}
+
+fn match_unix_home(line: &str, i: usize) -> Option<(&'static str, &'static str, usize)> {
+    let bytes = line.as_bytes();
     let (prefix_len, code, redacted) = if bytes[i..].starts_with(b"/Users/") {
         (7, "macos-home-path", "/Users/[REDACTED]/")
     } else if bytes[i..].starts_with(b"/home/") {
@@ -855,22 +879,17 @@ fn match_unix_home(bytes: &[u8], i: usize) -> Option<(&'static str, &'static str
     } else {
         return None;
     };
-    let user_start = i + prefix_len;
-    let user_end = scan_while(bytes, user_start, is_username_char);
-    let user = &bytes[user_start..user_end];
-    if user.is_empty() || user == b"." || user == b".." {
-        return None;
-    }
-    let end = match bytes.get(user_end) {
-        Some(&b'/') => user_end + 1,
-        Some(&c) if is_path_terminator(c) => user_end,
-        None => user_end,
-        _ => return None,
+    let (user_end, next) = match_username(line, i + prefix_len)?;
+    let end = match next {
+        Some('/') => user_end + 1,
+        Some(c) if !is_path_terminator(c) => return None,
+        _ => user_end,
     };
     Some((code, redacted, end))
 }
 
-fn match_windows_home(bytes: &[u8], i: usize) -> Option<usize> {
+fn match_windows_home(line: &str, i: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
     let rest = &bytes[i + 2..];
     let after_users = if rest.len() >= 7
         && rest[0] == b'\\'
@@ -894,25 +913,21 @@ fn match_windows_home(bytes: &[u8], i: usize) -> Option<usize> {
         return None;
     };
 
-    let user_end = scan_while(bytes, after_users, is_username_char);
-    let user = &bytes[after_users..user_end];
-    if user.is_empty() || user == b"." || user == b".." {
-        return None;
+    let (user_end, next) = match_username(line, after_users)?;
+    match next {
+        Some('\\' | '/') => Some(user_end + 1),
+        Some(c) if !is_path_terminator(c) => None,
+        _ => Some(user_end),
     }
-    let end = match bytes.get(user_end) {
-        Some(&b'\\') | Some(&b'/') => user_end + 1,
-        Some(&c) if is_path_terminator(c) => user_end,
-        None => user_end,
-        _ => return None,
-    };
-    Some(end)
 }
 
-fn is_path_terminator(b: u8) -> bool {
-    b.is_ascii_whitespace()
+/// Outside ASCII, whatever cannot be in a user name ends the path.
+fn is_path_terminator(c: char) -> bool {
+    !c.is_ascii()
+        || c.is_ascii_whitespace()
         || matches!(
-            b,
-            b'"' | b'\'' | b'`' | b')' | b']' | b'>' | b',' | b';' | b':' | b'}'
+            c,
+            '"' | '\'' | '`' | ')' | ']' | '>' | ',' | ';' | ':' | '}'
         )
 }
 
@@ -1190,6 +1205,34 @@ Web URL: https://example.com/Users/notlocal/ and https://example.com/home/page/
                 assert!(!r.contains(name), "leaked `{name}` in `{r}`");
             }
         }
+    }
+
+    #[test]
+    fn detects_home_paths_with_non_ascii_user_names() {
+        // Precomposed, decomposed, CJK, Devanagari with a virama, Windows.
+        let text = "\
+/Users/zo\u{eb}test/docs
+/home/zoe\u{308}test/docs
+/home/\u{6e2c}\u{8a66}/docs
+/home/\u{92a}\u{930}\u{940}\u{915}\u{94d}\u{937}\u{93e}/docs
+C:\\Users\\zo\u{eb}test\\Documents
+\u{201c}/home/zo\u{eb}test\u{201d}
+Placeholders: /Users/\u{2026}/ and /home/\u{ab}name\u{bb}/
+";
+        let findings = scan_single(text, &[], &[]);
+        let codes: Vec<(usize, &str)> =
+            findings.iter().map(|f| (f.line.unwrap(), f.code)).collect();
+        assert_eq!(
+            codes,
+            vec![
+                (1, "macos-home-path"),
+                (2, "linux-home-path"),
+                (3, "linux-home-path"),
+                (4, "linux-home-path"),
+                (5, "windows-home-path"),
+                (6, "linux-home-path"),
+            ]
+        );
     }
 
     #[test]
