@@ -360,6 +360,108 @@ fn in_tree_output_is_self_excluded_and_idempotent() {
 }
 
 #[test]
+fn two_outputs_that_reach_one_file_are_refused() {
+    let root = valid_tree("index-one-target");
+    let base = scratch("index-one-target-out");
+    let md = base.join("new/out.md");
+    #[allow(unused_mut)]
+    let mut pairs = vec![
+        (md.clone(), base.join("new/deeper/../out.md")),
+        (md.clone(), base.join("new/OUT.md")),
+        (base.join("new"), base.join("new/./sub/../index.md")),
+    ];
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(base.join("real")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("alias")).unwrap();
+        pairs.push((base.join("real/a.md"), base.join("alias/a.md")));
+        fs::write(base.join("one.md"), "keep").unwrap();
+        fs::hard_link(base.join("one.md"), base.join("two.json")).unwrap();
+        pairs.push((base.join("one.md"), base.join("two.json")));
+    }
+    let before = snapshot(&base);
+    for (output, manifest) in &pairs {
+        for extra in [&[][..], &["--check"][..]] {
+            let mut args = vec![
+                "--output",
+                output.to_str().unwrap(),
+                "--manifest",
+                manifest.to_str().unwrap(),
+            ];
+            args.extend(extra);
+            let out = index_cmd(&root, &args);
+            assert_eq!(out.code, 2, "{args:?}: {}{}", out.stdout, out.stderr);
+            assert!(out.stderr.contains("must be different files"), "{args:?}");
+        }
+    }
+    assert_eq!(snapshot(&base), before);
+}
+
+#[test]
+fn a_source_document_or_config_is_never_overwritten() {
+    let root = valid_tree("index-source-target");
+    write(&root, "area/index.md", doc("# Hand-written\n"));
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n[Guide](guide.md) [[plan]] [Area](area/index.md)\n"),
+    );
+    let base = scratch("index-source-target-out");
+    write(&base, "lore.json", CONFIG);
+    let at = |rel: &str| root.join(rel).to_str().unwrap().to_string();
+    let outside = |rel: &str| base.join(rel).to_str().unwrap().to_string();
+
+    #[allow(unused_mut)]
+    let mut cases = vec![
+        vec!["--output".to_string(), at("guide.md")],
+        vec!["--output".to_string(), at("notes/../README.md")],
+        vec!["--output".to_string(), at("area")],
+        vec!["--manifest".to_string(), at("notes/plan.md")],
+        vec!["--manifest".to_string(), at("lore.json")],
+        vec![
+            "--config".to_string(),
+            outside("lore.json"),
+            "--manifest".to_string(),
+            outside("lore.json"),
+        ],
+    ];
+    #[cfg(unix)]
+    {
+        // `door/..` is the tree root, whatever the path looks like as text.
+        std::os::unix::fs::symlink(root.join("notes"), base.join("door")).unwrap();
+        cases.push(vec!["--output".to_string(), outside("door/../guide.md")]);
+        fs::hard_link(root.join("guide.md"), base.join("linked.md")).unwrap();
+        cases.push(vec!["--output".to_string(), outside("linked.md")]);
+    }
+    let before = (snapshot(&root), snapshot(&base));
+    for case in &cases {
+        let args: Vec<&str> = case.iter().map(String::as_str).collect();
+        let out = index_cmd(&root, &args);
+        assert_eq!(out.code, 2, "{args:?}: {}{}", out.stdout, out.stderr);
+        assert!(
+            out.stderr.contains("refusing to overwrite"),
+            "{args:?}: {}",
+            out.stderr
+        );
+        assert_eq!((snapshot(&root), snapshot(&base)), before, "{args:?}");
+    }
+
+    // A generated index and manifest in the tree are still replaced.
+    fs::remove_file(root.join("area/index.md")).unwrap();
+    let area = at("area");
+    for owner in ["first-team", "second-team"] {
+        let home = doc("# Home\n\n[Guide](guide.md) [[plan]]\n").replace("docs-team", owner);
+        write(&root, "README.md", home);
+        let out = index_cmd(&root, &["--output", &area]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        for name in ["area/index.md", "area/manifest.json"] {
+            let text = fs::read_to_string(root.join(name)).unwrap();
+            assert!(text.contains(owner), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
 fn invalid_tree_is_rejected_and_writes_nothing() {
     let root = scratch("index-invalid");
     copy_tree(&fixtures().join("journey/before"), &root);

@@ -7,7 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use lore_core::index::{build as build_index, check_drift, tree_relative_path};
+use lore_core::index::{
+    build as build_index, check_drift, is_generated, resolve_location, tree_relative_path,
+};
 use lore_core::privacy::scan as scan_privacy;
 use lore_core::{
     check, load_config, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions, CONFIG_FILE,
@@ -509,7 +511,7 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     }
 
     if let (Some(md), Some(mf)) = (&md_target, &manifest_target) {
-        if md == mf {
+        if is_same_file(md, mf) {
             return Err("--output and --manifest must be different files".to_string());
         }
     }
@@ -527,6 +529,66 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
         }
     }
     Ok(TargetMode::Files(targets))
+}
+
+/// Whether two paths name one file, existing or not. Names that differ only
+/// in letter case count as one, since many file systems treat them so.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    let place = |p: &Path| resolve_location(p).unwrap_or_else(|| p.to_path_buf());
+    let (a, b) = (place(a), place(b));
+    let same_name = match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => a == b,
+    };
+    same_name || file_id(&a).is_some_and(|id| file_id(&b) == Some(id))
+}
+
+/// The device and inode of an existing file, equal for two hard links.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether an existing file has another hard link, which may be a document.
+#[cfg(unix)]
+fn has_other_links(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).is_ok_and(|m| m.nlink() > 1)
+}
+
+#[cfg(not(unix))]
+fn has_other_links(_: &Path) -> bool {
+    false
+}
+
+/// Refuses to write over the config, or over a file in the tree that
+/// `lore index` did not generate.
+fn refuse_source_overwrite(
+    targets: &[(ArtifactKind, PathBuf)],
+    canonical_root: &Path,
+    config_path: &Path,
+) -> Result<(), String> {
+    for (kind, target) in targets {
+        if !target.is_file() {
+            continue;
+        }
+        let is_source = tree_relative_path(canonical_root, target).is_some()
+            || has_other_links(target)
+            || is_same_file(target, config_path);
+        if is_source && !fs::read(target).is_ok_and(|content| is_generated(&content)) {
+            return Err(format!(
+                "refusing to overwrite the {} target: it exists and lore index did not generate it",
+                kind.as_str()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn run_check(args: CheckArgs) -> Result<(String, bool), String> {
@@ -596,6 +658,9 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
 
     let mut exclude_paths = HashSet::new();
     if let TargetMode::Files(targets) = &mode {
+        if !args.check {
+            refuse_source_overwrite(targets, &canonical_root, &config_path)?;
+        }
         for (_, target) in targets {
             if let Some(rel) = tree_relative_path(&canonical_root, target) {
                 exclude_paths.insert(rel);

@@ -107,6 +107,9 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   the manifest, and `--manifest FILE` sets the manifest file path explicitly.
 - Output files placed inside `PATH` are excluded from the scan so generating
   and immediately running `--check` stays idempotent.
+- `lore index` exits `2` and writes nothing when both outputs are one file, or
+  when an output would replace the config or a file inside `PATH` that
+  `lore index` did not generate.
 - `--check` compares existing output files byte-for-byte without writing
   anything: exit `0` when up to date, `1` when missing or stale (paths redacted
   unless `--reveal-paths` is passed), `2` on bad input or config.
