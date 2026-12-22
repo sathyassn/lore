@@ -161,8 +161,9 @@ lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]
 
 `--format json` prints canonical sorted-key `lore-privacy/v1` JSON with
 `schema`, `paths`, `summary` (`files`, `findings`, `by_category`) and
-`findings` ordered by path, line, column, category and code. File paths are
-shown as `path#<sha256-12>` unless `--reveal-paths` is passed. Matched
+`findings` ordered by path, line, column, category and code. File paths, also
+in error messages, are shown as `path#<sha256-12>` unless `--reveal-paths` is
+passed. Matched
 sensitive values are always redacted (for example `ghp_[REDACTED]`,
 `[REDACTED].ts.net`, `/Users/[REDACTED]/`, `[REDACTED]@[REDACTED]`), even
 with `--reveal-paths`.

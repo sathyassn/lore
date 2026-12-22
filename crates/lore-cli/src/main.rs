@@ -10,9 +10,10 @@ use std::process::ExitCode;
 use lore_core::index::{
     build as build_index, check_drift, is_generated, resolve_location, tree_relative_path,
 };
-use lore_core::privacy::scan as scan_privacy;
+use lore_core::privacy::{scan as scan_privacy, show_native_path};
 use lore_core::{
-    check, load_config, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions, CONFIG_FILE,
+    check, load_config, load_config_as, ArtifactKind, Date, IndexOutcome, Paths, PrivacyOptions,
+    CONFIG_FILE,
 };
 
 const USAGE: &str = "\
@@ -375,12 +376,15 @@ fn parse_privacy_args(mut iter: std::slice::Iter<'_, OsString>) -> Result<Comman
             }
             Some("--reveal-paths") if inline.is_none() => paths = Paths::Revealed,
             _ if bytes.starts_with(b"-") && bytes != b"-" => {
-                return Err(ParseError::privacy(format!("unknown option `{shown}`")));
+                // The value after `=` may be a path.
+                let name = shown.split('=').next().unwrap_or_default();
+                return Err(ParseError::privacy(format!("unknown option `{name}`")));
             }
             _ => {
                 if root.is_some() {
                     return Err(ParseError::privacy(format!(
-                        "unexpected argument `{shown}`"
+                        "unexpected argument {}",
+                        show_native_path(paths, Path::new(arg))
                     )));
                 }
                 root = Some(PathBuf::from(arg));
@@ -607,13 +611,15 @@ fn run_privacy(args: PrivacyArgs) -> Result<(String, bool), String> {
     if is_symlink_path(&args.root) {
         return Err("the tree is a symbolic link; pass the folder it leads to".to_string());
     }
+    let show = |path: &Path| show_native_path(args.paths, path);
+    let load = |path: &Path| load_config_as(path, &show(path)).map_err(|e| e.to_string());
     let canonical_root = fs::canonicalize(&args.root)
-        .map_err(|e| format!("cannot open tree {}: {}", args.root.display(), e.kind()))?;
+        .map_err(|e| format!("cannot open tree {}: {}", show(&args.root), e.kind()))?;
     if !canonical_root.is_dir() {
-        return Err(format!("{} is not a directory", canonical_root.display()));
+        return Err(format!("{} is not a directory", show(&canonical_root)));
     }
-    let config = match args.config {
-        Some(path) => Some(load_config(&path).map_err(|e| e.to_string())?),
+    let config = match &args.config {
+        Some(path) => Some(load(path)?),
         None => {
             let default_path = canonical_root.join(CONFIG_FILE);
             match default_path.symlink_metadata() {
@@ -622,12 +628,12 @@ fn run_privacy(args: PrivacyArgs) -> Result<(String, bool), String> {
                         "{CONFIG_FILE} in the tree is a symbolic link; pass the file with --config"
                     ));
                 }
-                Ok(_) => Some(load_config(&default_path).map_err(|e| e.to_string())?),
+                Ok(_) => Some(load(&default_path)?),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => {
                     return Err(format!(
                         "cannot read config {}: {}",
-                        default_path.display(),
+                        show(&default_path),
                         e.kind()
                     ));
                 }

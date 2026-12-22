@@ -306,9 +306,9 @@ pub fn scan(
         return Err(InputError("the tree is a symbolic link".to_string()));
     }
     let root = fs::canonicalize(root)
-        .map_err(|e| InputError(format!("cannot open tree {}: {}", root.display(), e.kind())))?;
+        .map_err(|e| InputError(format!("cannot open the tree: {}", e.kind())))?;
     if !root.is_dir() {
-        return Err(InputError(format!("{} is not a directory", root.display())));
+        return Err(InputError("the tree is not a directory".to_string()));
     }
 
     let max_file_bytes = config.map_or(DEFAULT_MAX_FILE_BYTES, |c| c.max_file_bytes);
@@ -1074,6 +1074,14 @@ fn longest_run(bytes: &[u8], pred: impl Fn(&u8) -> bool) -> usize {
         }
     }
     best
+}
+
+/// How an error names a path the user passed to `lore privacy`.
+pub fn show_native_path(paths: Paths, path: &Path) -> String {
+    show_path(
+        paths,
+        &TreePath::from_bytes(path.as_os_str().as_encoded_bytes().to_vec()),
+    )
 }
 
 fn show_path(paths: Paths, path: &TreePath) -> String {

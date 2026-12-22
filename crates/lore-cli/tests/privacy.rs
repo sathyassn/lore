@@ -131,6 +131,54 @@ fn privacy_help_and_bad_arguments() {
 }
 
 #[test]
+fn errors_hide_paths_unless_revealed() {
+    let base = TempDir::new("privacy-error-paths");
+    write(&base, "client-folder/file.md", "# File\n");
+    write(&base, "client-folder/bad.json", "{ nope");
+    write(&base, "client-folder/binary.json", [0xff, 0xfe]);
+    write(&base, "bad-tree/client-folder/lore.json", "[]");
+    let tree = base.join("client-folder").to_str().unwrap().to_string();
+    let bad_tree = base.join("bad-tree/client-folder");
+    let bad_tree = bad_tree.to_str().unwrap().to_string();
+
+    for args in [
+        vec![format!("{tree}/missing")],
+        vec![format!("{tree}/file.md")],
+        vec![bad_tree],
+        vec![tree.clone(), format!("--config={tree}/missing.json")],
+        vec![tree.clone(), format!("--config={tree}/bad.json")],
+        vec![tree.clone(), format!("--config={tree}/binary.json")],
+        vec![tree.clone(), format!("{tree}/second")],
+    ] {
+        let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+        args.insert(0, "privacy");
+        let hidden = lore(&args);
+        assert_eq!(hidden.code, 2, "{args:?}: {}", hidden.stderr);
+        assert!(
+            !hidden.stderr.contains("client-folder"),
+            "{args:?}: {}",
+            hidden.stderr
+        );
+        assert!(hidden.stderr.contains("path#"), "{}", hidden.stderr);
+
+        args.insert(1, "--reveal-paths");
+        let revealed = lore(&args);
+        assert_eq!(revealed.code, 2, "{args:?}");
+        assert!(
+            revealed.stderr.contains("client-folder"),
+            "{args:?}: {}",
+            revealed.stderr
+        );
+    }
+
+    // A mistyped option is named without its value.
+    let out = lore(["privacy", &format!("--confg={tree}/lore.json")]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("`--confg`"), "{}", out.stderr);
+    assert!(!out.stderr.contains("client-folder"), "{}", out.stderr);
+}
+
+#[test]
 fn detects_all_categories_and_never_echoes_raw_secrets() {
     let root = TempDir::new("privacy-all-categories");
     write(&root, "lore.json", CONFIG);
