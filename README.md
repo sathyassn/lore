@@ -105,6 +105,8 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   `DIR/manifest.json` (pass `--format markdown` or `--format json` to select
   only one). `--output FILE.md` writes Markdown, `--output FILE.json` writes
   the manifest, and `--manifest FILE` sets the manifest file path explicitly.
+- Links in an index written inside `PATH` are relative to its folder; elsewhere
+  they are relative to `PATH`.
 - Output files placed inside `PATH` are excluded from the scan so generating
   and immediately running `--check` stays idempotent.
 - `lore index` exits `2` and writes nothing when both outputs are one file, or

@@ -106,11 +106,16 @@ pub fn build(
 }
 
 impl Index {
-    /// Renders the deterministic Markdown documentation index.
-    ///
-    /// Links always use tree-relative POSIX paths so the output is identical
-    /// regardless of where the file is written or which machine runs `lore`.
+    /// Renders the deterministic Markdown documentation index with links
+    /// relative to the tree root, for an index at the root, on standard
+    /// output or outside the tree.
     pub fn to_markdown(&self) -> String {
+        self.to_markdown_in(&TreePath::default())
+    }
+
+    /// Renders the Markdown index for a file in the tree folder `folder`
+    /// (empty for the root), with links relative to that folder.
+    pub fn to_markdown_in(&self, folder: &TreePath) -> String {
         let mut out = String::new();
         out.push_str(GENERATED_MARK);
         out.push_str("\n\n");
@@ -136,7 +141,7 @@ impl Index {
             );
             for doc in self.documents.iter().filter(|d| &d.doc_type == type_name) {
                 let title = escape_link_label(&doc.title);
-                let url = encode_markdown_destination(&doc.path.display());
+                let url = encode_markdown_destination(&relative_link(folder, &doc.path));
                 let status = table_cell(doc.frontmatter.get("status").map(String::as_str));
                 let owner = table_cell(doc.frontmatter.get("owner").map(String::as_str));
                 let reviewed = table_cell(doc.frontmatter.get("last_reviewed").map(String::as_str));
@@ -454,6 +459,18 @@ pub(crate) fn is_symlink_path(path: &Path) -> bool {
     cleaned
         .symlink_metadata()
         .is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// The path from the tree folder `folder` to the document at `path`.
+fn relative_link(folder: &TreePath, path: &TreePath) -> String {
+    let from: Vec<&[u8]> = match folder.as_bytes() {
+        b"" => Vec::new(),
+        bytes => bytes.split(|&b| b == b'/').collect(),
+    };
+    let to: Vec<&[u8]> = path.as_bytes().split(|&b| b == b'/').collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let rest = TreePath::from_bytes(to[shared..].join(&b'/'));
+    "../".repeat(from.len() - shared) + &rest.display()
 }
 
 fn encode_markdown_destination(path: &str) -> String {

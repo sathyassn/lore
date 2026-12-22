@@ -714,7 +714,12 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
                 .into_iter()
                 .map(|(kind, path)| {
                     let body = match kind {
-                        ArtifactKind::Markdown => index.to_markdown(),
+                        ArtifactKind::Markdown => {
+                            let folder = path
+                                .parent()
+                                .and_then(|dir| tree_relative_path(&canonical_root, dir));
+                            index.to_markdown_in(&folder.unwrap_or_default())
+                        }
                         ArtifactKind::Manifest => index.to_manifest_json(),
                     };
                     (kind, path, body)

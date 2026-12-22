@@ -462,6 +462,40 @@ fn a_source_document_or_config_is_never_overwritten() {
 }
 
 #[test]
+fn links_of_an_index_in_a_subfolder_resolve_from_that_folder() {
+    let root = valid_tree("index-subfolder-links");
+    let target = root.join("notes/deep/index.md");
+    let out = index_cmd(&root, &["--output", target.to_str().unwrap()]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let md = fs::read_to_string(&target).unwrap();
+    for link in [
+        "[Home](../../README.md)",
+        "[Operations Guide](../../guide.md)",
+        "[plan](../plan.md)",
+    ] {
+        assert!(md.contains(link), "{link}: {md}");
+    }
+    let again = index_cmd(&root, &["--output", target.to_str().unwrap(), "--check"]);
+    assert_eq!(again.code, 0, "{}", again.stdout);
+
+    // Lore's own link check accepts the generated links.
+    let table = md.split_once("## note").unwrap().1;
+    write(
+        &root,
+        "notes/deep/index.md",
+        doc(&format!("# List\n{table}")),
+    );
+    let report = common::check(&root, &["--format", "json", "--reveal-paths"]);
+    assert_eq!(
+        common::codes(&report.stdout),
+        [(
+            "notes/deep/index.md".to_string(),
+            "orphans/orphan".to_string()
+        )]
+    );
+}
+
+#[test]
 fn invalid_tree_is_rejected_and_writes_nothing() {
     let root = scratch("index-invalid");
     copy_tree(&fixtures().join("journey/before"), &root);
