@@ -20,9 +20,10 @@ pub mod report;
 pub mod walk;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub use config::{Config, ConfigError, PrivacyConfig, CONFIG_FILE};
 pub use date::Date;
@@ -59,12 +60,21 @@ pub fn load_config(path: &Path) -> Result<Config, InputError> {
 /// [`load_config`], with errors that call the file `shown` and give the
 /// values written in it as `show` does.
 pub fn load_config_as(path: &Path, shown: &str, show: Show) -> Result<Config, InputError> {
+    if is_special(path) {
+        return Err(InputError(format!("config {shown} is not a regular file")));
+    }
     let bytes = fs::read(path)
         .map_err(|e| InputError(format!("cannot read config {shown}: {}", e.kind())))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| InputError(format!("config {shown} is not UTF-8")))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     Config::parse_as(text, show).map_err(|e| InputError(format!("config {shown}: {e}")))
+}
+
+/// Whether something other than a regular file is at `path`, behind links too.
+/// Reading a named pipe would wait for a writer, and a device may never end.
+pub(crate) fn is_special(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| !meta.is_file())
 }
 
 struct Doc<'a> {
@@ -92,7 +102,7 @@ pub(crate) fn analyze(
     root: &Path,
     config: &Config,
     as_of: Date,
-    skip_paths: &HashSet<TreePath>,
+    outputs: &HashSet<TreePath>,
     collect_index: bool,
 ) -> Result<Analysis, InputError> {
     let root = fs::canonicalize(root)
@@ -110,15 +120,21 @@ pub(crate) fn analyze(
         ));
     }
 
-    // Files a wikilink may name: everything not excluded (and not an output
-    // artifact skipped by `lore index`). Globs match the displayed path;
-    // identity and lookups use the exact bytes.
+    // Files a wikilink may name: everything not excluded, and the outputs of
+    // `lore index`, which exist once it is done. Globs match the displayed
+    // path; identity and lookups use the exact bytes.
     let candidates: Vec<&walk::File> = tree
         .files
         .iter()
-        .filter(|f| !skip_paths.contains(&f.path) && !config.is_excluded(&f.path.display()))
+        .filter(|f| !config.is_excluded(&f.path.display()))
         .collect();
-    let candidate_paths: Vec<&[u8]> = candidates.iter().map(|f| f.path.as_bytes()).collect();
+    let candidate_paths: BTreeSet<&[u8]> = candidates
+        .iter()
+        .map(|f| &f.path)
+        .chain(outputs.iter().filter(|p| !config.is_excluded(&p.display())))
+        .map(TreePath::as_bytes)
+        .collect();
+    let candidate_paths: Vec<&[u8]> = candidate_paths.into_iter().collect();
     let mut by_name: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
     for &path in &candidate_paths {
         let name = file_name(path);
@@ -131,6 +147,9 @@ pub(crate) fn analyze(
 
     let mut docs: Vec<Doc> = Vec::new();
     for file in &candidates {
+        if outputs.contains(&file.path) {
+            continue;
+        }
         if let Some(type_index) = config.type_of(&file.path.display()) {
             let parsed = read_document(
                 file,
@@ -140,6 +159,9 @@ pub(crate) fn analyze(
                 collect_index,
                 &mut findings,
             );
+            if parsed.generated {
+                continue;
+            }
             docs.push(Doc {
                 path: &file.path,
                 full: &file.full,
@@ -164,8 +186,10 @@ pub(crate) fn analyze(
             .iter()
             .map(|f| &f.path)
             .chain(tree.dirs.iter())
+            .chain(outputs.iter())
             .map(TreePath::as_bytes)
             .collect(),
+        outputs: outputs.iter().map(TreePath::as_bytes).collect(),
         folders: tree.dirs.iter().map(TreePath::as_bytes).collect(),
         has_symlinks: !tree.symlinks.is_empty(),
     };
@@ -323,6 +347,8 @@ fn link_finding(code: &'static str, doc: &Doc, link: &markdown::Link) -> Finding
 
 #[derive(Default)]
 struct ParsedDocument {
+    /// An index or manifest of an earlier run, which is not a document.
+    generated: bool,
     body: Option<Body>,
     sha256: Option<String>,
     frontmatter: BTreeMap<String, String>,
@@ -367,6 +393,10 @@ fn read_document(
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
     match frontmatter::split(text) {
+        Split::Missing if index::is_generated(&bytes) => ParsedDocument {
+            generated: true,
+            ..ParsedDocument::default()
+        },
         Split::Missing => {
             findings.push(Finding::new(
                 Check::Frontmatter,
@@ -376,7 +406,7 @@ fn read_document(
             ParsedDocument {
                 body: Some(markdown::parse(text, 1)),
                 sha256,
-                frontmatter: BTreeMap::new(),
+                ..ParsedDocument::default()
             }
         }
         Split::Unterminated => {
@@ -386,7 +416,7 @@ fn read_document(
             ParsedDocument {
                 body: Some(markdown::parse(text, 1)),
                 sha256,
-                frontmatter: BTreeMap::new(),
+                ..ParsedDocument::default()
             }
         }
         Split::Block {
@@ -431,6 +461,7 @@ fn read_document(
                 }
             }
             ParsedDocument {
+                generated: false,
                 body: Some(markdown::parse(&text[body_offset..], body_line)),
                 sha256,
                 frontmatter,
@@ -534,11 +565,15 @@ enum Resolved {
 
 struct Resolver<'a> {
     root: &'a Path,
-    cache: HashMap<PathBuf, Option<PathBuf>>,
-    /// Every walked file and folder. A resolved path must be one of these
-    /// exactly, so a link whose letter case differs from the file name is
-    /// broken on every file system, as it is on a case-sensitive one.
+    /// Where each path leads, by its exact text: two equal `PathBuf`s may
+    /// differ in a closing slash, which only a folder may have.
+    cache: HashMap<OsString, Option<PathBuf>>,
+    /// Every walked file and folder, and the outputs. A resolved path must be
+    /// one of these exactly, so a link whose letter case differs from the file
+    /// name is broken on every file system, as it is on a case-sensitive one.
     known: HashSet<&'a [u8]>,
+    /// The files `lore index` is about to write, which may not exist yet.
+    outputs: HashSet<&'a [u8]>,
     /// The walked folders alone, a subset of what [`Resolver::is_folder`] finds.
     folders: HashSet<&'a [u8]>,
     has_symlinks: bool,
@@ -622,18 +657,21 @@ impl Resolver<'_> {
         };
         let resolved = self
             .cache
-            .entry(joined)
-            .or_insert_with_key(|p| fs::canonicalize(p).ok())
+            .entry(joined.into_os_string())
+            .or_insert_with_key(|p| {
+                real_location(Path::new(p)).or_else(|| {
+                    // Only an output may be missing, and it is no folder.
+                    let (real, needs_folder) = planned_location(Path::new(p), &mut 40)?;
+                    let rel = tree_bytes(real.strip_prefix(self.root).ok()?);
+                    (!needs_folder && self.outputs.contains(rel.as_slice())).then_some(real)
+                })
+            })
             .clone();
         match resolved {
             None => Resolved::Broken,
             Some(real) => match real.strip_prefix(self.root) {
                 Ok(rel) => {
-                    let path = rel
-                        .components()
-                        .map(|c| c.as_os_str().as_encoded_bytes())
-                        .collect::<Vec<_>>()
-                        .join(&b'/');
+                    let path = tree_bytes(rel);
                     // On a case-insensitive file system the resolved path
                     // carries the on-disk case; differing only in case from
                     // the path as written means the link breaks elsewhere.
@@ -648,6 +686,54 @@ impl Resolver<'_> {
             },
         }
     }
+}
+
+/// The bytes of a tree path, with `/` between the names.
+fn tree_bytes(rel: &Path) -> Vec<u8> {
+    rel.components()
+        .map(|c| c.as_os_str().as_encoded_bytes())
+        .collect::<Vec<_>>()
+        .join(&b'/')
+}
+
+/// Where `path` leads if it exists. `canonicalize` alone accepts a file with a
+/// closing slash on macOS, but nothing can open such a path.
+fn real_location(path: &Path) -> Option<PathBuf> {
+    fs::metadata(path).and_then(|_| fs::canonicalize(path)).ok()
+}
+
+/// Where the absolute `path` leads if its last parts do not exist yet, and
+/// whether only a folder may be there, because `path` or a link it ends in has
+/// a closing slash. Follows at most `links` symbolic links that lead to
+/// nothing, also in a loop. `..` needs an existing folder, as it does for the
+/// file system.
+fn planned_location(path: &Path, links: &mut u8) -> Option<(PathBuf, bool)> {
+    let text = path.as_os_str().as_encoded_bytes();
+    let closed = text.ends_with(b"/") || text.ends_with(b"/.");
+    let mut needs_folder = false;
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.is_dir().then_some(())?;
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                let next = resolved.join(name);
+                (resolved, needs_folder) = if let Some(real) = real_location(&next) {
+                    (real, false)
+                } else if let Ok(target) = fs::read_link(&next) {
+                    *links = links.checked_sub(1)?;
+                    planned_location(&resolved.join(target), links)?
+                } else {
+                    (next, false)
+                };
+            }
+            other => resolved.push(other.as_os_str()),
+        }
+    }
+    Some((resolved, needs_folder || closed))
 }
 
 /// Candidates a wikilink `name` matches. Names are compared as exact bytes,

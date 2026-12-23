@@ -1,5 +1,9 @@
 # Schemas
 
-Vendored schema snapshots. Each file is a standalone copy with its SHA-256
-recorded beside it and a conformance test. There is no build or runtime link to
-the project that publishes the schema.
+This folder holds no schema yet. The fields of Lore's own formats,
+`lore-report/v1`, `lore-manifest/v1` and `lore-privacy/v1`, are described in the
+[README](../README.md).
+
+A copy of a schema that another project publishes goes here as a standalone
+file, with its SHA-256 recorded beside it and a conformance test. There is no
+build or runtime link to the project that publishes the schema.

@@ -540,6 +540,123 @@ fn a_source_document_or_config_is_never_overwritten() {
 }
 
 #[test]
+fn an_ordinary_file_outside_the_tree_is_never_overwritten() {
+    let root = valid_tree("index-ordinary-target");
+    let base = scratch("index-ordinary-target-out");
+    write(&base, "site/index.md", "# My own page\n");
+    write(&base, "notes.md", "# Notes\n");
+    write(&base, "package.json", "{\"name\": \"site\"}\n");
+    write(
+        &base,
+        "nested.json",
+        "{\"a\": {\"schema\": \"lore-manifest/v1\"}}\n",
+    );
+    write(&base, "plain.txt", "text\n");
+    write(&base, "blank.md", "\n");
+    let at = |rel: &str| base.join(rel).to_str().unwrap().to_string();
+    let before = snapshot(&base);
+    let mut wrong = Vec::new();
+    for case in [
+        vec!["--output", &at("notes.md")],
+        vec!["--output", &at("blank.md")],
+        vec!["--output", &at("site")],
+        vec!["--output", &at("package.json")],
+        vec!["--output", &at("nested.json")],
+        vec!["--output", &at("plain.txt"), "--format", "markdown"],
+        vec!["--manifest", &at("package.json")],
+        // The first output could be written, the second could not.
+        vec!["--output", &at("new.md"), "--manifest", &at("package.json")],
+    ] {
+        let out = index_cmd(&root, &case);
+        if out.code != 2 || !out.stderr.contains("refusing to overwrite") {
+            wrong.push(format!("{case:?}: {} {}", out.code, out.stderr));
+        }
+        if snapshot(&base) != before {
+            wrong.push(format!("{case:?} changed a file"));
+            break;
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // An empty and a generated file are still replaced, by either kind.
+    write(&base, "empty.md", "");
+    for _ in 0..2 {
+        let out = index_cmd(&root, &["--output", &at("empty.md")]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    }
+    let out = index_cmd(&root, &["--manifest", &at("empty.md")]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
+
+#[test]
+fn a_file_that_only_looks_generated_keeps_every_byte() {
+    let root = valid_tree("index-looks-generated");
+    let base = scratch("index-looks-generated-out");
+    let site = base.join("site");
+    assert_eq!(
+        index_cmd(&root, &["--output", site.to_str().unwrap()]).code,
+        0
+    );
+    let md = fs::read_to_string(site.join("index.md")).unwrap();
+    let json = fs::read_to_string(site.join("manifest.json")).unwrap();
+    let first_line = md.lines().next().unwrap();
+    let row = md.lines().last().unwrap();
+    let mut wrong = Vec::new();
+    for (name, text) in [
+        ("index.md", format!("{first_line}\n\nMy own notes.\n")),
+        ("index.md", format!("{md}\nMy own notes.\n")),
+        ("index.md", format!("{md}{row}\n")),
+        ("index.md", md.replace("| active |", "| active | mine |")),
+        (
+            "manifest.json",
+            "{\"schema\": \"lore-manifest/v1\"}\n".to_string(),
+        ),
+        (
+            "manifest.json",
+            json.replacen("{\n", "{\n  \"notes\": \"mine\",\n", 1),
+        ),
+        // JSON readers keep only the last of two equal fields.
+        (
+            "manifest.json",
+            json.replacen("{\n", "{\n  \"schema\": \"mine\",\n", 1),
+        ),
+        (
+            "manifest.json",
+            json.replace("\"links\": 4", "\"links\": 4, \"mine\": 1"),
+        ),
+        (
+            "manifest.json",
+            json.replace("\"title\": \"plan\"", "\"title\": [\"mine\"]"),
+        ),
+    ] {
+        for folder in [base.join("own"), root.join("own")] {
+            write(&folder, name, &text);
+            let target = folder.join(name);
+            let out = index_cmd(&root, &["--output", target.to_str().unwrap()]);
+            let kept = fs::read_to_string(&target).unwrap() == text;
+            if out.code != 2 || !out.stderr.contains("refusing to overwrite") || !kept {
+                wrong.push(format!("kept={kept} {} {}: {text}", out.code, out.stderr));
+            }
+            fs::remove_dir_all(&folder).unwrap();
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // Git may have given a generated file other line ends.
+    for name in ["index.md", "manifest.json"] {
+        let text = fs::read_to_string(site.join(name)).unwrap();
+        write(&site, name, text.replace('\n', "\r\n"));
+    }
+    let again = index_cmd(&root, &["--output", site.to_str().unwrap()]);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!(fs::read_to_string(site.join("index.md")).unwrap(), md);
+    assert_eq!(
+        fs::read_to_string(site.join("manifest.json")).unwrap(),
+        json
+    );
+}
+
+#[test]
 fn links_of_an_index_in_a_subfolder_resolve_from_that_folder() {
     let root = valid_tree("index-subfolder-links");
     let target = root.join("notes/deep/index.md");

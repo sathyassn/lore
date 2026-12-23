@@ -15,12 +15,15 @@ Lore is one command-line binary, `lore`, built from a Rust workspace of two
 crates (ADR-0003). `lore-cli` parses arguments, loads `lore.json`, calls
 `lore-core` and maps the result to exit codes `0` (clean or up to date), `1`
 (findings or drift) and `2` (bad input, config or output error). `lore-core`
-walks the tree without following symbolic links, reads only the files a
-configured type puts in scope, runs the five checks (frontmatter, provenance,
-freshness, links, orphans), renders the `lore-report/v1` JSON report or a text
-summary, builds deterministic Markdown indexes, `lore-manifest/v1` JSON
-manifests and read-only drift reports, and runs the read-only `lore privacy`
-scanner producing redacted `lore-privacy/v1` JSON or text reports. `lore-core`
+walks the tree without following symbolic links and reads only the files a
+configured type puts in scope; `lore privacy` without a config reads every
+`*.md` and `*.markdown` file instead. `lore-core` runs the five checks
+(frontmatter, provenance, freshness, links, orphans), renders the
+`lore-report/v1` JSON report or a text summary, builds deterministic Markdown
+indexes, `lore-manifest/v1` JSON manifests and read-only drift reports, and
+runs the read-only `lore privacy` scanner producing redacted `lore-privacy/v1`
+JSON or text reports. It treats an index or manifest that an earlier run wrote
+into the tree as generated, not as a document. `lore-core`
 holds no state between runs, writes no files, opens no network connection and
 starts no process; only `lore-cli`'s `lore index --output`/`--manifest` path
 writes generated output files, and `crates/lore-cli/tests/standalone.rs`
@@ -46,5 +49,6 @@ indexes and manifests, and scans for privacy and secret leaks.
 - `crates/lore-core/src/index.rs`: Markdown index, `lore-manifest/v1` and drift checks.
 - `crates/lore-core/src/privacy.rs`: read-only privacy and secret scanner and `lore-privacy/v1`.
 - `crates/lore-cli/src/main.rs`: the `lore check`, `lore index` and `lore privacy` commands.
+- `crates/lore-cli/src/outputs.rs`: writes the files of `lore index`; no other code changes a file.
 
 Shaped by ADR-0003.
