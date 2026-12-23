@@ -409,3 +409,33 @@ fn a_link_to_an_output_with_a_closing_slash_stays_broken() {
     let folders = run("[Guide](guide.md) [x](alias/) [y](site/) [z](alias/.)\n");
     assert_eq!(folders.code, 0, "{}", folders.stderr);
 }
+
+#[test]
+fn a_file_with_an_escape_no_writer_made_keeps_every_byte() {
+    let root = tree("generated-wrong-escape");
+    let outside = scratch("generated-wrong-escape-out");
+    let target = outside.join("index.md");
+    let path = target.to_str().unwrap();
+    let mut wrong = Vec::new();
+    // Both writers escaped only some bytes, with two upper-case digits.
+    for name in ["caf\u{c3}\u{a9}", "caf%C3%A9", "cafe"] {
+        for escape in ["%zz", "%", "%2", "%+5", "%2f", "%5c", "%41"] {
+            let link = format!("(notes/{name}{escape}.md)");
+            let text = FIRST_WRITER.replace("(notes/caf\u{c3}\u{a9}.md)", &link);
+            assert!(text.contains(&link));
+            write(&outside, "index.md", &text);
+            let out = index(&root, &["--output", path]);
+            let kept = fs::read_to_string(&target).unwrap() == text;
+            if out.code != 2 || !out.stderr.contains("refusing to overwrite") || !kept {
+                wrong.push(format!("kept={kept} {} {link}", out.code));
+            }
+        }
+        // An escaped percent sign is one they did write.
+        let link = format!("(notes/{name}%25zz.md)");
+        let text = FIRST_WRITER.replace("(notes/caf\u{c3}\u{a9}.md)", &link);
+        write(&outside, "index.md", text);
+        let out = index(&root, &["--output", path]);
+        assert_eq!(out.code, 0, "{link}: {}", out.stderr);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

@@ -404,18 +404,39 @@ fn has_row_form(line: &str) -> Option<()> {
         special
     })?;
     let (url, cells) = rest[end..].strip_prefix("](")?.split_once(") | ")?;
-    // The first writer left control characters as they are, and wrote each byte
-    // of a name that is not ASCII as one character.
-    let is_encoded = |b: u8| !b" ()<>\\#?".contains(&b);
-    let url: Vec<u8> = url
-        .chars()
-        .map(|c| u8::try_from(c).ok().filter(|b| is_encoded(*b)))
-        .collect::<Option<_>>()?;
+    has_destination_form(url)?;
     let is_cell = |cell: &&str| {
         !cell.is_empty() && cell.trim() == *cell && !cell.replace("\\|", "").contains('|')
     };
     let cells: Vec<&str> = cells.strip_suffix(" |")?.split(" | ").collect();
-    (std::str::from_utf8(&url).is_ok() && cells.len() == 3 && cells.iter().all(is_cell))
+    (cells.len() == 3 && cells.iter().all(is_cell)).then_some(())
+}
+
+/// `Some` when `url` is exactly what [`encode_markdown_destination`] or the
+/// first writer gives for some path. Any other escape was made by hand.
+fn has_destination_form(url: &str) -> Option<()> {
+    let mut path = Vec::with_capacity(url.len());
+    let mut rest = url.chars();
+    while let Some(c) = rest.next() {
+        path.push(if c == '%' {
+            let high = rest.next()?.to_digit(16)?;
+            let low = rest.next()?.to_digit(16)?;
+            u8::try_from(high * 16 + low).ok()?
+        } else {
+            u8::try_from(c).ok()?
+        });
+    }
+    // The first writer escaped only these, and wrote each byte of a name that
+    // is not ASCII as one character. It knew no names that are not UTF-8.
+    let first_writer = || -> String {
+        let escape = |b: &u8| match b {
+            b if b" ()<>\\%#?".contains(b) => format!("%{b:02X}"),
+            b => char::from(*b).to_string(),
+        };
+        path.iter().map(escape).collect()
+    };
+    (encode_markdown_destination(&path) == url
+        || (std::str::from_utf8(&path).is_ok() && first_writer() == url))
         .then_some(())
 }
 
