@@ -1,0 +1,94 @@
+# Five questions for the example documents of this set, with the full answers.
+# Paths start in the folder examples/. The order of an answer does not matter.
+# An answer is right only if it names every document listed and no other.
+
+set: personal-affairs
+as_of: 2026-12-24
+
+questions:
+  - id: affairs-1
+    question: Which insurance ends before June?
+    means: Type insurance, ends from 2026-12-24 to 2027-05-31, both days included.
+    answer:
+      - document: insurance/damage-to-others.md
+        because: ends on 2026-12-31
+      - document: insurance/car.md
+        because: ends on 2027-03-31
+      - document: insurance/travel.md
+        because: ends on 2027-05-09
+    wrong:
+      - document: insurance/things-in-the-flat.md
+        because: It ends on 2027-06-30.
+      - document: insurance/car-until-2026.md
+        because: It ended on 2026-03-31, before today.
+      - document: contracts/gym.md
+        because: It ends on 2027-05-31, but it is a contract.
+
+  - id: affairs-2
+    question: Which bills are not paid yet, and how much is that in all?
+    means: Type bill, status open. The sum of amount.
+    answer:
+      - document: bills/dentist-december.md
+        because: 95.00 USD, due on 2026-12-20, so it is late
+      - document: bills/electricity-november.md
+        because: 74.30 USD, due on 2026-12-29
+    total:
+      amount: 169.30
+      currency: USD
+    wrong:
+      - document: bills/car-repair.md
+        because: It is paid.
+      - document: bills/internet-december.md
+        because: It is paid.
+      - document: tax/return-for-2026.md
+        because: It is open too, but it is no bill.
+
+  - id: affairs-3
+    question: What do I have to cancel by the end of February if I do not want to keep it?
+    means: Any type, cancel_by from 2026-12-24 to 2027-02-28, both days included.
+    answer:
+      - document: contracts/internet-at-home.md
+        because: cancel by 2027-01-31
+      - document: insurance/car.md
+        because: cancel by 2027-02-28
+    wrong:
+      - document: insurance/things-in-the-flat.md
+        because: There is time until 2027-03-31.
+      - document: contracts/gym.md
+        because: There is time until 2027-04-30.
+      - document: insurance/damage-to-others.md
+        because: Its day was 2026-09-30, and it is cancelled.
+      - document: insurance/travel.md
+        because: It ends by itself and has no label cancel_by.
+
+  - id: affairs-4
+    question: Which health and identity papers do we have for our child?
+    means: Type health or identity, person child.
+    answer:
+      - document: health/yearly-examination-child.md
+        because: health, person child
+      - document: health/tetanus-vaccination-child.md
+        because: health, person child
+      - document: identity/passport-child.md
+        because: identity, person child
+      - document: identity/birth-certificate-child.md
+        because: identity, person child
+    wrong:
+      - document: tax/child-care-2026.md
+        because: It is about the child, but it is a tax paper.
+
+  - id: affairs-5
+    question: What have we collected for the tax year 2026?
+    means: Type tax, year 2026.
+    answer:
+      - document: tax/return-for-2026.md
+        because: year 2026
+      - document: tax/donation-2026.md
+        because: year 2026
+      - document: tax/child-care-2026.md
+        because: year 2026
+    wrong:
+      - document: tax/return-for-2025.md
+        because: Its date is in 2026, but it counts for 2025.
+      - document: tax/assessment-for-2025.md
+        because: Its date is in 2026, but it counts for 2025.
