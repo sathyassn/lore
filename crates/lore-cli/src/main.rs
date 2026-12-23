@@ -61,9 +61,9 @@ network literals, local home paths, common secrets and email addresses without
 writing any files. Matched sensitive values are always redacted.
 
   --format text|json        a short text summary (default) or lore-privacy/v1 JSON
-  --config FILE             the config to use (default: PATH/lore.json if present, else **/*.md)
+  --config FILE             the config to use (default: PATH/lore.json; if there is none, all *.md and *.markdown files are scanned)
   --allow-email PATTERN     allow emails matching case-insensitive glob PATTERN (repeatable)
-  --allow-private-ip RULE   allow private/CGNAT IPv4 matching CIDR or glob RULE (repeatable)
+  --allow-private-ip RULE   allow private/CGNAT IPv4 matching RULE, an exact address, glob or CIDR block (repeatable)
   --reveal-paths            print tree paths instead of path#<sha256-12> (secrets stay redacted)
 
 exit status: 0 clean, 1 findings, 2 bad input, config or output error";

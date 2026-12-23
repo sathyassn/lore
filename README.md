@@ -1,8 +1,9 @@
 # Lore
 
 Lore (`lore`) checks the written record across repositories, bot homes and vaults:
-Markdown and YAML hygiene, provenance, freshness, the link and orphan graph,
-generated indexes, a privacy scanner and structured local search.
+Markdown and YAML hygiene, provenance, freshness and the link and orphan graph.
+It also generates indexes and scans for private data. It cannot search documents
+yet.
 
 Lore is a standalone, lowest-layer tool. It depends on no other project: never on
 CodeFlow, Agent Fleet, the Workstation Kit, cf-acct or agent-ops. Other tools
@@ -16,6 +17,55 @@ slice.
 
 Lore supports macOS and Linux. Windows is not supported: `lore index` cannot
 tell there whether two names are one file.
+
+## Install
+
+There are no released binaries yet. Lore is built from a checkout of this
+repository with Rust 1.88 or later. In the folder of the checkout:
+
+```text
+cargo install --locked --path crates/lore-cli
+lore --version
+```
+
+`--locked` builds with exactly the dependencies in `Cargo.lock`. Cargo puts the
+program into its `bin` folder, `~/.cargo/bin` unless configured otherwise; that
+folder must be on your `PATH`.
+
+## First run
+
+These two commands run in the folder of the checkout, on test documents that
+come with it. The fixed date keeps the result the same on every day. The first
+tree is clean (exit `0`), the second has five different problems (exit `1`):
+
+```console
+$ lore check fixtures/check/links/pass --as-of 2026-06-30
+lore check: 0 findings in 4 documents (as of 2026-06-30)
+input 0, frontmatter 0, provenance 0, freshness 0, links 0, orphans 0
+$ lore check fixtures/journey/before --as-of 2026-06-30 --reveal-paths
+lore check: 5 findings in 5 documents (as of 2026-06-30)
+input 0, frontmatter 1, provenance 1, freshness 1, links 1, orphans 1
+guide.md provenance/missing-field field=source
+guide.md:9 links/broken-anchor target=setup.md#install
+notes/today.md:5 freshness/stale type=note last_reviewed=2026-06-01 age_days=29 max_age_days=14
+old-plan.md orphans/orphan type=guide
+setup.md frontmatter/missing-frontmatter
+```
+
+For your own documents, put a [`lore.json`](#config-lorejson) into their folder
+and run `lore check` there. `lore privacy` also runs without one.
+
+## Update and undo
+
+- **Update:** `git pull` in the checkout, then the install command again. Read
+  [`CHANGELOG.md`](CHANGELOG.md) for changes that need action.
+- **Back to an earlier version:** `git checkout <commit>` in the checkout, then
+  the install command again.
+- **Remove:** `cargo uninstall lore-cli`. Lore stores no settings or data
+  outside the files you name; `lore.json` and generated files stay.
+- **Undo a generated index:** delete the index and the manifest, or restore
+  their earlier version from your version control. Lore keeps no copy of a
+  file it replaces.
 
 ## Output errors
 
@@ -65,7 +115,7 @@ accepts a link only when it is named with `--config`). A folder, a named pipe or
 
 - `types` (required): an ordered list. The first type whose `include` matches
   a file owns it; a file no type matches is out of scope, never read and
-  never counted.
+  never counted as a document. A document may still link to it.
 - `exclude`: applied before every type.
 - `required`: frontmatter fields every document needs. Default shown.
 - `entry_points`: documents allowed to have no inbound link. Default
@@ -87,7 +137,7 @@ accepts a link only when it is named with `--config`). A folder, a named pipe or
 | frontmatter | `missing-frontmatter`, `malformed-frontmatter`, `duplicate-field` | A YAML mapping between `---` lines at the start of the file (a UTF-8 BOM and CRLF are fine). |
 | provenance | `missing-field`, `invalid-date` | Every `required` field is present and not empty: null, blank text, `[]` and `{}` count as empty. `last_reviewed` is a real `YYYY-MM-DD` date with no time. |
 | freshness | `stale`, `future-date` | `age = as_of - last_reviewed` in whole days. Stale when `age > max_age_days`; equal is fresh. A missing or invalid date is a provenance finding only. `exempt_status` documents are skipped. |
-| links | `broken-link`, `link-escapes-root`, `broken-anchor`, `wikilink-unresolved`, `wikilink-ambiguous` | Inline, image and reference-style links and `[[wikilinks]]`, outside code. A reference definition counts only when a link or image uses it. URLs with a scheme (`https:`, `mailto:` and so on) are skipped. Relative targets resolve from the document's folder, through symbolic links; a leading `/` means the tree root. `#anchor` must match a GitHub heading slug of the target (repeats take `-1`, `-2`). Letter case must match exactly. Wikilinks match a file name or stem, or a path suffix such as `[[area/topic]]`. |
+| links | `broken-link`, `link-escapes-root`, `broken-anchor`, `wikilink-unresolved`, `wikilink-ambiguous` | Inline, image and reference-style links and `[[wikilinks]]`, outside code. A reference definition counts only when a link or image uses it. URLs with a scheme (`https:`, `mailto:` and so on) are skipped. Relative targets resolve from the document's folder, through symbolic links; a leading `/` means the tree root. `#anchor` must match a GitHub heading slug of the target (repeats take `-1`, `-2`) if the target is a document in scope; in any other file it is not checked. Letter case must match exactly. Wikilinks match a file name or stem, or a path suffix such as `[[area/topic]]`. |
 | orphans | `orphan` | An in-scope document that is not an entry point and has no inbound link from another in-scope document. Self links do not count. |
 | input | `not-utf8`, `file-too-large`, `unreadable-file`, `unreadable-directory` | A file or folder the check could not read. |
 
@@ -103,6 +153,9 @@ sorted and findings ordered by path, line, check and code. The same tree and
 written, for local use. A tree path is hashed and ordered by its exact bytes,
 so file names that are not valid UTF-8 keep distinct identities; revealed,
 each such byte is shown as `\xNN`.
+
+Error messages of `lore check` and `lore index` (exit `2`) are not redacted:
+they name the tree, config or output as it was given.
 
 ## Second slice: `lore index`
 
@@ -241,7 +294,7 @@ names are shown as they are, whatever they say.
 ## Layout
 
 - `crates/`: the Rust workspace crates, `lore-core` and `lore-cli`.
-- `schemas/`: vendored schema snapshots, each with its SHA-256 recorded.
+- `schemas/`: reserved for copies of external schemas; it holds none yet.
 - `fixtures/`: synthetic test fixtures only.
 
 ## Development
@@ -251,9 +304,21 @@ dependencies).
 
 ```text
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
+
+Contributors turn on the Git hooks once in each clone; Git does not do it when
+it clones:
+
+```text
+git config core.hooksPath .codeflow/git-hooks
+```
+
+The hooks check commits and branch names. They need the separate `codeflow`
+program and refuse a commit without it; the message says how to install it.
+Work on a branch such as `fix/<name>`, since a commit on `main` is refused.
+Building, testing and running Lore need neither the hooks nor `codeflow`.
 
 `LORE_BLESS=1 cargo test --test golden` rewrites the golden reports in
 `fixtures/check/`; review the diff before committing it.

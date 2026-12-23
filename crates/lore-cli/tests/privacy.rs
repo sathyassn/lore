@@ -80,6 +80,9 @@ fn privacy_help_and_bad_arguments() {
         "{}",
         help.stdout
     );
+    for stated in ["*.md and *.markdown", "exact address, glob or CIDR"] {
+        assert!(help.stdout.contains(stated), "{stated}: {}", help.stdout);
+    }
 
     let root = clean_tree("privacy-bad-args");
     let r = root.to_str().unwrap();
