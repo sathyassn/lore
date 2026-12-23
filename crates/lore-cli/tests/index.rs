@@ -540,6 +540,55 @@ fn a_source_document_or_config_is_never_overwritten() {
 }
 
 #[test]
+fn an_ordinary_file_outside_the_tree_is_never_overwritten() {
+    let root = valid_tree("index-ordinary-target");
+    let base = scratch("index-ordinary-target-out");
+    write(&base, "site/index.md", "# My own page\n");
+    write(&base, "notes.md", "# Notes\n");
+    write(&base, "package.json", "{\"name\": \"site\"}\n");
+    write(
+        &base,
+        "nested.json",
+        "{\"a\": {\"schema\": \"lore-manifest/v1\"}}\n",
+    );
+    write(&base, "plain.txt", "text\n");
+    write(&base, "blank.md", "\n");
+    let at = |rel: &str| base.join(rel).to_str().unwrap().to_string();
+    let before = snapshot(&base);
+    let mut wrong = Vec::new();
+    for case in [
+        vec!["--output", &at("notes.md")],
+        vec!["--output", &at("blank.md")],
+        vec!["--output", &at("site")],
+        vec!["--output", &at("package.json")],
+        vec!["--output", &at("nested.json")],
+        vec!["--output", &at("plain.txt"), "--format", "markdown"],
+        vec!["--manifest", &at("package.json")],
+        // The first output could be written, the second could not.
+        vec!["--output", &at("new.md"), "--manifest", &at("package.json")],
+    ] {
+        let out = index_cmd(&root, &case);
+        if out.code != 2 || !out.stderr.contains("refusing to overwrite") {
+            wrong.push(format!("{case:?}: {} {}", out.code, out.stderr));
+        }
+        if snapshot(&base) != before {
+            wrong.push(format!("{case:?} changed a file"));
+            break;
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // An empty and a generated file are still replaced, by either kind.
+    write(&base, "empty.md", "");
+    for _ in 0..2 {
+        let out = index_cmd(&root, &["--output", &at("empty.md")]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    }
+    let out = index_cmd(&root, &["--manifest", &at("empty.md")]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
+
+#[test]
 fn links_of_an_index_in_a_subfolder_resolve_from_that_folder() {
     let root = valid_tree("index-subfolder-links");
     let target = root.join("notes/deep/index.md");
