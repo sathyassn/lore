@@ -20,6 +20,7 @@ pub mod report;
 pub mod walk;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -564,7 +565,9 @@ enum Resolved {
 
 struct Resolver<'a> {
     root: &'a Path,
-    cache: HashMap<PathBuf, Option<PathBuf>>,
+    /// Where each path leads, by its exact text: two equal `PathBuf`s may
+    /// differ in a closing slash, which only a folder may have.
+    cache: HashMap<OsString, Option<PathBuf>>,
     /// Every walked file and folder, and the outputs. A resolved path must be
     /// one of these exactly, so a link whose letter case differs from the file
     /// name is broken on every file system, as it is on a case-sensitive one.
@@ -654,14 +657,13 @@ impl Resolver<'_> {
         };
         let resolved = self
             .cache
-            .entry(joined)
+            .entry(joined.into_os_string())
             .or_insert_with_key(|p| {
-                fs::canonicalize(p).ok().or_else(|| {
-                    // Only an output may be missing.
-                    planned_location(p, &mut 40).filter(|real| {
-                        real.strip_prefix(self.root)
-                            .is_ok_and(|rel| self.outputs.contains(tree_bytes(rel).as_slice()))
-                    })
+                real_location(Path::new(p)).or_else(|| {
+                    // Only an output may be missing, and it is no folder.
+                    let (real, needs_folder) = planned_location(Path::new(p), &mut 40)?;
+                    let rel = tree_bytes(real.strip_prefix(self.root).ok()?);
+                    (!needs_folder && self.outputs.contains(rel.as_slice())).then_some(real)
                 })
             })
             .clone();
@@ -694,10 +696,21 @@ fn tree_bytes(rel: &Path) -> Vec<u8> {
         .join(&b'/')
 }
 
-/// Where the absolute `path` leads if its last parts do not exist yet. Follows
-/// at most `links` symbolic links that lead to nothing, also in a loop. `..`
-/// needs an existing folder, as it does for the file system.
-fn planned_location(path: &Path, links: &mut u8) -> Option<PathBuf> {
+/// Where `path` leads if it exists. `canonicalize` alone accepts a file with a
+/// closing slash on macOS, but nothing can open such a path.
+fn real_location(path: &Path) -> Option<PathBuf> {
+    fs::metadata(path).and_then(|_| fs::canonicalize(path)).ok()
+}
+
+/// Where the absolute `path` leads if its last parts do not exist yet, and
+/// whether only a folder may be there, because `path` or a link it ends in has
+/// a closing slash. Follows at most `links` symbolic links that lead to
+/// nothing, also in a loop. `..` needs an existing folder, as it does for the
+/// file system.
+fn planned_location(path: &Path, links: &mut u8) -> Option<(PathBuf, bool)> {
+    let text = path.as_os_str().as_encoded_bytes();
+    let closed = text.ends_with(b"/") || text.ends_with(b"/.");
+    let mut needs_folder = false;
     let mut resolved = PathBuf::new();
     for component in path.components() {
         match component {
@@ -708,19 +721,19 @@ fn planned_location(path: &Path, links: &mut u8) -> Option<PathBuf> {
             }
             Component::Normal(name) => {
                 let next = resolved.join(name);
-                resolved = if let Ok(real) = fs::canonicalize(&next) {
-                    real
+                (resolved, needs_folder) = if let Some(real) = real_location(&next) {
+                    (real, false)
                 } else if let Ok(target) = fs::read_link(&next) {
                     *links = links.checked_sub(1)?;
                     planned_location(&resolved.join(target), links)?
                 } else {
-                    next
+                    (next, false)
                 };
             }
             other => resolved.push(other.as_os_str()),
         }
     }
-    Some(resolved)
+    Some((resolved, needs_folder || closed))
 }
 
 /// Candidates a wikilink `name` matches. Names are compared as exact bytes,
