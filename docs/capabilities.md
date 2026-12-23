@@ -63,6 +63,8 @@ verified_by:
   - crates/lore-cli/tests/index.rs::stdout_modes_render_markdown_and_manifest_without_writing
   - crates/lore-cli/tests/index.rs::output_directory_and_single_file_modes_and_drift_check
   - crates/lore-cli/tests/index.rs::in_tree_output_is_self_excluded_and_idempotent
+  - crates/lore-cli/tests/index.rs::an_ordinary_file_outside_the_tree_is_never_overwritten
+  - crates/lore-cli/tests/generated_in_tree.rs::an_index_in_the_tree_passes_every_later_check
   - crates/lore-cli/tests/index.rs::invalid_tree_is_rejected_and_writes_nothing
   - crates/lore-cli/tests/index.rs::index_generate_drift_regenerate_journey
   - crates/lore-cli/tests/index.rs::index_on_two_thousand_clean_documents_is_deterministic_and_fast
@@ -74,9 +76,11 @@ adrs: [ADR-0003]
 `lore index` validates a declared Markdown tree using the Slice 1 frontmatter,
 provenance, freshness, link and orphan checks and produces a deterministic
 Markdown documentation index and `lore-manifest/v1` JSON manifest. It supports
-stdout rendering, explicit `--output` and `--manifest` writes, self-exclusion
-for in-tree targets, and read-only `--check` drift detection that exits 1 when
-generated files are missing or stale. Built by TSK-002.
+stdout rendering, explicit `--output` and `--manifest` writes that replace only
+an empty or generated file, and read-only `--check` drift detection that exits 1
+when generated files are missing or stale. A generated index or manifest inside
+the tree is not a document for `lore index` or `lore check`. Built by TSK-002,
+repaired by TSK-004 and TSK-005.
 
 ## CAP-003: Read-only privacy and secret scanner
 

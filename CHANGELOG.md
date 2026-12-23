@@ -19,6 +19,12 @@ every entry is listed under Unreleased, newest work first.
 
 ### Fixed
 
+- `lore check` passes on a tree that holds an index or manifest written by
+  `lore index`: neither is a document. A document that only such an index links
+  to is now reported as an orphan (TSK-005).
+- `lore index` accepts links to the index and manifest it is about to write. A
+  `[[wikilink]]` that would match such a file and another one is reported as
+  ambiguous before anything is written (TSK-005).
 - `lore index --check` no longer waits for ever when an output is a named pipe;
   it exits `2` (TSK-005).
 - `lore --help` and `lore --version` no longer panic when the reader closes the

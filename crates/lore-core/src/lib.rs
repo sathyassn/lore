@@ -101,7 +101,7 @@ pub(crate) fn analyze(
     root: &Path,
     config: &Config,
     as_of: Date,
-    skip_paths: &HashSet<TreePath>,
+    outputs: &HashSet<TreePath>,
     collect_index: bool,
 ) -> Result<Analysis, InputError> {
     let root = fs::canonicalize(root)
@@ -119,15 +119,21 @@ pub(crate) fn analyze(
         ));
     }
 
-    // Files a wikilink may name: everything not excluded (and not an output
-    // artifact skipped by `lore index`). Globs match the displayed path;
-    // identity and lookups use the exact bytes.
+    // Files a wikilink may name: everything not excluded, and the outputs of
+    // `lore index`, which exist once it is done. Globs match the displayed
+    // path; identity and lookups use the exact bytes.
     let candidates: Vec<&walk::File> = tree
         .files
         .iter()
-        .filter(|f| !skip_paths.contains(&f.path) && !config.is_excluded(&f.path.display()))
+        .filter(|f| !config.is_excluded(&f.path.display()))
         .collect();
-    let candidate_paths: Vec<&[u8]> = candidates.iter().map(|f| f.path.as_bytes()).collect();
+    let candidate_paths: BTreeSet<&[u8]> = candidates
+        .iter()
+        .map(|f| &f.path)
+        .chain(outputs.iter().filter(|p| !config.is_excluded(&p.display())))
+        .map(TreePath::as_bytes)
+        .collect();
+    let candidate_paths: Vec<&[u8]> = candidate_paths.into_iter().collect();
     let mut by_name: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
     for &path in &candidate_paths {
         let name = file_name(path);
@@ -140,6 +146,9 @@ pub(crate) fn analyze(
 
     let mut docs: Vec<Doc> = Vec::new();
     for file in &candidates {
+        if outputs.contains(&file.path) {
+            continue;
+        }
         if let Some(type_index) = config.type_of(&file.path.display()) {
             let parsed = read_document(
                 file,
@@ -149,6 +158,9 @@ pub(crate) fn analyze(
                 collect_index,
                 &mut findings,
             );
+            if parsed.generated {
+                continue;
+            }
             docs.push(Doc {
                 path: &file.path,
                 full: &file.full,
@@ -173,8 +185,10 @@ pub(crate) fn analyze(
             .iter()
             .map(|f| &f.path)
             .chain(tree.dirs.iter())
+            .chain(outputs.iter())
             .map(TreePath::as_bytes)
             .collect(),
+        outputs: outputs.iter().map(TreePath::as_bytes).collect(),
         folders: tree.dirs.iter().map(TreePath::as_bytes).collect(),
         has_symlinks: !tree.symlinks.is_empty(),
     };
@@ -332,6 +346,8 @@ fn link_finding(code: &'static str, doc: &Doc, link: &markdown::Link) -> Finding
 
 #[derive(Default)]
 struct ParsedDocument {
+    /// An index or manifest of an earlier run, which is not a document.
+    generated: bool,
     body: Option<Body>,
     sha256: Option<String>,
     frontmatter: BTreeMap<String, String>,
@@ -376,6 +392,10 @@ fn read_document(
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
     match frontmatter::split(text) {
+        Split::Missing if index::is_only_generated(&bytes) => ParsedDocument {
+            generated: true,
+            ..ParsedDocument::default()
+        },
         Split::Missing => {
             findings.push(Finding::new(
                 Check::Frontmatter,
@@ -385,7 +405,7 @@ fn read_document(
             ParsedDocument {
                 body: Some(markdown::parse(text, 1)),
                 sha256,
-                frontmatter: BTreeMap::new(),
+                ..ParsedDocument::default()
             }
         }
         Split::Unterminated => {
@@ -395,7 +415,7 @@ fn read_document(
             ParsedDocument {
                 body: Some(markdown::parse(text, 1)),
                 sha256,
-                frontmatter: BTreeMap::new(),
+                ..ParsedDocument::default()
             }
         }
         Split::Block {
@@ -440,6 +460,7 @@ fn read_document(
                 }
             }
             ParsedDocument {
+                generated: false,
                 body: Some(markdown::parse(&text[body_offset..], body_line)),
                 sha256,
                 frontmatter,
@@ -544,10 +565,12 @@ enum Resolved {
 struct Resolver<'a> {
     root: &'a Path,
     cache: HashMap<PathBuf, Option<PathBuf>>,
-    /// Every walked file and folder. A resolved path must be one of these
-    /// exactly, so a link whose letter case differs from the file name is
-    /// broken on every file system, as it is on a case-sensitive one.
+    /// Every walked file and folder, and the outputs. A resolved path must be
+    /// one of these exactly, so a link whose letter case differs from the file
+    /// name is broken on every file system, as it is on a case-sensitive one.
     known: HashSet<&'a [u8]>,
+    /// The files `lore index` is about to write, which may not exist yet.
+    outputs: HashSet<&'a [u8]>,
     /// The walked folders alone, a subset of what [`Resolver::is_folder`] finds.
     folders: HashSet<&'a [u8]>,
     has_symlinks: bool,
@@ -635,6 +658,12 @@ impl Resolver<'_> {
             .or_insert_with_key(|p| fs::canonicalize(p).ok())
             .clone();
         match resolved {
+            None if !missing_folder && self.outputs.contains(written.as_slice()) => {
+                Resolved::File {
+                    path: written,
+                    fragment,
+                }
+            }
             None => Resolved::Broken,
             Some(real) => match real.strip_prefix(self.root) {
                 Ok(rel) => {

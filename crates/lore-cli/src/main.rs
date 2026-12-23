@@ -668,7 +668,7 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
     }
 
     let mut existed = Vec::new();
-    let mut exclude_paths = HashSet::new();
+    let mut tree_outputs = HashSet::new();
     if let TargetMode::Files(targets) = &mode {
         for (kind, target) in targets {
             if !args.check {
@@ -676,13 +676,13 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
                 existed.push(may_replace(*kind, target)?.then_some(id));
             }
             if let Some(rel) = tree_relative_path(&canonical_root, target) {
-                exclude_paths.insert(rel);
+                tree_outputs.insert(rel);
             }
         }
     }
 
     let outcome =
-        build_index(&canonical_root, &config, as_of, &exclude_paths).map_err(|e| e.to_string())?;
+        build_index(&canonical_root, &config, as_of, &tree_outputs).map_err(|e| e.to_string())?;
     let index = match outcome {
         IndexOutcome::Ready(index) => index,
         IndexOutcome::Invalid(report) => {
