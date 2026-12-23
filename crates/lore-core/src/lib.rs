@@ -22,7 +22,7 @@ pub mod walk;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub use config::{Config, ConfigError, PrivacyConfig, CONFIG_FILE};
 pub use date::Date;
@@ -392,7 +392,7 @@ fn read_document(
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
     match frontmatter::split(text) {
-        Split::Missing if index::is_only_generated(&bytes) => ParsedDocument {
+        Split::Missing if index::is_generated(&bytes) => ParsedDocument {
             generated: true,
             ..ParsedDocument::default()
         },
@@ -655,23 +655,21 @@ impl Resolver<'_> {
         let resolved = self
             .cache
             .entry(joined)
-            .or_insert_with_key(|p| fs::canonicalize(p).ok())
+            .or_insert_with_key(|p| {
+                fs::canonicalize(p).ok().or_else(|| {
+                    // Only an output may be missing.
+                    planned_location(p, &mut 40).filter(|real| {
+                        real.strip_prefix(self.root)
+                            .is_ok_and(|rel| self.outputs.contains(tree_bytes(rel).as_slice()))
+                    })
+                })
+            })
             .clone();
         match resolved {
-            None if !missing_folder && self.outputs.contains(written.as_slice()) => {
-                Resolved::File {
-                    path: written,
-                    fragment,
-                }
-            }
             None => Resolved::Broken,
             Some(real) => match real.strip_prefix(self.root) {
                 Ok(rel) => {
-                    let path = rel
-                        .components()
-                        .map(|c| c.as_os_str().as_encoded_bytes())
-                        .collect::<Vec<_>>()
-                        .join(&b'/');
+                    let path = tree_bytes(rel);
                     // On a case-insensitive file system the resolved path
                     // carries the on-disk case; differing only in case from
                     // the path as written means the link breaks elsewhere.
@@ -686,6 +684,43 @@ impl Resolver<'_> {
             },
         }
     }
+}
+
+/// The bytes of a tree path, with `/` between the names.
+fn tree_bytes(rel: &Path) -> Vec<u8> {
+    rel.components()
+        .map(|c| c.as_os_str().as_encoded_bytes())
+        .collect::<Vec<_>>()
+        .join(&b'/')
+}
+
+/// Where the absolute `path` leads if its last parts do not exist yet. Follows
+/// at most `links` symbolic links that lead to nothing, also in a loop. `..`
+/// needs an existing folder, as it does for the file system.
+fn planned_location(path: &Path, links: &mut u8) -> Option<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.is_dir().then_some(())?;
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                let next = resolved.join(name);
+                resolved = if let Ok(real) = fs::canonicalize(&next) {
+                    real
+                } else if let Ok(target) = fs::read_link(&next) {
+                    *links = links.checked_sub(1)?;
+                    planned_location(&resolved.join(target), links)?
+                } else {
+                    next
+                };
+            }
+            other => resolved.push(other.as_os_str()),
+        }
+    }
+    Some(resolved)
 }
 
 /// Candidates a wikilink `name` matches. Names are compared as exact bytes,

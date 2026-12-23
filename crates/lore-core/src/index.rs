@@ -122,14 +122,8 @@ impl Index {
         let mut out = String::new();
         let _ = write!(out, "{GENERATED_MARK}\n\n{INDEX_HEADING}\n\n");
         let populated_types = self.type_counts.iter().filter(|(_, n)| *n > 0).count();
-        let _ = writeln!(
-            out,
-            "{} document{} across {} type{}.",
-            self.documents.len(),
-            plural(self.documents.len()),
-            populated_types,
-            plural(populated_types),
-        );
+        out.push_str(&count_line(self.documents.len(), populated_types));
+        out.push('\n');
 
         for (type_name, count) in &self.type_counts {
             if *count == 0 {
@@ -204,10 +198,7 @@ impl Index {
             },
             "documents": documents,
         });
-        let mut out =
-            serde_json::to_string_pretty(&manifest).expect("a JSON value always serializes");
-        out.push('\n');
-        out
+        print_json(&manifest)
     }
 }
 
@@ -355,45 +346,146 @@ pub fn check_drift(targets: &[(ArtifactKind, PathBuf, String)]) -> Result<DriftR
     Ok(DriftReport { items })
 }
 
-/// True when `content` is a Markdown index or a manifest `lore index` wrote,
-/// so replacing it loses nothing a person wrote.
+/// True when the whole of `content` has the form of [`Index::to_markdown`] or
+/// [`Index::to_manifest_json`]. Replacing such a file loses nothing a person
+/// added, and in the tree it is not a document. The first line of an index or
+/// the schema field of a manifest alone proves neither. Git may have changed
+/// the line ends to CRLF.
+///
+/// A later change of a format must still accept the forms before it.
 pub fn is_generated(content: &[u8]) -> bool {
-    content.starts_with(GENERATED_MARK.as_bytes())
-        || serde_json::from_slice::<Value>(content).is_ok_and(|v| v["schema"] == MANIFEST_SCHEMA)
+    std::str::from_utf8(content).is_ok_and(|text| {
+        let text = text.replace("\r\n", "\n");
+        has_index_form(&text).is_some() || has_manifest_form(&text).is_some()
+    })
 }
 
-/// True when `content` is a manifest or holds nothing but a Markdown index in
-/// the format of [`Index::to_markdown`]. Such a file in the tree is not a
-/// document. Unlike [`is_generated`], this looks at every line, so a first line
-/// copied into a hand-written document does not hide that document.
-pub(crate) fn is_only_generated(content: &[u8]) -> bool {
-    if !is_generated(content) {
-        return false;
+/// `Some` when `text` is a Markdown index whose counts fit its rows.
+fn has_index_form(text: &str) -> Option<()> {
+    let mut lines = text.strip_suffix('\n')?.split('\n');
+    let mut expect = |line: &str| (lines.next()? == line).then_some(());
+    for line in [GENERATED_MARK, "", INDEX_HEADING, ""] {
+        expect(line)?;
     }
-    let Some(text) = std::str::from_utf8(content)
-        .ok()
-        .filter(|text| text.starts_with(GENERATED_MARK))
-    else {
-        return true; // a manifest
+    let counts = lines.next()?;
+    let mut words = counts.split(' ');
+    let documents = number(words.next()?)?;
+    let types = number(words.nth(2)?)?;
+    (counts == count_line(documents, types)).then_some(())?;
+
+    let mut listed = 0usize;
+    for _ in 0..types {
+        lines.next()?.is_empty().then_some(())?;
+        let heading = lines.next()?.strip_prefix("## ")?.strip_suffix(')')?;
+        let count = number(heading.rsplit_once(" (")?.1).filter(|n| *n > 0)?;
+        for line in ["", TABLE_HEAD, TABLE_RULE] {
+            (lines.next()? == line).then_some(())?;
+        }
+        for _ in 0..count {
+            has_row_form(lines.next()?)?;
+        }
+        listed = listed.checked_add(count)?;
+    }
+    (listed == documents && lines.next().is_none()).then_some(())
+}
+
+/// The number in `text`, if it is written as the renderer writes it.
+fn number(text: &str) -> Option<usize> {
+    text.parse().ok().filter(|n: &usize| n.to_string() == text)
+}
+
+/// `Some` when `line` is one table row: a link and three cells.
+fn has_row_form(line: &str) -> Option<()> {
+    let rest = line.strip_prefix("| [")?;
+    let mut escaped = false;
+    let end = rest.find(|c: char| {
+        let special = !escaped && matches!(c, '[' | ']' | '|');
+        escaped = !escaped && c == '\\';
+        special
+    })?;
+    let (url, cells) = rest[end..].strip_prefix("](")?.split_once(") | ")?;
+    let is_encoded = |b: u8| b.is_ascii_graphic() && !b"()<>\\#?".contains(&b);
+    let is_cell = |cell: &&str| {
+        !cell.is_empty() && cell.trim() == *cell && !cell.replace("\\|", "").contains('|')
     };
-    let mut lines = text.lines();
-    let head = [GENERATED_MARK, "", INDEX_HEADING, ""];
-    let is_number = |word: &str| word.parse::<usize>().is_ok();
-    head.iter().all(|line| lines.next() == Some(line))
-        && lines.next().is_some_and(|line| {
-            matches!(
-                line.split(' ').collect::<Vec<_>>()[..],
-                [docs, "document" | "documents", "across", types, "type." | "types."]
-                    if is_number(docs) && is_number(types)
-            )
-        })
-        && lines.all(|line| {
-            line.is_empty()
-                || line == TABLE_HEAD
-                || line == TABLE_RULE
-                || (line.starts_with("## ") && line.ends_with(')'))
-                || (line.starts_with("| [") && line.ends_with(" |"))
-        })
+    let cells: Vec<&str> = cells.strip_suffix(" |")?.split(" | ").collect();
+    (url.bytes().all(is_encoded) && cells.len() == 3 && cells.iter().all(is_cell)).then_some(())
+}
+
+/// `Some` when `text` is a manifest with exactly the known fields, whose counts
+/// fit its entries. Printing it again must give the same text, since a JSON
+/// reader drops a repeated field without a word.
+fn has_manifest_form(text: &str) -> Option<()> {
+    let manifest: Value = serde_json::from_str(text).ok()?;
+    let top = fields(&manifest, &["documents", "schema", "summary"])?;
+    let summary = fields(&top["summary"], &["by_type", "documents", "links"])?;
+    let by_type = summary["by_type"].as_object()?.values();
+    let documents = top["documents"].as_array()?;
+    let is_text_list = |v: &Value| v.as_array().is_some_and(|a| a.iter().all(Value::is_string));
+    let mut links = 0;
+    for document in documents {
+        let entry = fields(
+            document,
+            &[
+                "entry_point",
+                "frontmatter",
+                "headings",
+                "links_in",
+                "links_out",
+                "path",
+                "sha256",
+                "title",
+                "type",
+            ],
+        )?;
+        let known = entry["entry_point"].is_boolean()
+            && entry["frontmatter"]
+                .as_object()?
+                .values()
+                .all(Value::is_string)
+            && ["headings", "links_in", "links_out"]
+                .iter()
+                .all(|k| is_text_list(&entry[*k]))
+            && ["path", "sha256", "title", "type"]
+                .iter()
+                .all(|k| entry[*k].is_string());
+        known.then_some(())?;
+        links += entry["links_out"].as_array()?.len() as u64;
+    }
+    let count = documents.len() as u64;
+    let typed = by_type
+        .map(Value::as_u64)
+        .try_fold(0u64, |sum, n| sum.checked_add(n?))?;
+    (top["schema"] == MANIFEST_SCHEMA
+        && summary["documents"].as_u64() == Some(count)
+        && summary["links"].as_u64() == Some(links)
+        && typed == count
+        && print_json(&manifest) == text)
+        .then_some(())
+}
+
+/// The object in `value`, if it has exactly the fields `names`, in this order.
+fn fields<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value>> {
+    let object = value.as_object()?;
+    object
+        .keys()
+        .map(String::as_str)
+        .eq(names.iter().copied())
+        .then_some(object)
+}
+
+fn print_json(value: &Value) -> String {
+    let mut out = serde_json::to_string_pretty(value).expect("a JSON value always serializes");
+    out.push('\n');
+    out
+}
+
+fn count_line(documents: usize, types: usize) -> String {
+    format!(
+        "{documents} document{} across {types} type{}.",
+        plural(documents),
+        plural(types)
+    )
 }
 
 /// Where a write to `target` lands: absolute, with symbolic links and `..`
@@ -610,31 +702,82 @@ mod tests {
 
     #[test]
     fn every_rendered_index_is_recognised() {
-        let mut doc = sample_doc("notes/a b(1).md", "od\nd (x", "T\r\n| [x] \u{2028} \u{b}");
-        doc.frontmatter.insert("owner".into(), "a|b\nc".into());
-        doc.frontmatter.remove("status");
-        let full = Index {
-            type_counts: vec![("od\nd (x".into(), 1), ("doc".into(), 0)],
-            documents: vec![doc],
-            total_links: 0,
-        };
-        let empty = Index {
-            type_counts: Vec::new(),
+        let mut indexes = vec![Index {
+            type_counts: vec![("doc".into(), 0)],
             documents: Vec::new(),
             total_links: 0,
-        };
-        for index in [&full, &empty] {
-            let md = index.to_markdown();
-            assert!(is_only_generated(md.as_bytes()), "{md:?}");
-            // Git may give a checked-out file CRLF line ends.
-            assert!(is_only_generated(md.replace('\n', "\r\n").as_bytes()));
-            assert!(is_only_generated(index.to_manifest_json().as_bytes()));
-            let edited = format!("{md}Added by hand.\n");
-            assert!(!is_only_generated(edited.as_bytes()));
-            assert!(is_generated(edited.as_bytes()));
+        }];
+        // Each text stands in every place that takes one.
+        for odd in [
+            "plain",
+            "a\nb\r\nc\rd",
+            " | [x](y) | \\| ",
+            "ends in \\",
+            "\\\\](",
+            "| - |",
+            "](a) | b | c | d |",
+            "f (2)",
+            "## x (1)",
+            "\u{2028}\u{b}\u{a0}",
+            "caf\u{e9} \"q\"\t",
+        ] {
+            let mut first = sample_doc(&format!("notes/{odd}.md"), odd, odd);
+            for field in ["status", "owner", "last_reviewed"] {
+                first.frontmatter.insert(field.into(), odd.into());
+            }
+            first.headings = vec![odd.into()];
+            first.links_out = vec![TreePath::from("b.md")];
+            let mut second = sample_doc("b.md", "other", "");
+            second.frontmatter.clear();
+            second.links_in = vec![first.path.clone()];
+            indexes.push(Index {
+                type_counts: vec![(odd.into(), 1), ("none".into(), 0), ("other".into(), 1)],
+                documents: vec![first, second],
+                total_links: 1,
+            });
         }
-        for other in ["", "# Documentation Index\n", "{}", GENERATED_MARK] {
-            assert!(!is_only_generated(other.as_bytes()), "{other:?}");
+        for index in &indexes {
+            let folder = TreePath::from("site");
+            for text in [
+                index.to_markdown(),
+                index.to_markdown_in(&folder),
+                index.to_manifest_json(),
+            ] {
+                assert!(is_generated(text.as_bytes()), "{text}");
+                assert!(is_generated(text.replace('\n', "\r\n").as_bytes()));
+                for edited in [
+                    format!("{text}Added by hand.\n"),
+                    format!("{text}\n"),
+                    format!("\n{text}"),
+                    text.trim_end().to_string(),
+                ] {
+                    assert!(!is_generated(edited.as_bytes()), "{edited}");
+                }
+            }
+        }
+        for other in ["", "# Documentation Index\n", "{}\n", GENERATED_MARK] {
+            assert!(!is_generated(other.as_bytes()), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_with_wrong_counts_is_not_recognised() {
+        let index = Index {
+            type_counts: vec![("doc".into(), 1)],
+            documents: vec![sample_doc("a.md", "doc", "A")],
+            total_links: 0,
+        };
+        let text = index.to_manifest_json();
+        for (from, to) in [
+            ("\"documents\": 1", "\"documents\": 2"),
+            ("\"links\": 0", "\"links\": 3"),
+            ("\"doc\": 1", "\"doc\": 2"),
+            ("\"doc\": 1", "\"doc\": 1.0"),
+            ("lore-manifest/v1", "lore-manifest/v2"),
+        ] {
+            let edited = text.replacen(from, to, 1);
+            assert_ne!(edited, text);
+            assert!(!is_generated(edited.as_bytes()), "{edited}");
         }
     }
 
