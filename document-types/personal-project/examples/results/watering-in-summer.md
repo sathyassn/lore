@@ -3,8 +3,8 @@ type: result
 title: Watering with a timer, first summer
 date: 2026-09-05
 rating: good
-about: plans/watering-with-a-timer.md
-topics: [watering]
+about: /plans/watering-with-a-timer.md
+tags: [watering]
 ---
 
 # Watering with a timer, first summer

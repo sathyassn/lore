@@ -2,7 +2,7 @@
 type: note
 title: Hours of sun on the balcony
 date: 2026-03-15
-topics: [light]
+tags: [light]
 ---
 
 # Hours of sun on the balcony

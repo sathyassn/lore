@@ -1,36 +1,44 @@
 # Document types for a personal project
 
-Five types for something you do for yourself: a garden, a journey, a repair, a
+Six types for something you do for yourself: a garden, a journey, a repair, a
 hobby. The settings are in [`document-types.yaml`](document-types.yaml), the
 examples in [`examples/`](examples/). All examples are made up.
 
-What every label means, and how to add your own types and labels, is in the
-[overview of all sets](../README.md).
+What every label means, how to choose tags, and how to add your own types and
+labels, is in the [overview of all sets](../README.md).
 
 ## Labels of each type
 
-Every document needs `type`, `title` and `date`. `topics` and `file` may stand
+Every document needs `type`, `title` and `date`. `tags` and `resource` may stand
 on every document. This table shows the rest.
 
 | Type | Folder | Also needed | May have | Allowed words |
 |---|---|---|---|---|
-| `idea` | `ideas/` | `status` | `due` | `status`: `open`, `active`, `dropped` |
-| `plan` | `plans/` | `status` | `ends`, `about` | `status`: `draft`, `active`, `done`, `dropped` |
+| `idea` | `ideas/` | `progress` | `due` | `progress`: `open`, `active`, `done`, `dropped` |
+| `plan` | `plans/` | `progress` | `ends`, `about` | `progress`: `open`, `active`, `done`, `dropped` |
 | `note` | `notes/` | nothing | `about` | |
+| `quote` | `quotes/` | `provider` | `amount`, `currency`, `ends`, `progress` | `progress`: `open`, `done`, `dropped` |
 | `purchase` | `purchases/` | `provider` | `amount`, `currency`, `ends` | |
 | `result` | `results/` | `rating` | `about` | |
 
-`rating` is one of the words good, mixed or poor. The `ends` of a purchase is the
-last day of its guarantee.
+- An idea is `open` until you decide, `active` while you carry it out, `done` when
+  it is carried out, and `dropped` when you decide against it.
+- A quote is `done` when you accepted it. The thing you then buy gets a purchase of
+  its own, so that a quote never counts as money spent.
+- `ends` is the last day of the guarantee on a purchase, and the last day of the
+  offer on a quote.
+- `rating` is one of the words good, mixed or poor.
 
 ## Which type is right?
 
-- **Idea.** Holds something you might do, before you have decided. An idea may
-  be dropped at no cost; a plan has steps that you mean to carry out.
+- **Idea.** Holds something you might do, until you decide for or against it. An
+  idea may be dropped at no cost; a plan has steps that you mean to carry out.
 - **Plan.** Says what will be done, in which steps and by when. A plan looks
   ahead and can still change; a result says what came out.
 - **Note.** Keeps something you saw, heard or read and may need again. A note
   only records; as soon as it says what you might do, it is an idea.
+- **Quote.** Keeps what somebody offered you, at which price and until when. A
+  quote is an offer that you may refuse; a purchase is something you have bought.
 - **Purchase.** Records what you bought, where, for how much and how long the
   guarantee runs. A purchase records the thing you own; how well it works belongs
   in a result.

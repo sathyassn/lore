@@ -2,9 +2,9 @@
 type: plan
 title: Herbs for next spring
 date: 2026-11-22
-status: active
+progress: active
 ends: 2027-04-15
-topics: [herbs]
+tags: [herbs]
 ---
 
 # Herbs for next spring

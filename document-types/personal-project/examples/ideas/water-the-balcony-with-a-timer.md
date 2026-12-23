@@ -2,8 +2,8 @@
 type: idea
 title: Water the balcony with a timer
 date: 2026-04-03
-status: active
-topics: [watering]
+progress: done
+tags: [watering]
 ---
 
 # Water the balcony with a timer
@@ -12,4 +12,5 @@ topics: [watering]
 
 A timer on the tap could water the boxes in the morning, also during a holiday.
 
-It became the plan [Set up watering with a timer](../plans/watering-with-a-timer.md).
+Carried out with the plan
+[Set up watering with a timer](../plans/watering-with-a-timer.md).

@@ -5,7 +5,7 @@ date: 2026-03-07
 provider: Example Hardware Store
 amount: 84.00
 currency: USD
-topics: [tomatoes, herbs]
+tags: [tomatoes, herbs]
 ---
 
 # Two planter boxes

@@ -1,6 +1,6 @@
 # Document types for a personal project.
-# This is the only settings file of the set. Add your own types and labels here;
-# ../README.md shows how. No program reads this file yet.
+# This is the only settings file of the set. Add your own types, labels and tags
+# here; ../README.md shows how. No program reads this file yet.
 
 set: personal-project
 
@@ -16,25 +16,23 @@ labels:
   date:
     form: date
     meaning: The day the document was decided, written, bought, signed or issued.
-  status:
+  progress:
     form: word
-    meaning: Where the matter stands now.
+    meaning: How far the matter is that the document is about.
     words:
-      draft: Being written or discussed. It does not hold yet.
-      open: Somebody still has to act, for example pay, hand in or decide.
-      active: It holds or is in use now.
-      done: Finished. Nothing is left to do.
-      replaced: Another document has taken its place.
-      dropped: Decided against or given up.
-  topics:
+      open: Somebody still has to act, for example pay, decide, repair or begin.
+      active: Somebody is working on it now.
+      done: Finished, for example paid, handed in, repaired or carried out.
+      dropped: Given up or decided against.
+  tags:
     form: list of words
-    meaning: What the document is about, across all types. You choose the words.
+    meaning: What the document is about, across all types. The words stand in tag_list.
   due:
     form: date
     meaning: The day by which somebody has to act, for example pay, hand in or decide.
   ends:
     form: date
-    meaning: The last day on which it holds, or the day by which a plan should be finished.
+    meaning: The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished.
   about:
     form: path
     meaning: The one other document that this one belongs to.
@@ -54,31 +52,42 @@ labels:
       good: Worth doing again in the same way.
       mixed: Worth doing again with changes.
       poor: Not worth doing again.
-  file:
-    form: file name
-    meaning: The PDF, photo or other file beside this note that the labels belong to.
+  resource:
+    form: path
+    meaning: The PDF, photo or other file that this note describes. It lies beside the note.
 
 # Every type may also carry these labels.
-always_optional: [topics, file]
+always_optional: [tags, resource]
+
+# The tags in use. Look here before you make a new one, and add the new one here.
+tag_list:
+  animals: Bees and other animals.
+  building: Things that you build or have built.
+  herbs: Basil, chives and other herbs, and what they grow in.
+  light: Sun and lamps.
+  mushrooms: Growing mushrooms.
+  tomatoes: Tomatoes, and what they grow in.
+  watering: Water, hoses, timers and meters.
+  winter: Protection from frost.
 
 types:
   idea:
     folder: ideas
-    purpose: Holds something you might do, before you have decided.
+    purpose: Holds something you might do, until you decide for or against it.
     differs: An idea may be dropped at no cost; a plan has steps that you mean to carry out.
-    required: [type, title, date, status]
+    required: [type, title, date, progress]
     optional: [due]
     allowed:
-      status: [open, active, dropped]
+      progress: [open, active, done, dropped]
 
   plan:
     folder: plans
     purpose: Says what will be done, in which steps and by when.
     differs: A plan looks ahead and can still change; a result says what came out.
-    required: [type, title, date, status]
+    required: [type, title, date, progress]
     optional: [ends, about]
     allowed:
-      status: [draft, active, done, dropped]
+      progress: [open, active, done, dropped]
 
   note:
     folder: notes
@@ -86,6 +95,15 @@ types:
     differs: A note only records; as soon as it says what you might do, it is an idea.
     required: [type, title, date]
     optional: [about]
+
+  quote:
+    folder: quotes
+    purpose: Keeps what somebody offered you, at which price and until when.
+    differs: A quote is an offer that you may refuse; a purchase is something you have bought.
+    required: [type, title, date, provider]
+    optional: [amount, currency, ends, progress]
+    allowed:
+      progress: [open, done, dropped]
 
   purchase:
     folder: purchases

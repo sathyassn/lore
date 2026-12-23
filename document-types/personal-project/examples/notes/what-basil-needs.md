@@ -2,7 +2,7 @@
 type: note
 title: What basil needs
 date: 2026-07-02
-topics: [herbs]
+tags: [herbs, watering]
 ---
 
 # What basil needs

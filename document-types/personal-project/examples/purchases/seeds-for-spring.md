@@ -5,7 +5,7 @@ date: 2026-12-05
 provider: Example Seed House
 amount: 18.75
 currency: USD
-topics: [herbs]
+tags: [herbs]
 ---
 
 # Seeds for spring

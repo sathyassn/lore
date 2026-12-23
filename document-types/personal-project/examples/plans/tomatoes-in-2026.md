@@ -2,9 +2,9 @@
 type: plan
 title: Grow tomatoes in 2026
 date: 2026-03-01
-status: done
+progress: done
 ends: 2026-09-30
-topics: [tomatoes]
+tags: [tomatoes]
 ---
 
 # Grow tomatoes in 2026

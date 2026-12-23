@@ -6,7 +6,7 @@ provider: Example Lamp Shop
 amount: 59.50
 currency: USD
 ends: 2026-11-20
-topics: [light]
+tags: [light]
 ---
 
 # Lamp for seedlings

@@ -2,10 +2,10 @@
 type: plan
 title: Set up watering with a timer
 date: 2026-04-10
-status: done
+progress: done
 ends: 2026-05-31
-about: ideas/water-the-balcony-with-a-timer.md
-topics: [watering]
+about: /ideas/water-the-balcony-with-a-timer.md
+tags: [watering]
 ---
 
 # Set up watering with a timer

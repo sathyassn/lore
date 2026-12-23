@@ -2,8 +2,8 @@
 type: idea
 title: Keep bees on the balcony
 date: 2026-05-09
-status: dropped
-topics: [animals]
+progress: dropped
+tags: [animals]
 ---
 
 # Keep bees on the balcony

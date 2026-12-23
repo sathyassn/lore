@@ -3,7 +3,7 @@ type: result
 title: Basil from the supermarket
 date: 2026-08-20
 rating: poor
-topics: [herbs]
+tags: [herbs]
 ---
 
 # Basil from the supermarket

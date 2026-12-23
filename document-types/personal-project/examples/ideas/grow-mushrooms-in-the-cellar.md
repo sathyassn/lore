@@ -2,9 +2,9 @@
 type: idea
 title: Grow mushrooms in the cellar
 date: 2026-08-16
-status: open
+progress: open
 due: 2027-01-31
-topics: [mushrooms]
+tags: [mushrooms]
 ---
 
 # Grow mushrooms in the cellar

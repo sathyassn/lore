@@ -6,7 +6,7 @@ provider: Example Garden Shop
 amount: 24.00
 currency: USD
 ends: 2027-06-14
-topics: [watering]
+tags: [watering]
 ---
 
 # Soil moisture meter

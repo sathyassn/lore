@@ -8,7 +8,7 @@ as_of: 2026-12-24
 questions:
   - id: project-1
     question: Which ideas do I still have to decide on?
-    means: Type idea, status open.
+    means: Type idea, progress open.
     answer:
       - document: ideas/grow-mushrooms-in-the-cellar.md
         because: open, to be decided by 2027-01-31
@@ -16,9 +16,11 @@ questions:
         because: open, to be decided by 2027-02-28
     wrong:
       - document: ideas/water-the-balcony-with-a-timer.md
-        because: It is already being carried out.
+        because: It is done, which means carried out.
       - document: ideas/keep-bees.md
         because: It is dropped.
+      - document: quotes/cold-frame-from-a-carpenter.md
+        because: It is open too, but it is a quote.
 
   - id: project-2
     question: Which things that I bought are still under guarantee?
@@ -32,9 +34,11 @@ questions:
       - document: purchases/grow-light.md
         because: The guarantee ended on 2026-11-20.
       - document: purchases/planter-boxes.md
-        because: It has no label ends, so there is no guarantee.
+        because: It has no label ends, so no guarantee is recorded.
       - document: purchases/seeds-for-spring.md
-        because: It has no label ends, so there is no guarantee.
+        because: It has no label ends, so no guarantee is recorded.
+      - document: quotes/cold-frame-from-a-carpenter.md
+        because: The day 2027-01-31 is the end of an offer. Nothing is bought.
 
   - id: project-3
     question: What did I buy in 2026, and what did it cost in all?
@@ -54,25 +58,31 @@ questions:
         because: It was bought in 2025.
       - document: purchases/soil-moisture-meter.md
         because: It was bought in 2025.
+      - document: quotes/cold-frame-from-a-carpenter.md
+        because: It is an offer. Nothing is bought.
+      - document: quotes/planter-boxes-from-a-carpenter.md
+        because: It is an offer that was refused.
 
   - id: project-4
     question: What do I have about herbs?
-    means: Any type, topics contains herbs.
+    means: Any type, tags contains herbs.
     answer:
       - document: plans/herbs-for-next-spring.md
-        because: topic herbs
+        because: tag herbs
       - document: notes/what-basil-needs.md
-        because: topic herbs
+        because: tag herbs
+      - document: quotes/planter-boxes-from-a-carpenter.md
+        because: tag herbs
       - document: purchases/planter-boxes.md
-        because: topics tomatoes and herbs
+        because: tag herbs
       - document: purchases/seeds-for-spring.md
-        because: topic herbs
+        because: tag herbs
       - document: results/basil-from-the-supermarket.md
-        because: topic herbs
+        because: tag herbs
 
   - id: project-5
     question: What came out of the plans that are finished?
-    means: Type result, about names a plan whose status is done.
+    means: Type result, about names a plan whose progress is done.
     answer:
       - document: results/watering-in-summer.md
         because: belongs to plans/watering-with-a-timer.md, which is done

@@ -3,8 +3,8 @@ type: result
 title: Tomato harvest 2026
 date: 2026-10-03
 rating: mixed
-about: plans/tomatoes-in-2026.md
-topics: [tomatoes]
+about: /plans/tomatoes-in-2026.md
+tags: [tomatoes, light]
 ---
 
 # Tomato harvest 2026

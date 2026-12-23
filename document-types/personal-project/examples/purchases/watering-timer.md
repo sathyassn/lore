@@ -6,8 +6,8 @@ provider: Example Garden Shop
 amount: 39.90
 currency: USD
 ends: 2028-04-12
-topics: [watering]
-file: watering-timer.svg
+tags: [watering]
+resource: watering-timer.svg
 ---
 
 # Watering timer
