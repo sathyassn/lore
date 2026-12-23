@@ -985,7 +985,7 @@ fn match_email_around(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     while end < bytes.len() && (is_dns_char(bytes[end]) || bytes[end] == b'.') {
         end += 1;
     }
-    // Trim trailing sentence punctuation `.` (e.g. `Mail a@b.com.`).
+    // Trim trailing sentence punctuation `.` (e.g. `Mail a@example.com.`).
     while end > at + 1 && bytes[end - 1] == b'.' {
         end -= 1;
     }
@@ -1009,7 +1009,7 @@ fn match_email_around(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     if tld.len() < 2 || tld.len() > 24 || !tld.iter().all(u8::is_ascii_alphabetic) {
         return None;
     }
-    // Reject if followed immediately by an identifier character (e.g. `a@b.com_x`).
+    // Reject if followed immediately by an identifier character (e.g. `a@example.com_x`).
     if bytes
         .get(end)
         .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
@@ -1215,12 +1215,12 @@ mod tests {
     #[test]
     fn detects_tailscale_cgnat_and_rfc1918_and_skips_public_or_doc_ips() {
         let text = "\
-Tailscale: https://macbook.tail9a1b.ts.net:8443/status
+Tailscale: https://macbook.tail0test.ts.net:8443/status
 Also ssh ops@box.ts.net.
 CGNAT: 100.64.0.1 and 100.127.255.254
 Not CGNAT: 100.63.0.1 and 100.128.0.1
 RFC1918: 10.0.0.1, 172.16.4.2, 172.31.255.1, 192.168.10.20
-Not RFC1918: 172.15.0.1, 172.32.0.1, 127.0.0.1, 192.0.2.1, 8.8.8.8
+Not RFC1918: 172.15.0.1, 172.32.0.1, 127.0.0.1, 192.0.2.1, 203.0.113.8
 Version: 10.0.0.1.2 and v10.0.0.1
 Not tailscale: notts.net and foo.ts.net.example.com
 ";
@@ -1427,7 +1427,7 @@ safe slug: {safe_slug}
     #[test]
     fn detects_emails_with_allowlist_and_skips_assets() {
         let text = "\
-Owner: Alice.Smith+ops@Corp-Example.IO
+Owner: Alice.Smith+ops@Corp-Example.TEST
 Allowed: docs@example.com
 Retina image: ![logo](hero@2x.png)
 Package version: crate@1.2.3
