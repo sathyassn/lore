@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="420" viewBox="0 0 360 420" role="img" aria-label="Drawing of a made-up receipt for a watering timer">
+  <rect width="360" height="420" fill="#8a7a66"/>
+  <rect x="50" y="30" width="260" height="360" fill="#ffffff"/>
+  <g font-family="monospace" font-size="14" fill="#222222">
+    <text x="70" y="65" font-size="16" font-weight="bold">MADE-UP EXAMPLE</text>
+    <text x="70" y="88">not a real receipt</text>
+    <text x="70" y="130">Example Garden Shop</text>
+    <text x="70" y="152">2026-04-12</text>
+    <text x="70" y="200">1 watering timer</text>
+    <text x="70" y="222">USD 39.90</text>
+    <text x="70" y="270">Total USD 39.90</text>
+    <text x="70" y="318">Guarantee: 2 years</text>
+  </g>
+</svg>

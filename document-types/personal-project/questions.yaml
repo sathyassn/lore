@@ -1,0 +1,83 @@
+# Five questions for the example documents of this set, with the full answers.
+# Paths start in the folder examples/. The order of an answer does not matter.
+# An answer is right only if it names every document listed and no other.
+
+set: personal-project
+as_of: 2026-12-24
+
+questions:
+  - id: project-1
+    question: Which ideas do I still have to decide on?
+    means: Type idea, status open.
+    answer:
+      - document: ideas/grow-mushrooms-in-the-cellar.md
+        because: open, to be decided by 2027-01-31
+      - document: ideas/build-a-cold-frame.md
+        because: open, to be decided by 2027-02-28
+    wrong:
+      - document: ideas/water-the-balcony-with-a-timer.md
+        because: It is already being carried out.
+      - document: ideas/keep-bees.md
+        because: It is dropped.
+
+  - id: project-2
+    question: Which things that I bought are still under guarantee?
+    means: Type purchase, ends on 2026-12-24 or later.
+    answer:
+      - document: purchases/watering-timer.md
+        because: guarantee until 2028-04-12
+      - document: purchases/soil-moisture-meter.md
+        because: guarantee until 2027-06-14
+    wrong:
+      - document: purchases/grow-light.md
+        because: The guarantee ended on 2026-11-20.
+      - document: purchases/planter-boxes.md
+        because: It has no label ends, so there is no guarantee.
+      - document: purchases/seeds-for-spring.md
+        because: It has no label ends, so there is no guarantee.
+
+  - id: project-3
+    question: What did I buy in 2026, and what did it cost in all?
+    means: Type purchase, date from 2026-01-01 to 2026-12-31. The sum of amount.
+    answer:
+      - document: purchases/planter-boxes.md
+        because: 84.00 USD on 2026-03-07
+      - document: purchases/watering-timer.md
+        because: 39.90 USD on 2026-04-12
+      - document: purchases/seeds-for-spring.md
+        because: 18.75 USD on 2026-12-05
+    total:
+      amount: 142.65
+      currency: USD
+    wrong:
+      - document: purchases/grow-light.md
+        because: It was bought in 2025.
+      - document: purchases/soil-moisture-meter.md
+        because: It was bought in 2025.
+
+  - id: project-4
+    question: What do I have about herbs?
+    means: Any type, topics contains herbs.
+    answer:
+      - document: plans/herbs-for-next-spring.md
+        because: topic herbs
+      - document: notes/what-basil-needs.md
+        because: topic herbs
+      - document: purchases/planter-boxes.md
+        because: topics tomatoes and herbs
+      - document: purchases/seeds-for-spring.md
+        because: topic herbs
+      - document: results/basil-from-the-supermarket.md
+        because: topic herbs
+
+  - id: project-5
+    question: What came out of the plans that are finished?
+    means: Type result, about names a plan whose status is done.
+    answer:
+      - document: results/watering-in-summer.md
+        because: belongs to plans/watering-with-a-timer.md, which is done
+      - document: results/tomato-harvest.md
+        because: belongs to plans/tomatoes-in-2026.md, which is done
+    wrong:
+      - document: results/basil-from-the-supermarket.md
+        because: It belongs to no plan.
