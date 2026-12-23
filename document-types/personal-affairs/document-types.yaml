@@ -50,7 +50,7 @@ labels:
     meaning: The currency of the amount as three capital letters, for example USD.
   year:
     form: number
-    meaning: The tax year that the paper counts for, which is often not the year of its date.
+    meaning: The tax year for which the paper is needed, which is often not the year of its date.
   person:
     form: word
     meaning: The member of the household that the paper is about. Change the words to fit yours.
@@ -62,8 +62,9 @@ labels:
     form: path
     meaning: The PDF, photo or other file that this note describes. It lies beside the note.
 
-# Every type may also carry these labels.
-always_optional: [tags, resource]
+# Every type may also carry these labels. With year, any paper can be marked as
+# needed for a tax return; it keeps its type.
+always_optional: [tags, resource, year]
 
 # The tags in use. Look here before you make a new one, and add the new one here.
 tag_list:
@@ -108,7 +109,7 @@ types:
   statement:
     folder: statements
     purpose: Shows what went into an account and out of it, for example in one month.
-    differs: A statement lists payments that have happened; a bill asks for one payment.
+    differs: A paper that asks for a payment is a bill, whoever sends it; a statement only lists what has happened.
     required: [type, title, date, provider]
     optional: [kind]
     allowed:
@@ -134,8 +135,8 @@ types:
 
   tax:
     folder: tax
-    purpose: Keeps everything that counts for one tax year.
-    differs: A paper that you need for the tax return is tax, even if it began as a bill.
+    purpose: Keeps tax returns, letters from the tax office and receipts for the tax return.
+    differs: A bill stays a bill, paid or not; if you need it for the tax return, give it the label year.
     required: [type, title, date, year]
     optional: [kind, progress, due]
     allowed:

@@ -16,4 +16,5 @@ Begun, not handed in.
 
 - [x] [Donation](donation-2026.md)
 - [x] [Child care](child-care-2026.md)
+- [ ] [Dentist](../bills/dentist-december.md), not paid yet
 - [ ] Yearly statement of the employer, comes in January

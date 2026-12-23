@@ -15,8 +15,8 @@ example on a bank statement.
 
 ## Labels of each type
 
-Every document needs `type`, `title` and `date`. `tags` and `resource` may stand
-on every document. This table shows the rest.
+Every document needs `type`, `title` and `date`. `tags`, `resource` and `year` may
+stand on every document. This table shows the rest.
 
 | Type | Folder | Also needed | May have | Allowed words |
 |---|---|---|---|---|
@@ -31,6 +31,11 @@ on every document. This table shows the rest.
 - `person` is one of the words me, partner or child. Change these words in the
   settings file to fit your household.
 - A bill that is `done` is paid. A tax return that is `done` is handed in.
+- **A paper gets its type from what it is, not from what you use it for.** If you
+  need a bill for the tax return, it stays a bill and gets the tax year as `year`.
+  It is then found among the unpaid bills and among the papers for that year.
+- **A paper that asks for a payment is a bill, whoever sends it.** That holds for a
+  credit card statement or a letter from the tax office too, if it asks for money.
 - **`ends` is the last day of the current term.** A contract or an insurance may go
   on by itself after it. If it can, `cancel_by` says until when you can stop that,
   and the note says for how long it goes on. When it has gone on, write the new
@@ -49,16 +54,17 @@ on every document. This table shows the rest.
 - **Bill.** Asks for one sum of money and shows whether it is paid. A bill from a
   doctor is a bill; what the doctor found is health.
 - **Statement.** Shows what went into an account and out of it, for example in one
-  month. A statement lists payments that have happened; a bill asks for one
-  payment.
+  month. A paper that asks for a payment is a bill, whoever sends it; a statement
+  only lists what has happened.
 - **Health.** Keeps what a practice found, prescribed or gave, and when the next
   visit is due. A health paper says how somebody is; an identity paper says who
   somebody is.
 - **Identity.** Keeps which papers prove who somebody is, and when they run out.
   An identity paper is shown to others as proof; a contract binds you to one
   other side.
-- **Tax.** Keeps everything that counts for one tax year. A paper that you need
-  for the tax return is tax, even if it began as a bill.
+- **Tax.** Keeps tax returns, letters from the tax office and receipts for the tax
+  return. A bill stays a bill, paid or not; if you need it for the tax return,
+  give it the label year.
 
 ## Questions the labels answer
 

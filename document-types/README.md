@@ -52,7 +52,9 @@ Rules for all sets:
   "none" or "unknown".
 - The type in the document decides, not the folder. The folders are a suggestion
   that keeps things tidy.
-- One document has one type. Use `tags` for everything else that it is about.
+- One document has one type. It comes from what the document is, not from what you
+  use it for. A bill that you need for the tax return stays a bill.
+- Use `tags` for everything else that the document is about.
 - What a date already says gets no label of its own. An insurance has `ends`, so
   it needs no label for "ended".
 - `status` is about the document: can I rely on this text? `progress` is about the
@@ -87,7 +89,7 @@ set does not use it.
 | `audience` | word | For whom the text is written. | yes | - | - |
 | `version` | text | The version of the thing that the document describes. Write it in quotes. | yes | - | - |
 | `person` | word | The member of the household that the paper is about. Change the words to fit yours. | - | - | yes |
-| `year` | number | The tax year that the paper counts for, which is often not the year of its date. | - | - | yes |
+| `year` | number | The tax year for which the paper is needed, which is often not the year of its date. | - | - | yes |
 | `resource` | path | The PDF, photo or other file that this note describes. It lies beside the note. | yes | yes | yes |
 
 The forms:
@@ -246,9 +248,10 @@ Where the format has a label with the same meaning, the sets use its name:
 | links in the text | `about`, `replaced_by` | The format has no label for them. The examples have the link in the text as well. |
 | `description`, `sources` and the labels for computations | not used | You may add them as labels of your own, with the meaning of the format. |
 
-**Without `status` the format counts a document as `stable`.** For an insurance
-that means only that the note is right. Whether the insurance still runs is in
-`ends`.
+**Without `status` the format reads a document as `stable`, which means ready for
+use.** It does not mean that anybody checked the text: without `verified` the
+format still counts the document as not verified. It also does not say whether an
+insurance still runs. That is in `ends`.
 
 ## Test a program with the examples
 
@@ -270,6 +273,9 @@ uses the date of today needs that date set.
   nobody uses the sets yet and a later change would cost every user work.
 - **`status` and `progress` are two labels.** In the format `status` is about the
   document. A paid bill is not a document that is out of date.
+- **The type says what a document is, not what it is used for.** An unpaid bill filed
+  as a tax paper would be missing among the unpaid bills and in their sum. The
+  label `year` marks any paper that the tax return needs.
 - **A decision against something is a decision that holds.** Name it by what holds,
   for example "No phone app", with the status `stable`.
 - **The present `lore check` and these sets.** By default it asks for `owner`,

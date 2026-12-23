@@ -29,10 +29,12 @@ questions:
 
   - id: affairs-2
     question: Which bills are not paid yet, and how much is that in all?
-    means: Type bill, progress open. The sum of amount.
+    means: >-
+      Type bill, progress open. The sum of amount. A bill that is also needed for the
+      tax return counts here too.
     answer:
       - document: bills/dentist-december.md
-        because: 95.00 USD, due on 2026-12-20, so it is late
+        because: 95.00 USD, due on 2026-12-20, so it is late. It is also needed for the tax return.
       - document: bills/electricity-november.md
         because: 74.30 USD, due on 2026-12-29
     total:
@@ -82,8 +84,10 @@ questions:
 
   - id: affairs-5
     question: What have we collected for the tax year 2026?
-    means: Type tax, year 2026.
+    means: Any type, year 2026.
     answer:
+      - document: bills/dentist-december.md
+        because: year 2026. It is a bill, and it is needed for the tax return.
       - document: tax/return-for-2026.md
         because: year 2026
       - document: tax/donation-2026.md
@@ -96,4 +100,6 @@ questions:
       - document: tax/assessment-for-2025.md
         because: Its date is in 2026, but it counts for 2025.
       - document: statements/bank-november.md
-        because: It is of 2026, but it is a bank statement and has no tax year.
+        because: Its date is in 2026, but it has no label year, so it is not marked for the tax return.
+      - document: bills/car-repair.md
+        because: Its date is in 2026, but it has no label year, so it is not marked for the tax return.
