@@ -17,7 +17,13 @@ fn tree_with_findings(name: &str) -> PathBuf {
     let root = scratch(name);
     write(&root, "lore.json", CONFIG);
     write(&root, "README.md", doc("# Home\n"));
-    write(&root, "lonely.md", doc("# Lonely\n\nHost 10.0.0.1\n"));
+    // Built from parts, so that this file holds no private address itself.
+    let address = ["10", "0", "0", "1"].join(".");
+    write(
+        &root,
+        "lonely.md",
+        doc(&format!("# Lonely\n\nHost {address}\n")),
+    );
     root
 }
 
