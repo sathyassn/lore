@@ -1,0 +1,76 @@
+# Five questions for the example documents of this set, with the full answers.
+# Paths start in the folder examples/. The order of an answer does not matter.
+# An answer is right only if it names every document listed and no other.
+
+set: technical-project
+as_of: 2026-12-24
+
+questions:
+  - id: technical-1
+    question: Which decisions still hold?
+    means: Type decision, status active.
+    answer:
+      - document: decisions/send-readings-every-ten-minutes.md
+        because: status active
+      - document: decisions/store-readings-in-a-database.md
+        because: status active
+    wrong:
+      - document: decisions/store-readings-in-one-file.md
+        because: It is replaced.
+      - document: decisions/show-the-readings-to-everybody.md
+        because: It is a draft.
+      - document: decisions/build-a-phone-app.md
+        because: It is dropped.
+
+  - id: technical-2
+    question: Which guides in use has nobody checked in 2026?
+    means: Type guide, status active, last_reviewed before 2026-01-01 or not there at all.
+    answer:
+      - document: guides/replace-the-battery.md
+        because: last checked on 2025-05-03
+      - document: guides/read-the-log.md
+        because: The label last_reviewed is not there, so no check is known.
+    wrong:
+      - document: guides/copy-the-readings-file.md
+        because: It is replaced, so nobody uses it any more.
+
+  - id: technical-3
+    question: Which plans should be finished by now but are still running?
+    means: Type plan, status active, ends before 2026-12-24.
+    answer:
+      - document: plans/second-station-at-the-pond.md
+        because: should have been finished on 2026-12-15
+    wrong:
+      - document: plans/move-to-the-database.md
+        because: Its day has passed, but it is done.
+      - document: plans/test-the-battery-in-winter.md
+        because: It runs until 2027-02-28.
+
+  - id: technical-4
+    question: What do we have about storage, old documents included?
+    means: Any type, topics contains storage.
+    answer:
+      - document: decisions/store-readings-in-one-file.md
+        because: topic storage
+      - document: decisions/store-readings-in-a-database.md
+        because: topic storage
+      - document: guides/restore-the-database.md
+        because: topic storage
+      - document: guides/copy-the-readings-file.md
+        because: topic storage
+      - document: plans/move-to-the-database.md
+        because: topic storage
+      - document: references/columns-of-the-readings-table.md
+        because: topic storage
+      - document: reports/restore-test-in-november.md
+        because: topic storage
+
+  - id: technical-5
+    question: We once decided to store the readings in one file. What holds instead?
+    means: Follow the label replaced_by of that decision.
+    answer:
+      - document: decisions/store-readings-in-a-database.md
+        because: named in replaced_by, and its own status is active
+    wrong:
+      - document: decisions/store-readings-in-one-file.md
+        because: It is the old decision itself.
