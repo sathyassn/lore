@@ -4,7 +4,7 @@ title: Tax return for 2025
 date: 2026-03-28
 year: 2025
 kind: return
-status: done
+progress: done
 due: 2026-04-15
 ---
 

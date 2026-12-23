@@ -2,12 +2,12 @@
 type: bill
 title: Electricity for November
 date: 2026-12-08
-status: open
+progress: open
 due: 2026-12-29
 amount: 74.30
 currency: USD
 provider: Example Power
-topics: [home]
+tags: [home, electricity]
 ---
 
 # Electricity for November

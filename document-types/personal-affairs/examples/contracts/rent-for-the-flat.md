@@ -3,8 +3,8 @@ type: contract
 title: Rent for the flat
 date: 2023-08-21
 provider: Example Housing Company
-topics: [home]
-file: rent-for-the-flat.pdf
+tags: [home]
+resource: rent-for-the-flat.pdf
 ---
 
 # Rent for the flat

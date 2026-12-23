@@ -4,7 +4,7 @@ title: Tax return for 2026
 date: 2026-12-10
 year: 2026
 kind: return
-status: open
+progress: open
 due: 2027-04-15
 ---
 

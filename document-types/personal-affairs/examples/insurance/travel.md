@@ -5,7 +5,7 @@ date: 2026-05-10
 ends: 2027-05-09
 kind: travel
 provider: Example Travel Cover
-topics: [travel]
+tags: [travel]
 ---
 
 # Travel insurance

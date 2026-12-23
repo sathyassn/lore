@@ -5,7 +5,7 @@ date: 2024-10-08
 person: child
 kind: vaccination
 provider: Example Children's Practice
-topics: [child]
+tags: [child]
 ---
 
 # Tetanus vaccination of the child

@@ -4,7 +4,7 @@ title: Receipt for child care
 date: 2026-12-18
 year: 2026
 kind: receipt
-topics: [child]
+tags: [child]
 ---
 
 # Receipt for child care

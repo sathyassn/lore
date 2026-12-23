@@ -2,12 +2,12 @@
 type: bill
 title: Internet for December
 date: 2026-12-01
-status: done
+progress: done
 due: 2026-12-15
 amount: 35.00
 currency: USD
 provider: Example Internet
-topics: [home]
+tags: [home, internet]
 ---
 
 # Internet for December

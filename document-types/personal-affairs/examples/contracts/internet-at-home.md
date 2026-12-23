@@ -5,7 +5,7 @@ date: 2025-03-01
 provider: Example Internet
 ends: 2027-02-28
 cancel_by: 2027-01-31
-topics: [home]
+tags: [home, internet]
 ---
 
 # Internet at home

@@ -1,6 +1,6 @@
 # Document types for personal affairs.
-# This is the only settings file of the set. Add your own types and labels here;
-# ../README.md shows how. No program reads this file yet.
+# This is the only settings file of the set. Add your own types, labels and tags
+# here; ../README.md shows how. No program reads this file yet.
 
 set: personal-affairs
 
@@ -16,28 +16,26 @@ labels:
   date:
     form: date
     meaning: The day the document was decided, written, bought, signed or issued.
-  status:
+  progress:
     form: word
-    meaning: Where the matter stands now.
+    meaning: How far the matter is that the document is about.
     words:
-      draft: Being written or discussed. It does not hold yet.
-      open: Somebody still has to act, for example pay, hand in or decide.
-      active: It holds or is in use now.
-      done: Finished. Nothing is left to do.
-      replaced: Another document has taken its place.
-      dropped: Decided against or given up.
+      open: Somebody still has to act, for example pay, decide, repair or begin.
+      active: Somebody is working on it now.
+      done: Finished, for example paid, handed in, repaired or carried out.
+      dropped: Given up or decided against.
   kind:
     form: word
     meaning: A finer division within one type. The allowed words stand at the type.
-  topics:
+  tags:
     form: list of words
-    meaning: What the document is about, across all types. You choose the words.
+    meaning: What the document is about, across all types. The words stand in tag_list.
   due:
     form: date
     meaning: The day by which somebody has to act, for example pay, hand in or decide.
   ends:
     form: date
-    meaning: The last day on which it holds, or the day by which a plan should be finished.
+    meaning: The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished.
   cancel_by:
     form: date
     meaning: The last day on which you can cancel, so that it does not go on after its end.
@@ -60,12 +58,26 @@ labels:
       me: The one who keeps this collection.
       partner: The partner of that person.
       child: The child in the household.
-  file:
-    form: file name
-    meaning: The PDF, photo or other file beside this note that the labels belong to.
+  resource:
+    form: path
+    meaning: The PDF, photo or other file that this note describes. It lies beside the note.
 
 # Every type may also carry these labels.
-always_optional: [topics, file]
+always_optional: [tags, resource]
+
+# The tags in use. Look here before you make a new one, and add the new one here.
+tag_list:
+  car: The car, its insurance, repairs and the licence to drive it.
+  child: Everything for the child.
+  electricity: Electricity for the flat.
+  eyes: Eyes and glasses.
+  home: The flat and everything that is paid for it.
+  internet: The internet connection at home.
+  money: Bank accounts and savings.
+  phone: Mobile phones.
+  sport: Gym and other sport.
+  teeth: Teeth and the dentist.
+  travel: Journeys, and the papers needed for them.
 
 types:
   contract:
@@ -88,10 +100,19 @@ types:
     folder: bills
     purpose: Asks for one sum of money and shows whether it is paid.
     differs: A bill from a doctor is a bill; what the doctor found is health.
-    required: [type, title, date, status]
+    required: [type, title, date, progress]
     optional: [due, amount, currency, provider]
     allowed:
-      status: [open, done]
+      progress: [open, done]
+
+  statement:
+    folder: statements
+    purpose: Shows what went into an account and out of it, for example in one month.
+    differs: A statement lists payments that have happened; a bill asks for one payment.
+    required: [type, title, date, provider]
+    optional: [kind]
+    allowed:
+      kind: [bank-account, credit-card, savings]
 
   health:
     folder: health
@@ -116,7 +137,7 @@ types:
     purpose: Keeps everything that counts for one tax year.
     differs: A paper that you need for the tax return is tax, even if it began as a bill.
     required: [type, title, date, year]
-    optional: [kind, status, due]
+    optional: [kind, progress, due]
     allowed:
       kind: [assessment, receipt, return]
-      status: [open, done]
+      progress: [open, done]

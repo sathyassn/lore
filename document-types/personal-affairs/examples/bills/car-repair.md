@@ -2,13 +2,13 @@
 type: bill
 title: Repair of the car
 date: 2026-11-17
-status: done
+progress: done
 due: 2026-12-01
 amount: 412.00
 currency: USD
 provider: Example Garage
-topics: [car]
-file: car-repair.svg
+tags: [car]
+resource: car-repair.svg
 ---
 
 # Repair of the car

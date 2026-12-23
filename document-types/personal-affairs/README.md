@@ -1,34 +1,40 @@
 # Document types for personal affairs
 
-Six types for the papers of a household. The settings are in
+Seven types for the papers of a household. The settings are in
 [`document-types.yaml`](document-types.yaml), the examples in
 [`examples/`](examples/). All examples are made up.
 
-What every label means, and how to add your own types and labels, is in the
-[overview of all sets](../README.md).
+What every label means, how to choose tags, and how to add your own types and
+labels, is in the [overview of all sets](../README.md).
 
 **Keep the real folder private.** Such papers show health, money and identity.
 Do not put them into a public or shared repository. Never write a passport
 number, an account number or a password into a label or a note: say where the
-paper lies instead.
+paper lies instead. The PDF or photo beside a note may show such a number, for
+example on a bank statement.
 
 ## Labels of each type
 
-Every document needs `type`, `title` and `date`. `topics` and `file` may stand
+Every document needs `type`, `title` and `date`. `tags` and `resource` may stand
 on every document. This table shows the rest.
 
 | Type | Folder | Also needed | May have | Allowed words |
 |---|---|---|---|---|
 | `contract` | `contracts/` | `provider` | `ends`, `cancel_by` | |
 | `insurance` | `insurance/` | `ends` | `provider`, `kind`, `cancel_by` | `kind`: `car`, `health`, `home`, `liability`, `life`, `travel` |
-| `bill` | `bills/` | `status` | `due`, `amount`, `currency`, `provider` | `status`: `open`, `done` |
+| `bill` | `bills/` | `progress` | `due`, `amount`, `currency`, `provider` | `progress`: `open`, `done` |
+| `statement` | `statements/` | `provider` | `kind` | `kind`: `bank-account`, `credit-card`, `savings` |
 | `health` | `health/` | `person` | `kind`, `due`, `provider` | `kind`: `examination`, `letter`, `prescription`, `vaccination` |
 | `identity` | `identity/` | `person` | `kind`, `ends` | `kind`: `birth-certificate`, `driving-licence`, `identity-card`, `passport` |
-| `tax` | `tax/` | `year` | `kind`, `status`, `due` | `kind`: `assessment`, `receipt`, `return`; `status`: `open`, `done` |
+| `tax` | `tax/` | `year` | `kind`, `progress`, `due` | `kind`: `assessment`, `receipt`, `return`; `progress`: `open`, `done` |
 
 - `person` is one of the words me, partner or child. Change these words in the
   settings file to fit your household.
 - A bill that is `done` is paid. A tax return that is `done` is handed in.
+- **`ends` is the last day of the current term.** A contract or an insurance may go
+  on by itself after it. If it can, `cancel_by` says until when you can stop that,
+  and the note says for how long it goes on. When it has gone on, write the new
+  dates.
 - A contract without `ends` runs until somebody cancels it. When that has
   happened, add `ends`.
 
@@ -42,6 +48,9 @@ on every document. This table shows the rest.
   something all the time, it is a contract.
 - **Bill.** Asks for one sum of money and shows whether it is paid. A bill from a
   doctor is a bill; what the doctor found is health.
+- **Statement.** Shows what went into an account and out of it, for example in one
+  month. A statement lists payments that have happened; a bill asks for one
+  payment.
 - **Health.** Keeps what a practice found, prescribed or gave, and when the next
   visit is due. A health paper says how somebody is; an identity paper says who
   somebody is.
@@ -61,3 +70,6 @@ The full answers from the examples are in
 3. What do I have to cancel by the end of February if I do not want to keep it?
 4. Which health and identity papers do we have for our child?
 5. What have we collected for the tax year 2026?
+
+The first answer counts the current terms. The car insurance in it can go on for
+another year.

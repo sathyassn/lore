@@ -5,7 +5,7 @@ date: 2022-10-01
 provider: Example Mobile
 ends: 2024-09-30
 cancel_by: 2024-08-31
-topics: [phone]
+tags: [phone]
 ---
 
 # Mobile phone, old contract

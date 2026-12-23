@@ -5,7 +5,7 @@ date: 2023-04-03
 person: child
 kind: passport
 ends: 2028-04-02
-topics: [travel, child]
+tags: [travel, child]
 ---
 
 # Passport of the child

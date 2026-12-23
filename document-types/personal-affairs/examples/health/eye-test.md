@@ -6,7 +6,7 @@ person: partner
 kind: examination
 due: 2027-02-28
 provider: Example Eye Practice
-topics: [eyes]
+tags: [eyes]
 ---
 
 # Eye test

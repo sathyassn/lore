@@ -6,7 +6,7 @@ person: child
 kind: examination
 due: 2027-09-30
 provider: Example Children's Practice
-topics: [child]
+tags: [child]
 ---
 
 # Yearly examination of the child

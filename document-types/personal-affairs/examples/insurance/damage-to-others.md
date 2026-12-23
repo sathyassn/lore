@@ -6,7 +6,7 @@ ends: 2026-12-31
 cancel_by: 2026-09-30
 kind: liability
 provider: Example Mutual
-topics: [home]
+tags: [home]
 ---
 
 # Insurance for damage we cause to others
@@ -14,4 +14,5 @@ topics: [home]
 *Made-up example. Company and price are invented.*
 
 - Price: 65.00 USD a year
-- Cancelled in September 2026. We still need a new one from 1 January 2027.
+- Cancelled in September 2026, so it does not go on. We still need a new one from
+  1 January 2027.

@@ -6,7 +6,7 @@ ends: 2026-03-31
 cancel_by: 2026-02-28
 kind: car
 provider: Example Old Insurance
-topics: [car]
+tags: [car]
 ---
 
 # Car insurance, old company

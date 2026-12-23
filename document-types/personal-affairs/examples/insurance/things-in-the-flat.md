@@ -6,7 +6,7 @@ ends: 2027-06-30
 cancel_by: 2027-03-31
 kind: home
 provider: Example Insurance
-topics: [home]
+tags: [home]
 ---
 
 # Insurance for the things in the flat
@@ -15,3 +15,4 @@ topics: [home]
 
 - Price: 120.00 USD a year
 - Covers fire, water and theft up to 40,000.00 USD.
+- If nobody cancels by 31 March 2027, it goes on for one more year.

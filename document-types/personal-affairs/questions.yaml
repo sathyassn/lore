@@ -8,25 +8,28 @@ as_of: 2026-12-24
 questions:
   - id: affairs-1
     question: Which insurance ends before June?
-    means: Type insurance, ends from 2026-12-24 to 2027-05-31, both days included.
+    means: >-
+      Type insurance, ends from 2026-12-24 to 2027-05-31, both days included. The
+      label ends gives the last day of the current term. An insurance can go on by
+      itself after that day if nobody cancels it.
     answer:
       - document: insurance/damage-to-others.md
-        because: ends on 2026-12-31
+        because: The current term ends on 2026-12-31. It is cancelled and does not go on.
       - document: insurance/car.md
-        because: ends on 2027-03-31
+        because: The current term ends on 2027-03-31. It goes on for one more year if nobody cancels by 2027-02-28.
       - document: insurance/travel.md
-        because: ends on 2027-05-09
+        because: The current term ends on 2027-05-09. It does not go on by itself.
     wrong:
       - document: insurance/things-in-the-flat.md
-        because: It ends on 2027-06-30.
+        because: Its current term ends on 2027-06-30.
       - document: insurance/car-until-2026.md
         because: It ended on 2026-03-31, before today.
       - document: contracts/gym.md
-        because: It ends on 2027-05-31, but it is a contract.
+        because: Its current term ends on 2027-05-31, but it is a contract.
 
   - id: affairs-2
     question: Which bills are not paid yet, and how much is that in all?
-    means: Type bill, status open. The sum of amount.
+    means: Type bill, progress open. The sum of amount.
     answer:
       - document: bills/dentist-december.md
         because: 95.00 USD, due on 2026-12-20, so it is late
@@ -92,3 +95,5 @@ questions:
         because: Its date is in 2026, but it counts for 2025.
       - document: tax/assessment-for-2025.md
         because: Its date is in 2026, but it counts for 2025.
+      - document: statements/bank-november.md
+        because: It is of 2026, but it is a bank statement and has no tax year.

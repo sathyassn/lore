@@ -6,7 +6,7 @@ person: me
 kind: examination
 due: 2027-06-02
 provider: Example Dental Practice
-topics: [teeth]
+tags: [teeth]
 ---
 
 # Examination of the teeth

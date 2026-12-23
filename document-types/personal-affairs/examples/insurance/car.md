@@ -6,8 +6,8 @@ ends: 2027-03-31
 cancel_by: 2027-02-28
 kind: car
 provider: Example Insurance
-topics: [car]
-file: car.pdf
+tags: [car]
+resource: car.pdf
 ---
 
 # Car insurance

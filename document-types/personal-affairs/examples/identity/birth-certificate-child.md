@@ -4,7 +4,7 @@ title: Birth certificate of the child
 date: 2020-01-15
 person: child
 kind: birth-certificate
-topics: [child]
+tags: [child]
 ---
 
 # Birth certificate of the child

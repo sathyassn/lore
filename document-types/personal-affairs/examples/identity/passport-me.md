@@ -5,7 +5,7 @@ date: 2017-05-20
 person: me
 kind: passport
 ends: 2027-05-19
-topics: [travel]
+tags: [travel]
 ---
 
 # My passport
