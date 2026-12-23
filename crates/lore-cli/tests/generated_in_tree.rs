@@ -169,3 +169,155 @@ fn links_of_a_generated_index_do_not_count() {
         [("guide.md".to_string(), "orphans/orphan".to_string())]
     );
 }
+
+#[test]
+fn a_section_added_to_an_empty_index_is_checked() {
+    let root = tree("generated-empty-header");
+    write(
+        &root,
+        "README.md",
+        doc("[Guide](guide.md) [Copy](copy.md)\n"),
+    );
+    let header = format!("{FIRST_LINE}\n\n# Documentation Index\n\n0 documents across 0 types.\n");
+    write(&root, "copy.md", &header);
+    assert_eq!(problems(&root), []);
+    let row = "| [Mine](guide.md) | active | me | 2026-06-01 |";
+    let table = "| Document | Status | Owner | Last Reviewed |\n| --- | --- | --- | --- |";
+    for added in [
+        "## My section (draft)\n".to_string(),
+        format!("## note (1)\n\n{table}\n{row}\n"),
+        format!("{table}\n{row}\n"),
+        "\n".to_string(),
+    ] {
+        write(&root, "copy.md", format!("{header}\n{added}"));
+        let expected = (
+            "copy.md".to_string(),
+            "frontmatter/missing-frontmatter".to_string(),
+        );
+        assert_eq!(problems(&root), [expected], "{added}");
+    }
+}
+
+#[test]
+fn a_json_file_with_the_schema_field_and_other_content_is_checked() {
+    let root = tree("generated-json");
+    write(
+        &root,
+        "lore.json",
+        CONFIG.replace("**/*.md\"]", "**/*.md\", \"data/**\"]"),
+    );
+    write(
+        &root,
+        "README.md",
+        doc("[Guide](guide.md) [Data](data/own.json)\n"),
+    );
+    write(
+        &root,
+        "data/own.json",
+        "{\n  \"notes\": \"mine\",\n  \"schema\": \"lore-manifest/v1\"\n}\n",
+    );
+    assert_eq!(
+        problems(&root),
+        [(
+            "data/own.json".to_string(),
+            "frontmatter/missing-frontmatter".to_string()
+        )]
+    );
+    assert_eq!(index(&root, &[]).code, 1);
+}
+
+#[test]
+fn a_drift_check_against_a_document_hides_no_finding() {
+    let root = scratch("generated-check-document");
+    common::copy_tree(&common::fixtures().join("journey/before"), &root);
+    let all = index(&root, &[]);
+    assert_eq!(all.code, 1);
+    assert!(all.stderr.contains("5 findings"), "{}", all.stderr);
+    for option in ["--output", "--manifest"] {
+        for name in ["setup.md", "guide.md"] {
+            let target = root.join(name);
+            let out = index(&root, &[option, target.to_str().unwrap(), "--check"]);
+            assert_eq!((out.code, &out.stderr), (1, &all.stderr), "{option} {name}");
+        }
+    }
+
+    // In a clean tree the document differs from the index.
+    let root = tree("generated-check-clean");
+    let guide = root.join("guide.md");
+    let out = index(&root, &["--output", guide.to_str().unwrap(), "--check"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(out.stdout.contains("1 stale"), "{}", out.stdout);
+    // What an interrupted run left is an output, not a document.
+    write(&root, "index.md", "");
+    let left = root.join("index.md");
+    let out = index(&root, &["--output", left.to_str().unwrap(), "--check"]);
+    assert!(
+        out.stdout.contains("1 stale"),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_through_a_linked_folder_reaches_an_output_before_it_exists() {
+    use std::os::unix::fs::symlink;
+
+    for site_exists in [true, false] {
+        let root = tree(&format!("generated-linked-folder-{site_exists}"));
+        write(&root, "notes/a.md", doc("# A\n\n[Index](up/index.md)\n"));
+        write(
+            &root,
+            "README.md",
+            doc("[Guide](guide.md) [[a]] [1](alias/index.md) [2](/second/index.md) [3](alias/../site/index.md)\n"),
+        );
+        let site = root.join("site");
+        if site_exists {
+            fs::create_dir(&site).unwrap();
+        }
+        symlink(&site, root.join("alias")).unwrap();
+        symlink("alias", root.join("second")).unwrap();
+        symlink("../site", root.join("notes/up")).unwrap();
+        // `alias/..` needs the folder; without it the link is broken.
+        if !site_exists {
+            let text = fs::read_to_string(root.join("README.md")).unwrap();
+            write(&root, "README.md", text.replace("alias/../", ""));
+        }
+        let out = index(&root, &["--output", site.to_str().unwrap()]);
+        assert_eq!(out.code, 0, "exists={site_exists}: {}", out.stderr);
+        assert_eq!(problems(&root), [], "exists={site_exists}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_that_leads_elsewhere_reaches_no_output() {
+    use std::os::unix::fs::symlink;
+
+    let root = tree("generated-linked-elsewhere");
+    fs::create_dir(root.join("other")).unwrap();
+    symlink("other", root.join("alias")).unwrap();
+    symlink("loop", root.join("loop")).unwrap();
+    let site = root.join("site");
+    for link in [
+        "alias/index.md",
+        "loop/index.md",
+        "gone/../site/index.md",
+        "alias/gone/../../site/index.md",
+    ] {
+        write(
+            &root,
+            "README.md",
+            doc(&format!("[Guide](guide.md) [x]({link})\n")),
+        );
+        let out = index(&root, &["--output", site.to_str().unwrap()]);
+        assert_eq!(out.code, 1, "{link}: {}{}", out.stdout, out.stderr);
+        assert!(
+            out.stderr.contains("links/broken-link"),
+            "{link}: {}",
+            out.stderr
+        );
+        assert!(!site.exists(), "{link}");
+    }
+}

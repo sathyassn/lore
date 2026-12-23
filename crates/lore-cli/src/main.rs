@@ -566,27 +566,54 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     Ok(TargetMode::Files(targets))
 }
 
-/// Whether an output exists. Refuses to write over a symbolic link or a file
-/// that `lore index` did not generate, wherever it lies. An empty file holds
-/// nothing to lose, and an interrupted run may have left it.
-fn may_replace(kind: ArtifactKind, target: &Path) -> Result<bool, String> {
+/// What is at the place of an output.
+enum Found {
+    Nothing,
+    /// A file `lore index` generated, or an empty one, which holds nothing to
+    /// lose and which an interrupted run may have left.
+    Replaceable,
+    /// Any other regular file.
+    Foreign,
+}
+
+/// Looks at the place of an output. A symbolic link, a folder or another
+/// special file there is an error.
+fn look_at(target: &Path) -> Result<Found, String> {
     if is_symlink_path(target) {
         return Err(format!(
             "refusing to write through symbolic link {}",
             target.display()
         ));
     }
-    if !target.is_file() {
-        return Ok(target.exists());
+    let cannot_read =
+        |e: std::io::Error| format!("cannot read output {}: {}", target.display(), e.kind());
+    match fs::metadata(target) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(format!("output {} is not a regular file", target.display())),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(Found::Nothing)
+        }
+        Err(e) => return Err(cannot_read(e)),
     }
-    let replaceable = |content: Vec<u8>| content.is_empty() || is_generated(&content);
-    if !fs::read(target).is_ok_and(replaceable) {
-        return Err(format!(
+    let content = fs::read(target).map_err(cannot_read)?;
+    Ok(if content.is_empty() || is_generated(&content) {
+        Found::Replaceable
+    } else {
+        Found::Foreign
+    })
+}
+
+/// Whether an output exists. Refuses to write over a file that `lore index`
+/// did not generate, wherever it lies.
+fn may_replace(kind: ArtifactKind, target: &Path) -> Result<bool, String> {
+    match look_at(target)? {
+        Found::Nothing => Ok(false),
+        Found::Replaceable => Ok(true),
+        Found::Foreign => Err(format!(
             "refusing to overwrite the {} target: it exists and lore index did not generate it",
             kind.as_str()
-        ));
+        )),
     }
-    Ok(true)
 }
 
 fn run_check(args: CheckArgs) -> Result<(String, bool), String> {
@@ -671,7 +698,12 @@ fn run_index(args: IndexArgs) -> Result<IndexRun, String> {
     let mut tree_outputs = HashSet::new();
     if let TargetMode::Files(targets) = &mode {
         for (kind, target) in targets {
-            if !args.check {
+            if args.check {
+                // A document named as an output is still a document.
+                if let Found::Foreign = look_at(target)? {
+                    continue;
+                }
+            } else {
                 let id = file_id(target);
                 existed.push(may_replace(*kind, target)?.then_some(id));
             }

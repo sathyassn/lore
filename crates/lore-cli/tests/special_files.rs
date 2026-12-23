@@ -116,3 +116,34 @@ fn a_drift_check_of_a_special_file_is_refused() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn an_output_of_the_wrong_kind_is_refused_before_the_findings() {
+    let root = tree("special-with-findings");
+    write(&root, "lonely.md", doc("# Lonely\n"));
+    let base = scratch("special-with-findings-files");
+    std::fs::create_dir_all(base.join("folder/index.md")).unwrap();
+    std::fs::create_dir(base.join("folder.json")).unwrap();
+    std::fs::create_dir(base.join("pipe")).unwrap();
+    make_pipe(&base.join("pipe/manifest.json"));
+    let tree = root.to_str().unwrap();
+    let mut wrong = Vec::new();
+    for (option, name) in [
+        ("--output", "folder"),
+        ("--manifest", "folder.json"),
+        ("--output", "pipe"),
+    ] {
+        let target = base.join(name);
+        for check in [&["--check"][..], &[]] {
+            let mut args = vec!["index", tree, "--as-of", common::AS_OF];
+            args.extend([option, target.to_str().unwrap()]);
+            args.extend(check);
+            match run(&args) {
+                Some((Some(2), error)) if error.contains("is not a regular file") => {}
+                other => wrong.push(format!("{args:?}: {other:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(!base.join("pipe/index.md").exists());
+}
