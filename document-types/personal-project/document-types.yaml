@@ -1,0 +1,102 @@
+# Document types for a personal project.
+# This is the only settings file of the set. Add your own types and labels here;
+# ../README.md shows how. No program reads this file yet.
+
+set: personal-project
+
+# Every label that a document of this set may carry.
+# A label has the same name, form and meaning in all three sets.
+labels:
+  type:
+    form: word
+    meaning: What kind of document this is. One of the types below.
+  title:
+    form: text
+    meaning: The name a person would call the document by.
+  date:
+    form: date
+    meaning: The day the document was decided, written, bought, signed or issued.
+  status:
+    form: word
+    meaning: Where the matter stands now.
+    words:
+      draft: Being written or discussed. It does not hold yet.
+      open: Somebody still has to act, for example pay, hand in or decide.
+      active: It holds or is in use now.
+      done: Finished. Nothing is left to do.
+      replaced: Another document has taken its place.
+      dropped: Decided against or given up.
+  topics:
+    form: list of words
+    meaning: What the document is about, across all types. You choose the words.
+  due:
+    form: date
+    meaning: The day by which somebody has to act, for example pay, hand in or decide.
+  ends:
+    form: date
+    meaning: The last day on which it holds, or the day by which a plan should be finished.
+  about:
+    form: path
+    meaning: The one other document that this one belongs to.
+  provider:
+    form: text
+    meaning: The company, shop, practice or person that the thing or service comes from.
+  amount:
+    form: number
+    meaning: The sum of money, without a currency sign, with a point before the cents.
+  currency:
+    form: word
+    meaning: The currency of the amount as three capital letters, for example USD.
+  rating:
+    form: word
+    meaning: How well it worked.
+    words:
+      good: Worth doing again in the same way.
+      mixed: Worth doing again with changes.
+      poor: Not worth doing again.
+  file:
+    form: file name
+    meaning: The PDF, photo or other file beside this note that the labels belong to.
+
+# Every type may also carry these labels.
+always_optional: [topics, file]
+
+types:
+  idea:
+    folder: ideas
+    purpose: Holds something you might do, before you have decided.
+    differs: An idea may be dropped at no cost; a plan has steps that you mean to carry out.
+    required: [type, title, date, status]
+    optional: [due]
+    allowed:
+      status: [open, active, dropped]
+
+  plan:
+    folder: plans
+    purpose: Says what will be done, in which steps and by when.
+    differs: A plan looks ahead and can still change; a result says what came out.
+    required: [type, title, date, status]
+    optional: [ends, about]
+    allowed:
+      status: [draft, active, done, dropped]
+
+  note:
+    folder: notes
+    purpose: Keeps something you saw, heard or read and may need again.
+    differs: A note only records; as soon as it says what you might do, it is an idea.
+    required: [type, title, date]
+    optional: [about]
+
+  purchase:
+    folder: purchases
+    purpose: Records what you bought, where, for how much and how long the guarantee runs.
+    differs: A purchase records the thing you own; how well it works belongs in a result.
+    required: [type, title, date, provider]
+    optional: [amount, currency, ends]
+
+  result:
+    folder: results
+    purpose: Says what came out in the end and what you would do differently.
+    differs: A result looks back on the whole attempt; a note is one observation on the way.
+    required: [type, title, date, rating]
+    optional: [about]

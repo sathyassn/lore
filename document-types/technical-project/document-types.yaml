@@ -1,0 +1,108 @@
+# Document types for a technical project.
+# This is the only settings file of the set. Add your own types and labels here;
+# ../README.md shows how. No program reads this file yet.
+
+set: technical-project
+
+# Every label that a document of this set may carry.
+# A label has the same name, form and meaning in all three sets.
+labels:
+  type:
+    form: word
+    meaning: What kind of document this is. One of the types below.
+  title:
+    form: text
+    meaning: The name a person would call the document by.
+  date:
+    form: date
+    meaning: The day the document was decided, written, bought, signed or issued.
+  status:
+    form: word
+    meaning: Where the matter stands now.
+    words:
+      draft: Being written or discussed. It does not hold yet.
+      open: Somebody still has to act, for example pay, hand in or decide.
+      active: It holds or is in use now.
+      done: Finished. Nothing is left to do.
+      replaced: Another document has taken its place.
+      dropped: Decided against or given up.
+  kind:
+    form: word
+    meaning: A finer division within one type. The allowed words stand at the type.
+  topics:
+    form: list of words
+    meaning: What the document is about, across all types. You choose the words.
+  ends:
+    form: date
+    meaning: The last day on which it holds, or the day by which a plan should be finished.
+  last_reviewed:
+    form: date
+    meaning: The last day somebody checked that the text is still right.
+  about:
+    form: path
+    meaning: The one other document that this one belongs to.
+  replaced_by:
+    form: path
+    meaning: The document that has taken the place of this one.
+  audience:
+    form: word
+    meaning: For whom the text is written.
+    words:
+      user: Uses the product.
+      operator: Keeps the product running.
+      developer: Changes the product.
+  version:
+    form: text
+    meaning: The version of the thing that the document describes. Write it in quotes.
+  file:
+    form: file name
+    meaning: The PDF, photo or other file beside this note that the labels belong to.
+
+# Every type may also carry these labels.
+always_optional: [topics, file]
+
+types:
+  decision:
+    folder: decisions
+    purpose: Records what was decided and why, so that nobody has to decide it again.
+    differs: A decision says what holds and why; a plan says what will be done and by when.
+    required: [type, title, date, status]
+    optional: [replaced_by]
+    allowed:
+      status: [draft, active, replaced, dropped]
+
+  guide:
+    folder: guides
+    purpose: Leads a person step by step to a result.
+    differs: You follow a guide from top to bottom; you look one thing up in a reference.
+    required: [type, title, date, status]
+    optional: [last_reviewed, audience, replaced_by]
+    allowed:
+      status: [draft, active, replaced, dropped]
+
+  plan:
+    folder: plans
+    purpose: Says what will be done, in which steps and by when.
+    differs: A plan looks ahead and can still change; a report says what has happened.
+    required: [type, title, date, status]
+    optional: [ends, about]
+    allowed:
+      status: [draft, active, done, dropped]
+
+  reference:
+    folder: references
+    purpose: Holds facts to look up, such as settings, fields or limits.
+    differs: A reference is kept up to date; a report stays as it was on its date.
+    required: [type, title, date, status]
+    optional: [version, last_reviewed, replaced_by]
+    allowed:
+      status: [draft, active, replaced, dropped]
+
+  report:
+    folder: reports
+    purpose: Says what happened or what was measured, on one date.
+    differs: A report gives the findings; what follows from them is a decision or a plan.
+    required: [type, title, date, kind]
+    optional: [about]
+    allowed:
+      kind: [incident, measurement, review, test]

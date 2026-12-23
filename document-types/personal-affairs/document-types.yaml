@@ -1,0 +1,122 @@
+# Document types for personal affairs.
+# This is the only settings file of the set. Add your own types and labels here;
+# ../README.md shows how. No program reads this file yet.
+
+set: personal-affairs
+
+# Every label that a document of this set may carry.
+# A label has the same name, form and meaning in all three sets.
+labels:
+  type:
+    form: word
+    meaning: What kind of document this is. One of the types below.
+  title:
+    form: text
+    meaning: The name a person would call the document by.
+  date:
+    form: date
+    meaning: The day the document was decided, written, bought, signed or issued.
+  status:
+    form: word
+    meaning: Where the matter stands now.
+    words:
+      draft: Being written or discussed. It does not hold yet.
+      open: Somebody still has to act, for example pay, hand in or decide.
+      active: It holds or is in use now.
+      done: Finished. Nothing is left to do.
+      replaced: Another document has taken its place.
+      dropped: Decided against or given up.
+  kind:
+    form: word
+    meaning: A finer division within one type. The allowed words stand at the type.
+  topics:
+    form: list of words
+    meaning: What the document is about, across all types. You choose the words.
+  due:
+    form: date
+    meaning: The day by which somebody has to act, for example pay, hand in or decide.
+  ends:
+    form: date
+    meaning: The last day on which it holds, or the day by which a plan should be finished.
+  cancel_by:
+    form: date
+    meaning: The last day on which you can cancel, so that it does not go on after its end.
+  provider:
+    form: text
+    meaning: The company, shop, practice or person that the thing or service comes from.
+  amount:
+    form: number
+    meaning: The sum of money, without a currency sign, with a point before the cents.
+  currency:
+    form: word
+    meaning: The currency of the amount as three capital letters, for example USD.
+  year:
+    form: number
+    meaning: The tax year that the paper counts for, which is often not the year of its date.
+  person:
+    form: word
+    meaning: The member of the household that the paper is about. Change the words to fit yours.
+    words:
+      me: The one who keeps this collection.
+      partner: The partner of that person.
+      child: The child in the household.
+  file:
+    form: file name
+    meaning: The PDF, photo or other file beside this note that the labels belong to.
+
+# Every type may also carry these labels.
+always_optional: [topics, file]
+
+types:
+  contract:
+    folder: contracts
+    purpose: Keeps what you agreed with somebody for a longer time, such as rent or internet.
+    differs: A contract sets what both sides owe each other over time; a bill asks for one sum.
+    required: [type, title, date, provider]
+    optional: [ends, cancel_by]
+
+  insurance:
+    folder: insurance
+    purpose: Keeps what is insured, with whom and until when.
+    differs: If the other side pays only when something happens, it is an insurance; if it gives you something all the time, it is a contract.
+    required: [type, title, date, ends]
+    optional: [provider, kind, cancel_by]
+    allowed:
+      kind: [car, health, home, liability, life, travel]
+
+  bill:
+    folder: bills
+    purpose: Asks for one sum of money and shows whether it is paid.
+    differs: A bill from a doctor is a bill; what the doctor found is health.
+    required: [type, title, date, status]
+    optional: [due, amount, currency, provider]
+    allowed:
+      status: [open, done]
+
+  health:
+    folder: health
+    purpose: Keeps what a practice found, prescribed or gave, and when the next visit is due.
+    differs: A health paper says how somebody is; an identity paper says who somebody is.
+    required: [type, title, date, person]
+    optional: [kind, due, provider]
+    allowed:
+      kind: [examination, letter, prescription, vaccination]
+
+  identity:
+    folder: identity
+    purpose: Keeps which papers prove who somebody is, and when they run out.
+    differs: An identity paper is shown to others as proof; a contract binds you to one other side.
+    required: [type, title, date, person]
+    optional: [kind, ends]
+    allowed:
+      kind: [birth-certificate, driving-licence, identity-card, passport]
+
+  tax:
+    folder: tax
+    purpose: Keeps everything that counts for one tax year.
+    differs: A paper that you need for the tax return is tax, even if it began as a bill.
+    required: [type, title, date, year]
+    optional: [kind, status, due]
+    allowed:
+      kind: [assessment, receipt, return]
+      status: [open, done]
