@@ -267,7 +267,7 @@ fn detects_all_categories_and_never_echoes_raw_secrets() {
         format!(
             "\
 ---
-owner: alice.personal@private-corp.io
+owner: alice.personal@private-corp.test
 status: active
 source: synthetic
 last_reviewed: 2026-06-01
@@ -275,7 +275,7 @@ last_reviewed: 2026-06-01
 
 # Leaks
 
-Tailscale: https://laptop-01.tail99aa.ts.net/metrics
+Tailscale: https://laptop-01.tail0test.ts.net/metrics
 CGNAT: 100.77.12.34
 RFC1918: 10.22.33.44 and 172.20.5.6 and 192.168.42.99
 macOS: /Users/alice/projects/lore
@@ -329,7 +329,7 @@ AWS: {aws}
         "0123456789",
         "zyxwvutsrq",
         "AbCdEf",
-        "laptop-01.tail99aa",
+        "laptop-01.tail0test",
         "100.77.12.34",
         "10.22.33.44",
         "172.20.5.6",
@@ -338,7 +338,7 @@ AWS: {aws}
         "opsuser",
         "winadmin",
         "alice.personal",
-        "private-corp.io",
+        "private-corp.test",
     ];
     for out in [
         &text_redacted,
@@ -453,7 +453,7 @@ fn works_with_and_without_lore_json_and_respects_scope() {
     // Tree with NO lore.json scans .md and .markdown files, skips .txt and .git.
     let root = TempDir::new("privacy-no-config");
     write(&root, "README.md", "# Clean\n\nNo leaks here.\n");
-    write(&root, "notes/info.markdown", "Contact leak@corp.org\n");
+    write(&root, "notes/info.markdown", "Contact leak@corp.test\n");
     write(&root, "notes/ignored.txt", "Ignored /Users/alice/secret\n");
     write(&root, ".git/notes.md", "Git internal /Users/alice/secret\n");
 
@@ -597,7 +597,7 @@ fn privacy_scan_fix_rescan_journey() {
         &root,
         "deploy.md",
         doc(&format!(
-            "# Deploy\n\nHost: node.tail42.ts.net (100.64.5.10 / 192.168.1.20)\nPath: /Users/devuser/work\nToken: {ghp}\nKey: {aws}\nSupport: support@example.com\n"
+            "# Deploy\n\nHost: node.tail0test.ts.net (100.64.5.10 / 192.168.1.20)\nPath: /Users/devuser/work\nToken: {ghp}\nKey: {aws}\nSupport: support@example.com\n"
         )),
     );
 

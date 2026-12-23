@@ -2,7 +2,7 @@
 
 lore
 
-- **Stack:** unset
+- **Stack:** Rust workspace, `lore-core` and `lore-cli` (ADR-0003)
 - **Areas:** core
 - **Tier:** standard
 
@@ -91,4 +91,12 @@ Situations that cut across stages:
 
 <!-- Everything below is yours. `codeflow update` never touches it. -->
 
-<!-- Add project-specific notes here. -->
+### Stack standards
+
+- Rust 1.88 or later, edition 2021. ADR-0003 names the crates and the reviewed
+  dependencies; a new one fails `dependency_set_is_the_reviewed_one`.
+- `.codeflow/test-config.json` holds the gate: format, clippy with warnings as
+  errors, a build and all tests, each with `--locked` where Cargo takes it.
+- `codeflow test --mode quick` runs format and clippy, also before a push. The
+  full gate runs in CI on every pull request and on `main`.
+- Only `crates/lore-cli/src/outputs.rs` may create, change or remove a file.

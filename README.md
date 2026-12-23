@@ -160,9 +160,12 @@ they name the tree, config or output as it was given.
 ## Second slice: `lore index`
 
 Validates the tree with the Slice 1 checks and builds a deterministic Markdown
-documentation index and `lore-manifest/v1` JSON manifest. If validation reports
-any finding, `lore index` prints the findings to standard error, writes nothing
-and exits `1`.
+documentation index and `lore-manifest/v1` JSON manifest. It looks at the outputs
+first. A symbolic link, a named pipe or another output that is not a regular file
+ends the run with exit `2` before any document is checked. Without `--check`, so
+does an existing file that is not empty and that Lore does not recognize as its
+own; Lore keeps that file. If validation then reports any finding, `lore index`
+prints the findings to standard error, writes nothing and exits `1`.
 
 ```text
 lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] [--output PATH] [--manifest FILE] [--check] [--reveal-paths]
@@ -189,8 +192,9 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   `lore index` writes now or wrote before, and its numbers fit its entries, in a
   manifest also for each type. The first line of an index or the `schema` field
   of a manifest alone is not enough. An index with an added line, or a manifest
-  with an added field, is an ordinary file: it is checked like any document, and
-  `lore index` does not replace it. An edit that keeps the form, such as another
+  with an added field or a `sha256` that is not 64 lowercase hexadecimal digits,
+  is an ordinary file: it is checked like any document, and `lore index` does not
+  replace it. An edit that keeps the form, such as another
   title, is overwritten at the next run.
 - An empty file that an interrupted run left counts as an output only for a run
   that names it; `lore check` checks it like a document. An index above
@@ -200,7 +204,8 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   an output that is a symbolic link, a read-only file or not a regular file. To
   use the place of such a file, move or delete the file first.
 - At the start, `lore index` checks for symbolic links, for outputs that are not
-  regular files and for files it did not generate. Whether it can write an
+  regular files and for files that are not empty and that it does not recognize
+  as its own. An empty file is replaced, whoever made it. Whether it can write an
   output is checked only after the scan, before any content is written. Right
   before an existing output is replaced, all of this is checked again, and it
   must still be the file found at the start (same disk and file number);

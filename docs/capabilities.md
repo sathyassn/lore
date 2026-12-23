@@ -37,7 +37,17 @@ id: CAP-001
 name: Read-only tree check
 area: core
 status: building
-verified_by: []
+verified_by:
+  - crates/lore-cli/tests/cli.rs::exit_codes_follow_findings
+  - crates/lore-cli/tests/golden.rs::frontmatter_golden
+  - crates/lore-cli/tests/golden.rs::provenance_golden
+  - crates/lore-cli/tests/golden.rs::freshness_golden
+  - crates/lore-cli/tests/golden.rs::links_golden
+  - crates/lore-cli/tests/golden.rs::orphans_golden
+  - crates/lore-cli/tests/journey.rs::check_fix_recheck_journey
+  - crates/lore-cli/tests/edge_cases.rs::a_check_writes_nothing
+  - crates/lore-cli/tests/determinism_and_speed.rs::reports_are_byte_identical_across_runs
+  - crates/lore-cli/tests/standalone.rs::sources_have_no_write_network_or_process_calls
 epics: []
 adrs: [ADR-0003]
 ```

@@ -1,0 +1,47 @@
+{
+  "_description": "Format, lint, build and tests of the Rust workspace. No target has an essential mode, so a pull request runs the full gate too.",
+  "$schema": "test-config.schema.json",
+  "schema_version": "1.0",
+  "execution": {
+    "parallel": false,
+    "fail_fast": false
+  },
+  "defaults": {
+    "coverage": []
+  },
+  "targets": [
+    {
+      "name": "rust-lint",
+      "enabled": true,
+      "runner": "custom",
+      "modes": {
+        "quick": {
+          "command": "cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets -- -D warnings"
+        },
+        "full": {
+          "command": "cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets -- -D warnings"
+        }
+      }
+    },
+    {
+      "name": "rust-build",
+      "enabled": true,
+      "runner": "custom",
+      "modes": {
+        "full": {
+          "command": "cargo build --locked --workspace"
+        }
+      }
+    },
+    {
+      "name": "rust-tests",
+      "enabled": true,
+      "runner": "cargo",
+      "modes": {
+        "full": {
+          "command": "cargo test --locked --workspace --no-fail-fast"
+        }
+      }
+    }
+  ]
+}

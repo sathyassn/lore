@@ -147,3 +147,43 @@ fn an_output_of_the_wrong_kind_is_refused_before_the_findings() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(!base.join("pipe/index.md").exists());
 }
+
+#[test]
+fn a_special_file_given_as_the_output_is_refused_before_the_findings() {
+    let clean = tree("special-given-clean");
+    let findings = tree("special-given-findings");
+    write(&findings, "lonely.md", doc("# Lonely\n"));
+    let base = scratch("special-given-files");
+    for name in ["pipe", "pipe.md", "pipe.json"] {
+        make_pipe(&base.join(name));
+    }
+    let base = base.to_str().unwrap();
+    let pipe = &format!("{base}/pipe");
+    let slash = &format!("{base}/pipe/");
+    let mut wrong = Vec::new();
+    for root in [&clean, &findings] {
+        for output in [
+            vec!["--output", pipe],
+            vec!["--output", pipe, "--format", "markdown"],
+            vec!["--output", pipe, "--format", "json"],
+            vec!["--output", slash],
+            vec!["--output", &format!("{base}/pipe.md")],
+            vec!["--output", &format!("{base}/pipe.json")],
+            vec!["--output", "/dev/null"],
+            vec!["--manifest", pipe],
+            vec!["--manifest", slash],
+        ] {
+            for check in [&["--check"][..], &[]] {
+                let mut args = vec!["index", root.to_str().unwrap(), "--as-of", common::AS_OF];
+                args.extend(&output);
+                args.extend(check);
+                match run(&args) {
+                    Some((Some(2), error)) if error.contains("is not a regular file") => {}
+                    other => wrong.push(format!("{args:?}: {other:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(std::fs::read_dir(base).unwrap().count(), 3);
+}

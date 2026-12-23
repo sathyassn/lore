@@ -601,6 +601,9 @@ fn a_file_that_only_looks_generated_keeps_every_byte() {
     let json = fs::read_to_string(site.join("manifest.json")).unwrap();
     let first_line = md.lines().next().unwrap();
     let row = md.lines().last().unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let digest = manifest["documents"][0]["sha256"].as_str().unwrap();
+    assert_ne!(digest, digest.to_uppercase());
     let mut wrong = Vec::new();
     for (name, text) in [
         ("index.md", format!("{first_line}\n\nMy own notes.\n")),
@@ -627,6 +630,12 @@ fn a_file_that_only_looks_generated_keeps_every_byte() {
         (
             "manifest.json",
             json.replace("\"title\": \"plan\"", "\"title\": [\"mine\"]"),
+        ),
+        // Lore writes a digest as 64 lowercase hexadecimal digits.
+        ("manifest.json", json.replace(digest, "my own note")),
+        (
+            "manifest.json",
+            json.replace(digest, &digest.to_uppercase()),
         ),
     ] {
         for folder in [base.join("own"), root.join("own")] {
