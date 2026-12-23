@@ -53,7 +53,8 @@ every entry is listed under Unreleased, newest work first.
   it exits `2` (TSK-005).
 - `lore --help` and `lore --version` no longer panic when the reader closes the
   pipe (TSK-005).
-- `lore index` no longer overwrites a source document or the config (TSK-004).
+- `lore index` no longer overwrites the config or a source document that is not
+  empty (TSK-004).
 - `lore index` completes each output in a temporary file and then moves it into
   place, so an interrupted run leaves the old file whole. The new file keeps the
   permission bits of the old one (TSK-004).
