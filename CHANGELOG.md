@@ -22,15 +22,26 @@ every entry is listed under Unreleased, newest work first.
   command ends as if it had been written (TSK-005).
 - **Breaking:** a config that is a named pipe or a device is refused with exit
   `2`, also as `--config <(command)`. Save it as a file first (TSK-005).
-- **Breaking:** `lore index` exits `2` for an output that is a folder or another
-  kind of special file, also when the documents have findings. Before, the
-  findings came first with exit `1` (TSK-005).
+- **Breaking:** `lore index` exits `2` for an output that is a folder in the
+  place of a file, a named pipe or a device, also when the documents have
+  findings. Before, the findings came first with exit `1` (TSK-005).
+- **Breaking:** `lore index` exits `2` when `--output` and `--manifest` lead to
+  one file, or when a new output lies on a disk without hard links (TSK-004).
+- **Breaking:** `lore privacy` exits `2` for a tree or a `lore.json` in the tree
+  that is a symbolic link. Name the folder the link leads to, or name the config
+  with `--config` (TSK-004).
+- **Breaking:** `lore check` and `lore index` report a link that passes through a
+  missing folder, such as `missing/../page.md`, as broken (TSK-004).
+- A link reference definition that no link uses no longer counts as a link. It
+  cannot be broken, and it no longer saves a document from being an orphan
+  (TSK-004).
 
 ### Fixed
 
-- `lore check` passes on a tree that holds an index or manifest written by
-  `lore index`: neither is a document. A document that only such an index links
-  to is now reported as an orphan (TSK-005).
+- `lore check` skips an index or manifest written by `lore index`, so a tree that
+  is clean without them stays clean with them. One that is larger than
+  `max_file_bytes` is still reported as `input/file-too-large`. A document that
+  only such an index links to is now reported as an orphan (TSK-005).
 - `lore index` accepts links to the index and manifest it is about to write,
   also through a linked folder. A `[[wikilink]]` that would match such a file and
   another one is reported as ambiguous before anything is written (TSK-005).
@@ -42,3 +53,17 @@ every entry is listed under Unreleased, newest work first.
   it exits `2` (TSK-005).
 - `lore --help` and `lore --version` no longer panic when the reader closes the
   pipe (TSK-005).
+- `lore index` no longer overwrites a source document or the config (TSK-004).
+- `lore index` completes each output in a temporary file and then moves it into
+  place, so an interrupted run leaves the old file whole. The new file keeps the
+  permission bits of the old one (TSK-004).
+- Links in an index that is written into a subfolder of the tree resolve from
+  that folder (TSK-004).
+- Errors of `lore privacy` show paths, invalid values and invalid config patterns
+  as `path#<sha256-12>` unless `--reveal-paths` is passed. With it, a file or
+  folder name that holds a private value stays hidden, in errors and reports
+  (TSK-004).
+- `lore privacy` finds home paths with a user name outside ASCII and Windows home
+  paths that mix `\` and `/` (TSK-004).
+- A very long pattern, or one with many wildcards, no longer exhausts the stack
+  or runs without end (TSK-004).
