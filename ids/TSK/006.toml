@@ -1,0 +1,11 @@
+id = "TSK-006"
+uid = "804bb61d-2198-4c1f-916c-55700cd3247b"
+kind = "TSK"
+title = "Settle the remaining edge cases of index outputs and file links"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-23T00:50:16Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
