@@ -17,6 +17,16 @@ slice.
 Lore supports macOS and Linux. Windows is not supported: `lore index` cannot
 tell there whether two names are one file.
 
+## Output errors
+
+Every command, `--help` and `--version` included, exits `2` when its output
+cannot be written, for example on a full disk. What did arrive may then be cut
+off. When this happens to the last line of `lore index --output`, the files are
+already in place. A closed pipe, as in `lore check | head -1`, is not an error:
+the command prints no message and exits as it would have without the pipe.
+Known limit: Lore does not notice a standard output that is closed before the
+start (`>&-`) or open only for reading; it then behaves as with `/dev/null`.
+
 ## First slice: `lore check`
 
 Reads a declared tree, writes no files, opens no network connection and gives
