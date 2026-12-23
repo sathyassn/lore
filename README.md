@@ -186,11 +186,12 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   `lore check` reports it until then. `lore privacy` scans a generated index
   like any other Markdown file.
 - A file counts as generated only if its whole content has the form that
-  `lore index` writes, and its numbers fit its entries. The first line of an
-  index or the `schema` field of a manifest alone is not enough. An index with
-  an added line, or a manifest with an added field, is an ordinary file: it is
-  checked like any document, and `lore index` does not replace it. An edit that
-  keeps the form, such as another title, is overwritten at the next run.
+  `lore index` writes now or wrote before, and its numbers fit its entries, in a
+  manifest also for each type. The first line of an index or the `schema` field
+  of a manifest alone is not enough. An index with an added line, or a manifest
+  with an added field, is an ordinary file: it is checked like any document, and
+  `lore index` does not replace it. An edit that keeps the form, such as another
+  title, is overwritten at the next run.
 - An empty file that an interrupted run left counts as an output only for a run
   that names it; `lore check` checks it like a document. An index above
   `max_file_bytes` is reported as `input/file-too-large` by later checks.
