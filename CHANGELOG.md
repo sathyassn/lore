@@ -5,6 +5,13 @@ every entry is listed under Unreleased, newest work first.
 
 ## Unreleased
 
+### Added
+
+- Three ready sets of document types to copy, in `document-types/`: for a
+  technical project, a personal project and personal affairs, each with made-up
+  examples and five questions with their answers. No program reads their settings
+  files yet, and no command of `lore` changes.
+
 ### Changed
 
 - **Breaking:** `lore index` exits `2` and keeps an existing output that is
