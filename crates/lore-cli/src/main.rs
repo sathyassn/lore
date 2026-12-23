@@ -461,14 +461,25 @@ fn ends_with_separator(path: &Path) -> bool {
     bytes.ends_with(b"/") || (cfg!(windows) && bytes.ends_with(b"\\"))
 }
 
+/// What is at `path` itself, even if it ends in a separator or `.`. A link is
+/// not followed.
+fn kind_of(path: &Path) -> Option<fs::FileType> {
+    let cleaned: PathBuf = path.components().collect();
+    let meta = cleaned.symlink_metadata().ok()?;
+    Some(meta.file_type())
+}
+
 fn is_symlink_path(path: &Path) -> bool {
-    let mut cleaned = PathBuf::new();
-    for component in path.components() {
-        cleaned.push(component.as_os_str());
-    }
-    cleaned
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.file_type().is_symlink())
+    kind_of(path).is_some_and(|kind| kind.is_symlink())
+}
+
+/// Whether a named pipe, a device or a socket is at `path`.
+fn is_special_file(path: &Path) -> bool {
+    kind_of(path).is_some_and(|kind| !kind.is_file() && !kind.is_dir() && !kind.is_symlink())
+}
+
+fn not_a_regular_file(output: &Path) -> String {
+    format!("output {} is not a regular file", output.display())
 }
 
 fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
@@ -479,6 +490,13 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
         return Ok(TargetMode::Stdout(
             args.format.unwrap_or(IndexFormat::Markdown),
         ));
+    }
+
+    for given in [&args.output, &args.manifest].into_iter().flatten() {
+        // A pipe without a known ending would pass for a folder to create.
+        if is_special_file(given) {
+            return Err(not_a_regular_file(given));
+        }
     }
 
     let mut md_target: Option<PathBuf> = None;
@@ -589,7 +607,7 @@ fn look_at(target: &Path) -> Result<Found, String> {
         |e: std::io::Error| format!("cannot read output {}: {}", target.display(), e.kind());
     match fs::metadata(target) {
         Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Err(format!("output {} is not a regular file", target.display())),
+        Ok(_) => return Err(not_a_regular_file(target)),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             return Ok(Found::Nothing)
         }
