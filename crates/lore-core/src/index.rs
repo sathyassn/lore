@@ -475,9 +475,10 @@ fn has_manifest_form(text: &str) -> Option<()> {
             && ["headings", "links_in", "links_out"]
                 .iter()
                 .all(|k| is_text_list(&entry[*k]))
-            && ["path", "sha256", "title", "type"]
+            && ["path", "title", "type"]
                 .iter()
-                .all(|k| entry[*k].is_string());
+                .all(|k| entry[*k].is_string())
+            && has_digest_form(entry["sha256"].as_str()?);
         known.then_some(())?;
         links += entry["links_out"].as_array()?.len() as u64;
         *typed.get_mut(entry["type"].as_str()?)? += 1;
@@ -488,6 +489,11 @@ fn has_manifest_form(text: &str) -> Option<()> {
         && typed.iter().all(|(k, n)| by_type[*k].as_u64() == Some(*n))
         && print_json(&manifest) == text)
         .then_some(())
+}
+
+/// Whether `text` is a digest as [`sha256_hex`] writes it.
+fn has_digest_form(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The object in `value`, if it has exactly the fields `names`, in this order.
@@ -804,6 +810,40 @@ mod tests {
             let edited = text.replacen(from, to, 1);
             assert_ne!(edited, text);
             assert!(!is_generated(edited.as_bytes()), "{edited}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_with_a_digest_lore_never_writes_is_not_recognised() {
+        let index = Index {
+            type_counts: vec![("doc".into(), 2)],
+            documents: vec![
+                sample_doc("a.md", "doc", "A"),
+                sample_doc("b.md", "doc", "B"),
+            ],
+            total_links: 0,
+        };
+        let text = index.to_manifest_json();
+        assert!(is_generated(text.as_bytes()));
+        // The digest of the last entry: each one has to be right.
+        let digest = &index.documents[1].sha256;
+        for wrong in [
+            String::new(),
+            "mine".into(),
+            digest[1..].into(),
+            format!("{digest}0"),
+            digest.to_uppercase(),
+            digest.replacen(|c: char| c.is_ascii_digit(), "g", 1),
+            format!("{} ", &digest[1..]),
+            // 64 bytes, but not 64 digits.
+            format!("{}\u{e9}", &digest[2..]),
+            // 64 digits, but not of ASCII.
+            "\u{661}".repeat(64),
+        ] {
+            assert_ne!(&wrong, digest);
+            let edited = text.replace(digest.as_str(), &wrong);
+            assert_ne!(edited, text);
+            assert!(!is_generated(edited.as_bytes()), "{wrong:?}");
         }
     }
 
