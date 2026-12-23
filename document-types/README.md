@@ -8,9 +8,9 @@ There are three sets. Take the one that fits, or take types from several.
 
 | Set | For | Types |
 |---|---|---|
-| [Technical project](technical-project/README.md) | software, devices, other technical things | decision, guide, plan, reference, report |
-| [Personal project](personal-project/README.md) | something you do for yourself | idea, plan, note, purchase, result |
-| [Personal affairs](personal-affairs/README.md) | the papers of a household | contract, insurance, bill, health, identity, tax |
+| [Technical project](technical-project/README.md) | software, devices, other technical things | decision, guide, plan, reference, report, fault |
+| [Personal project](personal-project/README.md) | something you do for yourself | idea, plan, note, quote, purchase, result |
+| [Personal affairs](personal-affairs/README.md) | the papers of a household | contract, insurance, bill, statement, health, identity, tax |
 
 **What works today.** The sets are files to copy and fill in by hand. No program
 reads the settings files yet, Lore included. Which program will check and find
@@ -32,10 +32,11 @@ The labels stand between two lines of `---` at the very top of a Markdown file:
 type: bill
 title: Electricity for November
 date: 2026-12-08
-status: open
+progress: open
 due: 2026-12-29
 amount: 74.30
 currency: USD
+tags: [home, electricity]
 ---
 
 # Electricity for November
@@ -51,9 +52,13 @@ Rules for all sets:
   "none" or "unknown".
 - The type in the document decides, not the folder. The folders are a suggestion
   that keeps things tidy.
-- One document has one type. Use `topics` for everything else that it is about.
+- One document has one type. Use `tags` for everything else that it is about.
 - What a date already says gets no label of its own. An insurance has `ends`, so
   it needs no label for "ended".
+- `status` is about the document: can I rely on this text? `progress` is about the
+  matter: is it paid, repaired, carried out? No type has both.
+- Do not call a document `index.md` or `log.md`. The format below keeps these two
+  names for lists.
 
 ## All labels
 
@@ -65,13 +70,14 @@ set does not use it.
 | `type` | word | What kind of document this is. One of the types below. | yes | yes | yes |
 | `title` | text | The name a person would call the document by. | yes | yes | yes |
 | `date` | date | The day the document was decided, written, bought, signed or issued. | yes | yes | yes |
-| `status` | word | Where the matter stands now. | yes | yes | yes |
+| `status` | word | The life of the document itself, whether one can rely on it now. | yes | - | - |
+| `progress` | word | How far the matter is that the document is about. | yes | yes | yes |
 | `kind` | word | A finer division within one type. The allowed words stand at the type. | yes | - | yes |
-| `topics` | list of words | What the document is about, across all types. You choose the words. | yes | yes | yes |
+| `tags` | list of words | What the document is about, across all types. The words stand in tag_list. | yes | yes | yes |
 | `due` | date | The day by which somebody has to act, for example pay, hand in or decide. | - | yes | yes |
-| `ends` | date | The last day on which it holds, or the day by which a plan should be finished. | yes | yes | yes |
+| `ends` | date | The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished. | yes | yes | yes |
 | `cancel_by` | date | The last day on which you can cancel, so that it does not go on after its end. | - | - | yes |
-| `last_reviewed` | date | The last day somebody checked that the text is still right. | yes | - | - |
+| `last_reviewed` | date | The last day for which a check is recorded that the text is still right. | yes | - | - |
 | `about` | path | The one other document that this one belongs to. | yes | yes | - |
 | `replaced_by` | path | The document that has taken the place of this one. | yes | - | - |
 | `provider` | text | The company, shop, practice or person that the thing or service comes from. | - | yes | yes |
@@ -82,34 +88,57 @@ set does not use it.
 | `version` | text | The version of the thing that the document describes. Write it in quotes. | yes | - | - |
 | `person` | word | The member of the household that the paper is about. Change the words to fit yours. | - | - | yes |
 | `year` | number | The tax year that the paper counts for, which is often not the year of its date. | - | - | yes |
-| `file` | file name | The PDF, photo or other file beside this note that the labels belong to. | yes | yes | yes |
+| `resource` | path | The PDF, photo or other file that this note describes. It lies beside the note. | yes | yes | yes |
 
 The forms:
 
 - **Date:** year, month, day, for example `2026-12-24`.
 - **Word:** letters and hyphens, no space, for example `birth-certificate`.
 - **List of words:** in square brackets, for example `[storage, backup]`.
-- **Path:** starts at the top folder of your documents, for example
-  `decisions/store-readings-in-a-database.md`. In the sets that is `examples/`.
-- **File name:** the file lies in the same folder as the note.
+- **Path:** with `/` in front it starts at the top folder of your documents, for
+  example `/decisions/store-readings-in-a-database.md`. Without it, it starts in
+  the folder of the document, for example `car.pdf`. In the sets the top folder is
+  `examples/`.
 
-The words for `status` mean the same everywhere. Each type allows only some of
-them:
+The words for `status` and `progress` mean the same at every type:
 
-| Word | Meaning |
-|---|---|
-| `draft` | Being written or discussed. It does not hold yet. |
-| `open` | Somebody still has to act, for example pay, hand in or decide. |
-| `active` | It holds or is in use now. |
-| `done` | Finished. Nothing is left to do. |
-| `replaced` | Another document has taken its place. |
-| `dropped` | Decided against or given up. |
+| Label | Word | Meaning |
+|---|---|---|
+| `status` | `draft` | Still being written or discussed. Do not rely on it yet. |
+| `status` | `stable` | Finished and current. It holds or is in use. |
+| `status` | `deprecated` | No longer current. It is kept only to look back. |
+| `progress` | `open` | Somebody still has to act, for example pay, decide, repair or begin. |
+| `progress` | `active` | Somebody is working on it now. |
+| `progress` | `done` | Finished, for example paid, handed in, repaired or carried out. |
+| `progress` | `dropped` | Given up or decided against. |
+
+**When a term goes on by itself,** for example an insurance that nobody
+cancelled, write the new `ends` and `cancel_by` into the document.
+
+## Choose tags so that one question finds everything
+
+A tag connects documents of different types. "What do we have about the
+internet?" finds the contract and the bill only if both carry `internet`.
+
+1. **Look into `tag_list` first.** It stands in `document-types.yaml` and names
+   the tags in use, with what belongs to each. Take a word from there if it fits.
+2. **Ask by which word you would look for the document in two years.** One to three
+   tags are enough.
+3. **Tag the thing and the larger thing.** The bill for the internet gets `home`
+   and `internet`: one finds all costs of the flat, the other only this matter.
+4. **Give the same tag to everything that belongs together:** the contract, its
+   bills, a fault, the report about it.
+5. **One word for one thing.** Use `internet`, never also `web` or `online`.
+6. **Do not repeat another label.** The type, the company and the year have labels
+   of their own.
+7. **Is no word right?** Make a new one, write it into `tag_list`, and add it to
+   the older documents that belong to it.
 
 ## PDFs, photos and other files
 
 A PDF or a photo cannot carry these labels in the same way. Put a small note
 beside it, with the same name and the ending `.md`. The note carries the labels,
-and `file` names the PDF or photo:
+and `resource` names the PDF or photo:
 
 ```text
 contracts/
@@ -180,11 +209,46 @@ Rules for your own additions:
 - **New label for one type:** add it under `labels` and name it under `optional`
   or `required` of that type.
 - **New type or new label?** Make a type only if the documents need other labels
-  than every type you have. Otherwise a word in `topics` is enough.
+  than every type you have. Otherwise a tag is enough.
 - **Names:** use small letters, and `_` between two words of a label.
 - **Never give a label from the table above another meaning.** Two sets could then
   no longer be searched together.
 - **If you make a label required,** add it to the documents that you already have.
+
+## The Open Knowledge Format
+
+The documents in the three `examples/` folders follow the Open Knowledge Format
+(OKF), version 0.2. This was checked by reading its text on 23 December 2026 and
+comparing the examples with its three conditions in section 11:
+
+- every Markdown file starts with a block of labels that can be read;
+- every block has a `type` that is not empty;
+- the names `index.md` and `log.md` are used only for the lists that the format
+  describes. The examples have neither.
+
+No program for the format was tried. The format leaves the list of types open and
+allows labels of one's own. The settings file `document-types.yaml` is ours and is
+not part of it. A page without labels, such as a `README.md`, breaks the first
+condition if it lies among your documents.
+
+Where the format has a label with the same meaning, the sets use its name:
+
+| In the format | In the sets | Same meaning? |
+|---|---|---|
+| `type`, `title` | `type`, `title` | Yes. |
+| `tags` | `tags` | Yes. |
+| `resource` | `resource` | Yes. The format allows any address; here it is always the file beside the note. |
+| `status`: `draft`, `stable`, `deprecated` | `status` | Yes, with the same three words. Only decisions, guides and references carry it. |
+| no label | `progress` | Its `status` is about the document. How far a bill, a plan or a repair is has a name of its own here. |
+| `verified`: who checked, and the time | `last_reviewed` | No. Ours has only the day and says nothing about who. For the format such a document counts as not verified. |
+| `generated`: who wrote it, and the time | `date` | No. Ours is the day of the matter, for example when a contract was signed. |
+| `stale_after` | `ends` | No. The format means the day on which the text is out of date. Ours is the last day of a contract or a guarantee. |
+| links in the text | `about`, `replaced_by` | The format has no label for them. The examples have the link in the text as well. |
+| `description`, `sources` and the labels for computations | not used | You may add them as labels of your own, with the meaning of the format. |
+
+**Without `status` the format counts a document as `stable`.** For an insurance
+that means only that the note is right. Whether the insurance still runs is in
+`ends`.
 
 ## Test a program with the examples
 
@@ -202,16 +266,17 @@ uses the date of today needs that date set.
   reads them one day, that needs a change to its code.
 - **YAML for the settings.** The labels in the documents are written the same way,
   and the file may hold explanations.
-- **`type` in the document.** The open format on which the sets rest asks for a
-  type on every document and leaves the list of types open. Nothing more about
-  that format was checked, and nothing more is claimed here.
+- **The names of the Open Knowledge Format** where the meaning is the same, because
+  nobody uses the sets yet and a later change would cost every user work.
+- **`status` and `progress` are two labels.** In the format `status` is about the
+  document. A paid bill is not a document that is out of date.
+- **A decision against something is a decision that holds.** Name it by what holds,
+  for example "No phone app", with the status `stable`.
 - **The present `lore check` and these sets.** By default it asks for `owner`,
   `status`, `source` and `last_reviewed` on every document, and it takes the type
   from the place of the file. The sets ask for less, because a household bill has
   no review date. `last_reviewed` has the same name, form and meaning in both. For
-  a document that no longer holds, the sets say `replaced` or `dropped`, and Lore
-  by default knows `archived` and `superseded`.
+  a document that no longer holds, the sets say `deprecated`, and Lore by default
+  knows `archived` and `superseded`.
 - **Few labels.** Three or four are required for each type, because every further
   one is work for each document.
-- **One list of status words** for all types that have a status, so that a word
-  never changes its meaning from type to type.

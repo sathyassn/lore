@@ -9,8 +9,9 @@ every entry is listed under Unreleased, newest work first.
 
 - Three ready sets of document types to copy, in `document-types/`: for a
   technical project, a personal project and personal affairs, each with made-up
-  examples and five questions with their answers. No program reads their settings
-  files yet, and no command of `lore` changes.
+  examples and five questions with their answers. The examples follow the Open
+  Knowledge Format 0.2. No program reads the settings files yet, and no command of
+  `lore` changes.
 
 ### Changed
 
