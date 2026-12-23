@@ -3,7 +3,7 @@ type: decision
 title: Show the readings to everybody
 date: 2026-11-30
 status: draft
-topics: [website]
+tags: [website]
 ---
 
 # Show the readings to everybody

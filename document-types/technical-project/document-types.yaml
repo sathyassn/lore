@@ -1,6 +1,6 @@
 # Document types for a technical project.
-# This is the only settings file of the set. Add your own types and labels here;
-# ../README.md shows how. No program reads this file yet.
+# This is the only settings file of the set. Add your own types, labels and tags
+# here; ../README.md shows how. No program reads this file yet.
 
 set: technical-project
 
@@ -18,26 +18,31 @@ labels:
     meaning: The day the document was decided, written, bought, signed or issued.
   status:
     form: word
-    meaning: Where the matter stands now.
+    meaning: The life of the document itself, whether one can rely on it now.
     words:
-      draft: Being written or discussed. It does not hold yet.
-      open: Somebody still has to act, for example pay, hand in or decide.
-      active: It holds or is in use now.
-      done: Finished. Nothing is left to do.
-      replaced: Another document has taken its place.
-      dropped: Decided against or given up.
+      draft: Still being written or discussed. Do not rely on it yet.
+      stable: Finished and current. It holds or is in use.
+      deprecated: No longer current. It is kept only to look back.
+  progress:
+    form: word
+    meaning: How far the matter is that the document is about.
+    words:
+      open: Somebody still has to act, for example pay, decide, repair or begin.
+      active: Somebody is working on it now.
+      done: Finished, for example paid, handed in, repaired or carried out.
+      dropped: Given up or decided against.
   kind:
     form: word
     meaning: A finer division within one type. The allowed words stand at the type.
-  topics:
+  tags:
     form: list of words
-    meaning: What the document is about, across all types. You choose the words.
+    meaning: What the document is about, across all types. The words stand in tag_list.
   ends:
     form: date
-    meaning: The last day on which it holds, or the day by which a plan should be finished.
+    meaning: The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished.
   last_reviewed:
     form: date
-    meaning: The last day somebody checked that the text is still right.
+    meaning: The last day for which a check is recorded that the text is still right.
   about:
     form: path
     meaning: The one other document that this one belongs to.
@@ -54,12 +59,23 @@ labels:
   version:
     form: text
     meaning: The version of the thing that the document describes. Write it in quotes.
-  file:
-    form: file name
-    meaning: The PDF, photo or other file beside this note that the labels belong to.
+  resource:
+    form: path
+    meaning: The PDF, photo or other file that this note describes. It lies beside the note.
 
 # Every type may also carry these labels.
-always_optional: [topics, file]
+always_optional: [tags, resource]
+
+# The tags in use. Look here before you make a new one, and add the new one here.
+tag_list:
+  backup: Copies of the readings and how to get them back.
+  battery: The battery and how long it lasts.
+  hardware: The station itself and its parts.
+  mobile-app: An app for the phone.
+  network: Sending readings, and the connection.
+  operation: Keeping the system running from day to day.
+  storage: Where and how readings are kept, in the station and in the database.
+  website: The page in the browser.
 
 types:
   decision:
@@ -69,7 +85,7 @@ types:
     required: [type, title, date, status]
     optional: [replaced_by]
     allowed:
-      status: [draft, active, replaced, dropped]
+      status: [draft, stable, deprecated]
 
   guide:
     folder: guides
@@ -78,16 +94,16 @@ types:
     required: [type, title, date, status]
     optional: [last_reviewed, audience, replaced_by]
     allowed:
-      status: [draft, active, replaced, dropped]
+      status: [draft, stable, deprecated]
 
   plan:
     folder: plans
     purpose: Says what will be done, in which steps and by when.
     differs: A plan looks ahead and can still change; a report says what has happened.
-    required: [type, title, date, status]
+    required: [type, title, date, progress]
     optional: [ends, about]
     allowed:
-      status: [draft, active, done, dropped]
+      progress: [open, active, done, dropped]
 
   reference:
     folder: references
@@ -96,7 +112,7 @@ types:
     required: [type, title, date, status]
     optional: [version, last_reviewed, replaced_by]
     allowed:
-      status: [draft, active, replaced, dropped]
+      status: [draft, stable, deprecated]
 
   report:
     folder: reports
@@ -106,3 +122,12 @@ types:
     optional: [about]
     allowed:
       kind: [incident, measurement, review, test]
+
+  fault:
+    folder: faults
+    purpose: Says what does not work, and whether it is repaired.
+    differs: A fault stays open until it is repaired; an incident report tells afterwards what happened.
+    required: [type, title, date, progress]
+    optional: [about]
+    allowed:
+      progress: [open, active, done, dropped]

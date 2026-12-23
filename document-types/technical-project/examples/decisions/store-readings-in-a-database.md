@@ -2,8 +2,8 @@
 type: decision
 title: Store the readings in a database
 date: 2026-02-16
-status: active
-topics: [storage]
+status: stable
+tags: [storage, backup]
 ---
 
 # Store the readings in a database

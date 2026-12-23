@@ -2,9 +2,9 @@
 type: plan
 title: Put a second station at the pond
 date: 2026-10-05
-status: active
+progress: active
 ends: 2026-12-15
-topics: [hardware]
+tags: [hardware]
 ---
 
 # Put a second station at the pond

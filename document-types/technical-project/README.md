@@ -1,25 +1,31 @@
 # Document types for a technical project
 
-Five types for the documents beside a piece of software, a device or another
+Six types for the documents beside a piece of software, a device or another
 technical thing. The settings are in
 [`document-types.yaml`](document-types.yaml), the examples in
 [`examples/`](examples/). All examples are made up.
 
-What every label means, and how to add your own types and labels, is in the
-[overview of all sets](../README.md).
+What every label means, how to choose tags, and how to add your own types and
+labels, is in the [overview of all sets](../README.md).
 
 ## Labels of each type
 
-Every document needs `type`, `title` and `date`. `topics` and `file` may stand
+Every document needs `type`, `title` and `date`. `tags` and `resource` may stand
 on every document. This table shows the rest.
 
 | Type | Folder | Also needed | May have | Allowed words |
 |---|---|---|---|---|
-| `decision` | `decisions/` | `status` | `replaced_by` | `status`: `draft`, `active`, `replaced`, `dropped` |
-| `guide` | `guides/` | `status` | `last_reviewed`, `audience`, `replaced_by` | `status`: `draft`, `active`, `replaced`, `dropped` |
-| `plan` | `plans/` | `status` | `ends`, `about` | `status`: `draft`, `active`, `done`, `dropped` |
-| `reference` | `references/` | `status` | `version`, `last_reviewed`, `replaced_by` | `status`: `draft`, `active`, `replaced`, `dropped` |
+| `decision` | `decisions/` | `status` | `replaced_by` | `status`: `draft`, `stable`, `deprecated` |
+| `guide` | `guides/` | `status` | `last_reviewed`, `audience`, `replaced_by` | `status`: `draft`, `stable`, `deprecated` |
+| `plan` | `plans/` | `progress` | `ends`, `about` | `progress`: `open`, `active`, `done`, `dropped` |
+| `reference` | `references/` | `status` | `version`, `last_reviewed`, `replaced_by` | `status`: `draft`, `stable`, `deprecated` |
 | `report` | `reports/` | `kind` | `about` | `kind`: `incident`, `measurement`, `review`, `test` |
+| `fault` | `faults/` | `progress` | `about` | `progress`: `open`, `active`, `done`, `dropped` |
+
+- A decision, a guide or a reference holds while it is `stable`. A decision
+  against something, such as "No phone app", is `stable` too.
+- A guide without `last_reviewed` has no recorded check. Somebody may still have
+  checked it.
 
 ## Which type is right?
 
@@ -34,6 +40,8 @@ on every document. This table shows the rest.
   reference is kept up to date; a report stays as it was on its date.
 - **Report.** Says what happened or what was measured, on one date. A report
   gives the findings; what follows from them is a decision or a plan.
+- **Fault.** Says what does not work, and whether it is repaired. A fault stays
+  open until it is repaired; an incident report tells afterwards what happened.
 
 ## Questions the labels answer
 
@@ -41,7 +49,7 @@ The full answers from the examples are in
 [`questions.yaml`](questions.yaml). They count for 24 December 2026.
 
 1. Which decisions still hold?
-2. Which guides in use has nobody checked in 2026?
+2. Which guides in use have no check recorded for 2026?
 3. Which plans should be finished by now but are still running?
 4. What do we have about storage, old documents included?
 5. We once decided to store the readings in one file. What holds instead?

@@ -2,8 +2,8 @@
 type: decision
 title: Send the readings every ten minutes
 date: 2025-04-02
-status: active
-topics: [network, battery]
+status: stable
+tags: [network, battery]
 ---
 
 # Send the readings every ten minutes

@@ -2,9 +2,9 @@
 type: guide
 title: Read the log
 date: 2026-06-08
-status: active
+status: stable
 audience: operator
-topics: [operation]
+tags: [operation]
 ---
 
 # Read the log

@@ -2,10 +2,10 @@
 type: guide
 title: Restore the database from a backup
 date: 2026-03-01
-status: active
+status: stable
 last_reviewed: 2026-11-12
 audience: operator
-topics: [storage, backup]
+tags: [storage, backup]
 ---
 
 # Restore the database from a backup

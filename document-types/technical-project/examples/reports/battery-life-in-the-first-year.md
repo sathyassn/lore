@@ -3,9 +3,9 @@ type: report
 title: Battery life in the first year
 date: 2026-04-14
 kind: measurement
-about: guides/replace-the-battery.md
-topics: [hardware, battery]
-file: battery-life-in-the-first-year.pdf
+about: /guides/replace-the-battery.md
+tags: [hardware, battery]
+resource: battery-life-in-the-first-year.pdf
 ---
 
 # Battery life in the first year

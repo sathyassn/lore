@@ -3,8 +3,8 @@ type: report
 title: Restore test in November
 date: 2026-11-12
 kind: test
-about: guides/restore-the-database.md
-topics: [storage, backup]
+about: /guides/restore-the-database.md
+tags: [storage, backup]
 ---
 
 # Restore test in November

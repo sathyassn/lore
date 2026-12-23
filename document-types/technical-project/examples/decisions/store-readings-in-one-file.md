@@ -2,9 +2,9 @@
 type: decision
 title: Store the readings in one file
 date: 2025-03-10
-status: replaced
-replaced_by: decisions/store-readings-in-a-database.md
-topics: [storage]
+status: deprecated
+replaced_by: /decisions/store-readings-in-a-database.md
+tags: [storage]
 ---
 
 # Store the readings in one file

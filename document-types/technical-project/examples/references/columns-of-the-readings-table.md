@@ -2,10 +2,10 @@
 type: reference
 title: Columns of the readings table
 date: 2026-03-05
-status: active
+status: stable
 version: "3"
 last_reviewed: 2026-03-05
-topics: [storage]
+tags: [storage]
 ---
 
 # Columns of the readings table

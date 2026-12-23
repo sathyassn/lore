@@ -1,12 +1,12 @@
 ---
 type: decision
-title: Build a phone app
+title: No phone app
 date: 2026-05-20
-status: dropped
-topics: [website]
+status: stable
+tags: [mobile-app, website]
 ---
 
-# Build a phone app
+# No phone app
 
 *Made-up example. The Example Rain Gauge does not exist.*
 

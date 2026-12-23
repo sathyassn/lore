@@ -2,10 +2,10 @@
 type: reference
 title: Settings of the station
 date: 2025-04-12
-status: active
+status: stable
 version: "2.1"
 last_reviewed: 2026-10-20
-topics: [operation]
+tags: [operation, network]
 ---
 
 # Settings of the station

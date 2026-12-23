@@ -2,10 +2,10 @@
 type: guide
 title: Set up a new station
 date: 2025-04-12
-status: active
+status: stable
 last_reviewed: 2026-09-14
 audience: user
-topics: [hardware]
+tags: [hardware]
 ---
 
 # Set up a new station

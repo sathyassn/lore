@@ -2,10 +2,10 @@
 type: plan
 title: Make a public page
 date: 2026-12-01
-status: draft
+progress: open
 ends: 2027-03-31
-about: decisions/show-the-readings-to-everybody.md
-topics: [website]
+about: /decisions/show-the-readings-to-everybody.md
+tags: [website]
 ---
 
 # Make a public page

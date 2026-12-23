@@ -2,10 +2,10 @@
 type: plan
 title: Move the readings to the database
 date: 2026-02-18
-status: done
+progress: done
 ends: 2026-04-30
-about: decisions/store-readings-in-a-database.md
-topics: [storage]
+about: /decisions/store-readings-in-a-database.md
+tags: [storage]
 ---
 
 # Move the readings to the database

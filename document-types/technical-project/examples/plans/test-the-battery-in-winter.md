@@ -2,9 +2,9 @@
 type: plan
 title: Test the battery in winter
 date: 2026-11-02
-status: active
+progress: active
 ends: 2027-02-28
-topics: [hardware, battery]
+tags: [hardware, battery]
 ---
 
 # Test the battery in winter

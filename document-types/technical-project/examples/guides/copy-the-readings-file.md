@@ -2,11 +2,11 @@
 type: guide
 title: Copy the readings file by hand
 date: 2025-03-20
-status: replaced
-replaced_by: guides/restore-the-database.md
+status: deprecated
+replaced_by: /guides/restore-the-database.md
 last_reviewed: 2025-11-02
 audience: operator
-topics: [storage, backup]
+tags: [storage, backup]
 ---
 
 # Copy the readings file by hand

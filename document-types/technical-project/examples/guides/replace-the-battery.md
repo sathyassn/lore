@@ -2,10 +2,10 @@
 type: guide
 title: Replace the battery
 date: 2025-05-03
-status: active
+status: stable
 last_reviewed: 2025-05-03
 audience: user
-topics: [hardware, battery]
+tags: [hardware, battery]
 ---
 
 # Replace the battery
