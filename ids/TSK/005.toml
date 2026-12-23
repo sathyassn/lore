@@ -1,0 +1,11 @@
+id = "TSK-005"
+uid = "eb3b9559-440f-435b-931c-91211f719d95"
+kind = "TSK"
+title = "Keep user files, report output errors and make a first run work"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-23T00:10:48Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
