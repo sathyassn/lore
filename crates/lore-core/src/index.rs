@@ -404,12 +404,19 @@ fn has_row_form(line: &str) -> Option<()> {
         special
     })?;
     let (url, cells) = rest[end..].strip_prefix("](")?.split_once(") | ")?;
-    let is_encoded = |b: u8| b.is_ascii_graphic() && !b"()<>\\#?".contains(&b);
+    // The first writer left control characters as they are, and wrote each byte
+    // of a name that is not ASCII as one character.
+    let is_encoded = |b: u8| !b" ()<>\\#?".contains(&b);
+    let url: Vec<u8> = url
+        .chars()
+        .map(|c| u8::try_from(c).ok().filter(|b| is_encoded(*b)))
+        .collect::<Option<_>>()?;
     let is_cell = |cell: &&str| {
         !cell.is_empty() && cell.trim() == *cell && !cell.replace("\\|", "").contains('|')
     };
     let cells: Vec<&str> = cells.strip_suffix(" |")?.split(" | ").collect();
-    (url.bytes().all(is_encoded) && cells.len() == 3 && cells.iter().all(is_cell)).then_some(())
+    (std::str::from_utf8(&url).is_ok() && cells.len() == 3 && cells.iter().all(is_cell))
+        .then_some(())
 }
 
 /// `Some` when `text` is a manifest with exactly the known fields, whose counts
@@ -419,10 +426,11 @@ fn has_manifest_form(text: &str) -> Option<()> {
     let manifest: Value = serde_json::from_str(text).ok()?;
     let top = fields(&manifest, &["documents", "schema", "summary"])?;
     let summary = fields(&top["summary"], &["by_type", "documents", "links"])?;
-    let by_type = summary["by_type"].as_object()?.values();
+    let by_type = summary["by_type"].as_object()?;
     let documents = top["documents"].as_array()?;
     let is_text_list = |v: &Value| v.as_array().is_some_and(|a| a.iter().all(Value::is_string));
     let mut links = 0;
+    let mut typed: BTreeMap<&str, u64> = by_type.keys().map(|k| (k.as_str(), 0)).collect();
     for document in documents {
         let entry = fields(
             document,
@@ -451,15 +459,12 @@ fn has_manifest_form(text: &str) -> Option<()> {
                 .all(|k| entry[*k].is_string());
         known.then_some(())?;
         links += entry["links_out"].as_array()?.len() as u64;
+        *typed.get_mut(entry["type"].as_str()?)? += 1;
     }
-    let count = documents.len() as u64;
-    let typed = by_type
-        .map(Value::as_u64)
-        .try_fold(0u64, |sum, n| sum.checked_add(n?))?;
     (top["schema"] == MANIFEST_SCHEMA
-        && summary["documents"].as_u64() == Some(count)
+        && summary["documents"].as_u64() == Some(documents.len() as u64)
         && summary["links"].as_u64() == Some(links)
-        && typed == count
+        && typed.iter().all(|(k, n)| by_type[*k].as_u64() == Some(*n))
         && print_json(&manifest) == text)
         .then_some(())
 }
@@ -778,6 +783,66 @@ mod tests {
             let edited = text.replacen(from, to, 1);
             assert_ne!(edited, text);
             assert!(!is_generated(edited.as_bytes()), "{edited}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_with_wrong_counts_per_type_is_not_recognised() {
+        let index = Index {
+            type_counts: vec![("doc".into(), 2), ("none".into(), 0), ("note".into(), 1)],
+            documents: vec![
+                sample_doc("a.md", "doc", "A"),
+                sample_doc("b.md", "doc", "B"),
+                sample_doc("c.md", "note", "C"),
+            ],
+            total_links: 0,
+        };
+        let text = index.to_manifest_json();
+        assert!(is_generated(text.as_bytes()));
+        // The sum is right in each of these.
+        for changes in [
+            [("\"doc\": 2", "\"doc\": 1"), ("\"note\": 1", "\"note\": 2")],
+            [
+                ("\"none\": 0", "\"none\": 1"),
+                ("\"note\": 1", "\"note\": 0"),
+            ],
+            [
+                ("\"note\": 1", "\"other\": 1"),
+                ("\"none\": 0", "\"nil\": 0"),
+            ],
+        ] {
+            let mut edited = text.clone();
+            for (from, to) in changes {
+                assert!(edited.contains(from));
+                edited = edited.replacen(from, to, 1);
+            }
+            assert!(!is_generated(edited.as_bytes()), "{edited}");
+        }
+    }
+
+    #[test]
+    fn an_index_of_the_first_writer_is_recognised() {
+        // It wrote each byte of a name that is not ASCII as one character.
+        let row = |url: &str| {
+            format!(
+                "{GENERATED_MARK}\n\n{INDEX_HEADING}\n\n1 document across 1 type.\n\n## doc (1)\n\n\
+                 {TABLE_HEAD}\n{TABLE_RULE}\n| [Caf\u{e9}]({url}) | active | docs-team | 2026-06-01 |\n"
+            )
+        };
+        for url in [
+            "notes/caf\u{c3}\u{a9}.md",
+            "\u{c3}\u{a0}%20b.md",
+            "\u{e6}\u{97}\u{a5}\u{e6}\u{9c}\u{ac}.md",
+        ] {
+            assert!(is_generated(row(url).as_bytes()), "{url:?}");
+        }
+        // No version wrote these.
+        for url in [
+            "notes/caf\u{e9}.md",
+            "\u{65e5}\u{672c}.md",
+            "caf\u{c3}\u{a9} b.md",
+        ] {
+            assert!(!is_generated(row(url).as_bytes()), "{url:?}");
         }
     }
 
