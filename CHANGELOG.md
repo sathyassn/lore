@@ -14,8 +14,12 @@ every entry is listed under Unreleased, newest work first.
 - **Breaking:** every command exits `2` when its output cannot be written.
   Before, a cut-off report could end with `0` or `1`. A closed pipe keeps the
   exit status of the command (TSK-005).
+- **Breaking:** a config that is a named pipe or a device is refused with exit
+  `2`, also as `--config <(command)`. Save it as a file first (TSK-005).
 
 ### Fixed
 
+- `lore index --check` no longer waits for ever when an output is a named pipe;
+  it exits `2` (TSK-005).
 - `lore --help` and `lore --version` no longer panic when the reader closes the
   pipe (TSK-005).

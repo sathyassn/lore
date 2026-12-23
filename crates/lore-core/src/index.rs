@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 use crate::date::Date;
 use crate::report::{redact_bytes, Paths, Report, TreePath};
-use crate::{analyze, InputError};
+use crate::{analyze, is_special, InputError};
 
 /// The manifest schema identifier.
 pub const MANIFEST_SCHEMA: &str = "lore-manifest/v1";
@@ -316,6 +316,12 @@ pub fn check_drift(targets: &[(ArtifactKind, PathBuf, String)]) -> Result<DriftR
         if is_symlink_path(target) {
             return Err(InputError(format!(
                 "refusing symbolic link output {}",
+                target.display()
+            )));
+        }
+        if is_special(target) {
+            return Err(InputError(format!(
+                "output {} is not a regular file",
                 target.display()
             )));
         }

@@ -59,12 +59,21 @@ pub fn load_config(path: &Path) -> Result<Config, InputError> {
 /// [`load_config`], with errors that call the file `shown` and give the
 /// values written in it as `show` does.
 pub fn load_config_as(path: &Path, shown: &str, show: Show) -> Result<Config, InputError> {
+    if is_special(path) {
+        return Err(InputError(format!("config {shown} is not a regular file")));
+    }
     let bytes = fs::read(path)
         .map_err(|e| InputError(format!("cannot read config {shown}: {}", e.kind())))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| InputError(format!("config {shown} is not UTF-8")))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     Config::parse_as(text, show).map_err(|e| InputError(format!("config {shown}: {e}")))
+}
+
+/// Whether something other than a regular file is at `path`, behind links too.
+/// Reading a named pipe would wait for a writer, and a device may never end.
+pub(crate) fn is_special(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| !meta.is_file())
 }
 
 struct Doc<'a> {

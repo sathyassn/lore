@@ -45,6 +45,10 @@ lore check [PATH] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--r
 
 ### Config: `lore.json`
 
+The config must be a regular file, or a symbolic link to one named with
+`--config`. A folder, a named pipe or a device is refused with exit `2`, so
+`--config <(command)` does not work.
+
 ```json
 {
   "types": [
@@ -160,7 +164,8 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   supported.
 - `--check` compares existing output files byte-for-byte without writing
   anything: exit `0` when up to date, `1` when missing or stale (paths redacted
-  unless `--reveal-paths` is passed), `2` on bad input or config.
+  unless `--reveal-paths` is passed), `2` on bad input or config, or when an
+  output is not a regular file.
 - Generated files depend only on validated document content and `lore.json`
   (not on `--as-of`), so `--check` does not drift with the calendar while
   documents remain fresh.

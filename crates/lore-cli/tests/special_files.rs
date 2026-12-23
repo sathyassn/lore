@@ -1,0 +1,118 @@
+//! A config or an output that is not a regular file is an input error. Reading
+//! a named pipe would wait for a writer that may never come.
+#![cfg(unix)]
+
+mod common;
+
+use std::io::Read;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{doc, scratch, write, CONFIG};
+
+fn tree(name: &str) -> PathBuf {
+    let root = scratch(name);
+    write(&root, "lore.json", CONFIG);
+    write(&root, "README.md", doc("# Home\n"));
+    root
+}
+
+fn make_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
+}
+
+/// The exit status and error text, or `None` if the command still waits after
+/// ten seconds.
+fn run(args: &[&str]) -> Option<(Option<i32>, String)> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut error = String::new();
+            child.stderr.unwrap().read_to_string(&mut error).unwrap();
+            return Some((status.code(), error));
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_config_that_is_not_a_regular_file_is_refused() {
+    let root = tree("special-config");
+    let base = scratch("special-config-files");
+    let piped = tree("special-config-default");
+    std::fs::remove_file(piped.join("lore.json")).unwrap();
+    make_pipe(&piped.join("lore.json"));
+    make_pipe(&base.join("pipe.json"));
+    symlink(base.join("pipe.json"), base.join("link.json")).unwrap();
+
+    let tree = root.to_str().unwrap();
+    let mut wrong = Vec::new();
+    for command in ["check", "index", "privacy"] {
+        let pipe = base.join("pipe.json");
+        let link = base.join("link.json");
+        for args in [
+            vec![command, tree, "--config", pipe.to_str().unwrap()],
+            vec![command, tree, "--config", link.to_str().unwrap()],
+            vec![command, tree, "--config", base.to_str().unwrap()],
+            vec![command, piped.to_str().unwrap()],
+        ] {
+            match run(&args) {
+                Some((Some(2), error)) if error.contains("is not a regular file") => {}
+                other => wrong.push(format!("{args:?}: {other:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_config_behind_a_symbolic_link_is_still_read() {
+    let root = tree("special-config-link");
+    let base = scratch("special-config-link-files");
+    symlink(root.join("lore.json"), base.join("link.json")).unwrap();
+    let link = base.join("link.json");
+    let link = link.to_str().unwrap();
+    for command in ["index", "privacy"] {
+        let out = run(&[command, root.to_str().unwrap(), "--config", link]);
+        // `index` finds the fixed date too old on a later day; it read the config.
+        let (code, error) = out.expect("the command ends");
+        assert!(matches!(code, Some(0 | 1)), "{command}: {error}");
+    }
+}
+
+#[test]
+fn a_drift_check_of_a_special_file_is_refused() {
+    let root = tree("special-drift");
+    let base = scratch("special-drift-files");
+    make_pipe(&base.join("index.md"));
+    make_pipe(&base.join("only.json"));
+    let tree = root.to_str().unwrap();
+    let only = base.join("only.json");
+    let mut wrong = Vec::new();
+    for output in [
+        ["--output", base.to_str().unwrap()],
+        ["--manifest", only.to_str().unwrap()],
+    ] {
+        let mut args = vec!["index", tree, "--as-of", common::AS_OF, "--check"];
+        args.extend(output);
+        match run(&args) {
+            Some((Some(2), error)) if error.contains("is not a regular file") => {}
+            other => wrong.push(format!("{args:?}: {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
