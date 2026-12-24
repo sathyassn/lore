@@ -1,0 +1,11 @@
+id = "TSK-008"
+uid = "fb4abbc1-40a3-47e3-a58b-50bb72aecf62"
+kind = "TSK"
+title = "The changelog follows the shared changelog standard"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-24T16:46:03Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
