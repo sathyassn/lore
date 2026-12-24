@@ -33,7 +33,8 @@ stand on every document. This table shows the rest.
 - A bill that is `done` is paid. A tax return that is `done` is handed in.
 - **A paper gets its type from what it is, not from what you use it for.** If you
   need a bill for the tax return, it stays a bill and gets the tax year as `year`.
-  It is then found among the unpaid bills and among the papers for that year.
+  It is then found among the unpaid bills if it is still unpaid, and among the
+  papers for that year.
 - **A paper that asks for a payment is a bill, whoever sends it.** That holds for a
   credit card statement or a letter from the tax office too, if it asks for money.
 - **`ends` is the last day of the current term.** A contract or an insurance may go
