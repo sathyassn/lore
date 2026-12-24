@@ -303,6 +303,10 @@ names are shown as they are, whatever they say.
 - `crates/`: the Rust workspace crates, `lore-core` and `lore-cli`.
 - `schemas/`: reserved for copies of external schemas; it holds none yet.
 - `fixtures/`: synthetic test fixtures only.
+- `document-types/`: three ready sets of document types to copy, for a technical
+  project, a personal project and personal affairs, with made-up examples. Lore
+  does not read their settings files. See
+  [`document-types/README.md`](document-types/README.md).
 
 ## Development
 

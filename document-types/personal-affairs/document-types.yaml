@@ -1,0 +1,152 @@
+# Document types for personal affairs.
+# This is the only settings file of the set. Add your own types, labels and tags
+# here; ../README.md shows how. No program reads this file yet.
+#
+# folder is the one folder for new documents of a type. also_in may name older
+# folders where documents of that type still lie; no type of this set has it.
+# replaced_by may stand on every document and is never required. It names the
+# document that has taken the place of this one.
+
+set: personal-affairs
+
+# Every label that a document of this set may carry.
+# A label has the same name, form and meaning in all three sets.
+labels:
+  type:
+    form: word
+    meaning: What kind of document this is. One of the types below.
+  title:
+    form: text
+    meaning: The name a person would call the document by.
+  date:
+    form: date
+    meaning: The day the document was decided, written, bought, signed or issued.
+  progress:
+    form: word
+    meaning: How far the matter is that the document is about.
+    words:
+      open: Somebody still has to act, for example pay, decide, repair or begin.
+      active: Somebody is working on it now.
+      done: Finished, for example paid, handed in, repaired or carried out.
+      dropped: Given up or decided against.
+  kind:
+    form: word
+    meaning: A finer division within one type. The allowed words stand at the type.
+  tags:
+    form: list of words
+    meaning: What the document is about, across all types. The words stand in tag_list.
+  due:
+    form: date
+    meaning: The day by which somebody has to act, for example pay, hand in or decide.
+  ends:
+    form: date
+    meaning: The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished.
+  cancel_by:
+    form: date
+    meaning: The last day on which you can cancel, so that it does not go on after its end.
+  replaced_by:
+    form: path
+    meaning: The document that has taken the place of this one.
+  provider:
+    form: text
+    meaning: The company, shop, practice or person that the thing or service comes from.
+  amount:
+    form: number
+    meaning: The sum of money, without a currency sign, with a point before the cents.
+  currency:
+    form: word
+    meaning: The currency of the amount as three capital letters, for example USD.
+  year:
+    form: number
+    meaning: The tax year for which the paper is needed, which is often not the year of its date.
+  person:
+    form: word
+    meaning: The member of the household that the paper is about. Change the words to fit yours.
+    words:
+      me: The one who keeps this collection.
+      partner: The partner of that person.
+      child: The child in the household.
+  resource:
+    form: path
+    meaning: The PDF, photo or other file that this note describes. It lies beside the note.
+
+# Every type may also carry these labels. With year, any paper can be marked as
+# needed for a tax return; it keeps its type.
+always_optional: [tags, resource, replaced_by, year]
+
+# The tags in use. Look here before you make a new one, and add the new one here.
+tag_list:
+  car: The car, its insurance, repairs and the licence to drive it.
+  child: Everything for the child.
+  electricity: Electricity for the flat.
+  eyes: Eyes and glasses.
+  home: The flat and everything that is paid for it.
+  internet: The internet connection at home.
+  money: Bank accounts and savings.
+  phone: Mobile phones.
+  sport: Gym and other sport.
+  teeth: Teeth and the dentist.
+  travel: Journeys, and the papers needed for them.
+
+types:
+  contract:
+    folder: contracts
+    purpose: Keeps what you agreed with somebody for a longer time, such as rent or internet.
+    differs: A contract sets what both sides owe each other over time; a bill asks for one sum.
+    required: [type, title, date, provider]
+    optional: [ends, cancel_by]
+
+  insurance:
+    folder: insurance
+    purpose: Keeps what is insured, with whom and until when.
+    differs: If the other side pays only when something happens, it is an insurance; if it gives you something all the time, it is a contract.
+    required: [type, title, date, ends]
+    optional: [provider, kind, cancel_by]
+    allowed:
+      kind: [car, health, home, liability, life, travel]
+
+  bill:
+    folder: bills
+    purpose: Asks for one sum of money and shows whether it is paid.
+    differs: A bill from a doctor is a bill; what the doctor found is health.
+    required: [type, title, date, progress]
+    optional: [due, amount, currency, provider]
+    allowed:
+      progress: [open, done]
+
+  statement:
+    folder: statements
+    purpose: Shows what went into an account and out of it, for example in one month.
+    differs: A paper that asks for a payment is a bill, whoever sends it; a statement only lists what has happened.
+    required: [type, title, date, provider]
+    optional: [kind]
+    allowed:
+      kind: [bank-account, credit-card, savings]
+
+  health:
+    folder: health
+    purpose: Keeps what a practice found, prescribed or gave, and when the next visit is due.
+    differs: A health paper says how somebody is; an identity paper says who somebody is.
+    required: [type, title, date, person]
+    optional: [kind, due, provider]
+    allowed:
+      kind: [examination, letter, prescription, vaccination]
+
+  identity:
+    folder: identity
+    purpose: Keeps which papers prove who somebody is, and when they run out.
+    differs: An identity paper is shown to others as proof; a contract binds you to one other side.
+    required: [type, title, date, person]
+    optional: [kind, ends]
+    allowed:
+      kind: [birth-certificate, driving-licence, identity-card, passport]
+
+  tax:
+    folder: tax
+    purpose: Keeps tax returns, letters from the tax office and receipts for the tax return.
+    differs: A bill stays a bill, paid or not; if you need it for the tax return, give it the label year.
+    required: [type, title, date, year]
+    optional: [kind, progress, due]
+    allowed:
+      kind: [assessment, receipt, return]
+      progress: [open, done]

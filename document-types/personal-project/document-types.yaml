@@ -1,0 +1,128 @@
+# Document types for a personal project.
+# This is the only settings file of the set. Add your own types, labels and tags
+# here; ../README.md shows how. No program reads this file yet.
+#
+# folder is the one folder for new documents of a type. also_in may name older
+# folders where documents of that type still lie; no type of this set has it.
+# replaced_by may stand on every document and is never required. It names the
+# document that has taken the place of this one.
+
+set: personal-project
+
+# Every label that a document of this set may carry.
+# A label has the same name, form and meaning in all three sets.
+labels:
+  type:
+    form: word
+    meaning: What kind of document this is. One of the types below.
+  title:
+    form: text
+    meaning: The name a person would call the document by.
+  date:
+    form: date
+    meaning: The day the document was decided, written, bought, signed or issued.
+  progress:
+    form: word
+    meaning: How far the matter is that the document is about.
+    words:
+      open: Somebody still has to act, for example pay, decide, repair or begin.
+      active: Somebody is working on it now.
+      done: Finished, for example paid, handed in, repaired or carried out.
+      dropped: Given up or decided against.
+  tags:
+    form: list of words
+    meaning: What the document is about, across all types. The words stand in tag_list.
+  due:
+    form: date
+    meaning: The day by which somebody has to act, for example pay, hand in or decide.
+  ends:
+    form: date
+    meaning: The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished.
+  about:
+    form: path
+    meaning: The one other document that this one belongs to.
+  replaced_by:
+    form: path
+    meaning: The document that has taken the place of this one.
+  provider:
+    form: text
+    meaning: The company, shop, practice or person that the thing or service comes from.
+  amount:
+    form: number
+    meaning: The sum of money, without a currency sign, with a point before the cents.
+  currency:
+    form: word
+    meaning: The currency of the amount as three capital letters, for example USD.
+  rating:
+    form: word
+    meaning: How well it worked.
+    words:
+      good: Worth doing again in the same way.
+      mixed: Worth doing again with changes.
+      poor: Not worth doing again.
+  resource:
+    form: path
+    meaning: The PDF, photo or other file that this note describes. It lies beside the note.
+
+# Every type may also carry these labels.
+always_optional: [tags, resource, replaced_by]
+
+# The tags in use. Look here before you make a new one, and add the new one here.
+tag_list:
+  animals: Bees and other animals.
+  building: Things that you build or have built.
+  herbs: Basil, chives and other herbs, and what they grow in.
+  light: Sun and lamps.
+  mushrooms: Growing mushrooms.
+  tomatoes: Tomatoes, and what they grow in.
+  watering: Water, hoses, timers and meters.
+  winter: Protection from frost.
+
+types:
+  idea:
+    folder: ideas
+    purpose: Holds something you might do, until you decide for or against it.
+    differs: An idea may be dropped at no cost; a plan has steps that you mean to carry out.
+    required: [type, title, date, progress]
+    optional: [due]
+    allowed:
+      progress: [open, active, done, dropped]
+
+  plan:
+    folder: plans
+    purpose: Says what will be done, in which steps and by when.
+    differs: A plan looks ahead and can still change; a result says what came out.
+    required: [type, title, date, progress]
+    optional: [ends, about]
+    allowed:
+      progress: [open, active, done, dropped]
+
+  note:
+    folder: notes
+    purpose: Keeps something you saw, heard or read and may need again.
+    differs: A note only records; as soon as it says what you might do, it is an idea.
+    required: [type, title, date]
+    optional: [about]
+
+  quote:
+    folder: quotes
+    purpose: Keeps what somebody offered you, at which price and until when.
+    differs: A quote is an offer that you may refuse; a purchase is something you have bought.
+    required: [type, title, date, provider]
+    optional: [amount, currency, ends, progress]
+    allowed:
+      progress: [open, done, dropped]
+
+  purchase:
+    folder: purchases
+    purpose: Records what you bought, where, for how much and how long the guarantee runs.
+    differs: A purchase records the thing you own; how well it works belongs in a result.
+    required: [type, title, date, provider]
+    optional: [amount, currency, ends]
+
+  result:
+    folder: results
+    purpose: Says what came out in the end and what you would do differently.
+    differs: A result looks back on the whole attempt; a note is one observation on the way.
+    required: [type, title, date, rating]
+    optional: [about]
