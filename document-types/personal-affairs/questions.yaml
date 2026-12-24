@@ -33,19 +33,19 @@ questions:
       Type bill, progress open. The sum of amount. A bill that is also needed for the
       tax return counts here too.
     answer:
-      - document: bills/dentist-december.md
+      - document: bills/2026-12-04-dentist.md
         because: 95.00 USD, due on 2026-12-20, so it is late. It is also needed for the tax return.
-      - document: bills/electricity-november.md
+      - document: bills/2026-12-08-electricity.md
         because: 74.30 USD, due on 2026-12-29
     total:
       amount: 169.30
       currency: USD
     wrong:
-      - document: bills/car-repair.md
+      - document: bills/2026-11-17-car-repair.md
         because: It is paid.
-      - document: bills/internet-december.md
+      - document: bills/2026-12-01-internet.md
         because: It is paid.
-      - document: tax/return-for-2026.md
+      - document: tax/2026-12-10-return-for-2026.md
         because: It is open too, but it is no bill.
 
   - id: affairs-3
@@ -70,36 +70,36 @@ questions:
     question: Which health and identity papers do we have for our child?
     means: Type health or identity, person child.
     answer:
-      - document: health/yearly-examination-child.md
+      - document: health/2026-09-22-yearly-examination-child.md
         because: health, person child
-      - document: health/tetanus-vaccination-child.md
+      - document: health/2024-10-08-tetanus-vaccination-child.md
         because: health, person child
       - document: identity/passport-child.md
         because: identity, person child
       - document: identity/birth-certificate-child.md
         because: identity, person child
     wrong:
-      - document: tax/child-care-2026.md
+      - document: tax/2026-12-18-child-care.md
         because: It is about the child, but it is a tax paper.
 
   - id: affairs-5
     question: What have we collected for the tax year 2026?
     means: Any type, year 2026.
     answer:
-      - document: bills/dentist-december.md
+      - document: bills/2026-12-04-dentist.md
         because: year 2026. It is a bill, and it is needed for the tax return.
-      - document: tax/return-for-2026.md
+      - document: tax/2026-12-10-return-for-2026.md
         because: year 2026
-      - document: tax/donation-2026.md
+      - document: tax/2026-11-24-donation.md
         because: year 2026
-      - document: tax/child-care-2026.md
+      - document: tax/2026-12-18-child-care.md
         because: year 2026
     wrong:
-      - document: tax/return-for-2025.md
+      - document: tax/2026-03-28-return-for-2025.md
         because: Its date is in 2026, but it counts for 2025.
-      - document: tax/assessment-for-2025.md
+      - document: tax/2026-06-19-assessment-for-2025.md
         because: Its date is in 2026, but it counts for 2025.
-      - document: statements/bank-november.md
+      - document: statements/2026-11-bank.md
         because: Its date is in 2026, but it has no label year, so it is not marked for the tax return.
-      - document: bills/car-repair.md
+      - document: bills/2026-11-17-car-repair.md
         because: Its date is in 2026, but it has no label year, so it is not marked for the tax return.

@@ -8,7 +8,7 @@ amount: 412.00
 currency: USD
 provider: Example Garage
 tags: [car]
-resource: car-repair.svg
+resource: 2026-11-17-car-repair.svg
 ---
 
 # Repair of the car
@@ -17,5 +17,5 @@ resource: car-repair.svg
 
 - New brake pads, front
 - Paid on 25 November 2026
-- Bill: [car-repair.svg](car-repair.svg). In a real collection this would be your
-  photo of the bill.
+- Bill: [2026-11-17-car-repair.svg](2026-11-17-car-repair.svg). In a real
+  collection this would be your photo of the bill.

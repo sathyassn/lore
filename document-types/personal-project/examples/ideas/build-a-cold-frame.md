@@ -16,4 +16,4 @@ An old window on four boards would keep the frost off the seedlings.
 **To find out.** Whether the balcony can carry the weight.
 
 A carpenter would build it for
-[160.00 USD](../quotes/cold-frame-from-a-carpenter.md).
+[160.00 USD](../quotes/2026-12-12-cold-frame-from-a-carpenter.md).

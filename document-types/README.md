@@ -59,6 +59,12 @@ Rules for all sets:
   it needs no label for "ended".
 - `status` is about the document: can I rely on this text? `progress` is about the
   matter: is it paid, repaired, carried out? No type has both.
+- Name files with small letters and hyphens. A paper of one day or month, such as a
+  bill or a report, begins with its date: `2026-12-08-electricity.md`. A document
+  that lives longer, such as a contract or a guide, has a plain name: `gym.md`. All
+  documents of one type use the same form; the page of each set says which.
+- The `date` in the labels at the top (the frontmatter) counts; the name only helps
+  to find the document.
 - Do not call a document `index.md` or `log.md`. The format below keeps these two
   names for lists.
 
@@ -184,7 +190,7 @@ already where they fit; here these are `due` and `provider`:
     optional: [due, provider]
 ```
 
-**3. Write the first document,** `pets/dog-vaccination.md`:
+**3. Write the first document,** `pets/2026-10-14-dog-vaccination.md`:
 
 ```markdown
 ---

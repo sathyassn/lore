@@ -19,48 +19,48 @@ questions:
         because: It is done, which means carried out.
       - document: ideas/keep-bees.md
         because: It is dropped.
-      - document: quotes/cold-frame-from-a-carpenter.md
+      - document: quotes/2026-12-12-cold-frame-from-a-carpenter.md
         because: It is open too, but it is a quote.
 
   - id: project-2
     question: Which things that I bought are still under guarantee?
     means: Type purchase, ends on 2026-12-24 or later.
     answer:
-      - document: purchases/watering-timer.md
+      - document: purchases/2026-04-12-watering-timer.md
         because: guarantee until 2028-04-12
-      - document: purchases/soil-moisture-meter.md
+      - document: purchases/2025-06-14-soil-moisture-meter.md
         because: guarantee until 2027-06-14
     wrong:
-      - document: purchases/grow-light.md
+      - document: purchases/2025-11-20-grow-light.md
         because: The guarantee ended on 2026-11-20.
-      - document: purchases/planter-boxes.md
+      - document: purchases/2026-03-07-planter-boxes.md
         because: It has no label ends, so no guarantee is recorded.
-      - document: purchases/seeds-for-spring.md
+      - document: purchases/2026-12-05-seeds-for-spring.md
         because: It has no label ends, so no guarantee is recorded.
-      - document: quotes/cold-frame-from-a-carpenter.md
+      - document: quotes/2026-12-12-cold-frame-from-a-carpenter.md
         because: The day 2027-01-31 is the end of an offer. Nothing is bought.
 
   - id: project-3
     question: What did I buy in 2026, and what did it cost in all?
     means: Type purchase, date from 2026-01-01 to 2026-12-31. The sum of amount.
     answer:
-      - document: purchases/planter-boxes.md
+      - document: purchases/2026-03-07-planter-boxes.md
         because: 84.00 USD on 2026-03-07
-      - document: purchases/watering-timer.md
+      - document: purchases/2026-04-12-watering-timer.md
         because: 39.90 USD on 2026-04-12
-      - document: purchases/seeds-for-spring.md
+      - document: purchases/2026-12-05-seeds-for-spring.md
         because: 18.75 USD on 2026-12-05
     total:
       amount: 142.65
       currency: USD
     wrong:
-      - document: purchases/grow-light.md
+      - document: purchases/2025-11-20-grow-light.md
         because: It was bought in 2025.
-      - document: purchases/soil-moisture-meter.md
+      - document: purchases/2025-06-14-soil-moisture-meter.md
         because: It was bought in 2025.
-      - document: quotes/cold-frame-from-a-carpenter.md
+      - document: quotes/2026-12-12-cold-frame-from-a-carpenter.md
         because: It is an offer. Nothing is bought.
-      - document: quotes/planter-boxes-from-a-carpenter.md
+      - document: quotes/2026-02-27-planter-boxes-from-a-carpenter.md
         because: It is an offer that was refused.
 
   - id: project-4
@@ -71,23 +71,23 @@ questions:
         because: tag herbs
       - document: notes/what-basil-needs.md
         because: tag herbs
-      - document: quotes/planter-boxes-from-a-carpenter.md
+      - document: quotes/2026-02-27-planter-boxes-from-a-carpenter.md
         because: tag herbs
-      - document: purchases/planter-boxes.md
+      - document: purchases/2026-03-07-planter-boxes.md
         because: tag herbs
-      - document: purchases/seeds-for-spring.md
+      - document: purchases/2026-12-05-seeds-for-spring.md
         because: tag herbs
-      - document: results/basil-from-the-supermarket.md
+      - document: results/2026-08-20-basil-from-the-supermarket.md
         because: tag herbs
 
   - id: project-5
     question: What came out of the plans that are finished?
     means: Type result, about names a plan whose progress is done.
     answer:
-      - document: results/watering-in-summer.md
+      - document: results/2026-09-05-watering-in-summer.md
         because: belongs to plans/watering-with-a-timer.md, which is done
-      - document: results/tomato-harvest.md
+      - document: results/2026-10-03-tomato-harvest.md
         because: belongs to plans/tomatoes-in-2026.md, which is done
     wrong:
-      - document: results/basil-from-the-supermarket.md
+      - document: results/2026-08-20-basil-from-the-supermarket.md
         because: It belongs to no plan.

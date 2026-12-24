@@ -5,7 +5,7 @@ date: 2026-04-14
 kind: measurement
 about: /guides/replace-the-battery.md
 tags: [hardware, battery]
-resource: battery-life-in-the-first-year.pdf
+resource: 2026-04-14-battery-life-in-the-first-year.pdf
 ---
 
 # Battery life in the first year
@@ -13,7 +13,7 @@ resource: battery-life-in-the-first-year.pdf
 *Made-up example. The Example Rain Gauge does not exist.*
 
 The report itself is the PDF beside this note:
-[battery-life-in-the-first-year.pdf](battery-life-in-the-first-year.pdf).
+[2026-04-14-battery-life-in-the-first-year.pdf](2026-04-14-battery-life-in-the-first-year.pdf).
 
 In short: a battery lasted 143 days in summer and 96 days in winter. How to
 change it: [Replace the battery](../guides/replace-the-battery.md).

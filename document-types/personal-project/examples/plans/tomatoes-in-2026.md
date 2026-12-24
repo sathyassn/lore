@@ -11,7 +11,7 @@ tags: [tomatoes]
 
 *Made-up example. This garden does not exist.*
 
-- [x] Buy two [planter boxes](../purchases/planter-boxes.md)
+- [x] Buy two [planter boxes](../purchases/2026-03-07-planter-boxes.md)
 - [x] Sow three kinds in March
 - [x] Put six plants outside after the middle of May
 - [x] Weigh the harvest

@@ -10,5 +10,5 @@ kind: assessment
 
 *Made-up example. All facts are invented.*
 
-The tax office accepted the [return for 2025](return-for-2025.md) and paid
-210.00 USD back.
+The tax office accepted the [return for 2025](2026-03-28-return-for-2025.md) and
+paid 210.00 USD back.

@@ -28,6 +28,10 @@ on every document. This table shows the rest.
 - `ends` is the last day of the guarantee on a purchase, and the last day of the
   offer on a quote.
 - `rating` is one of the words good, mixed or poor.
+- **Names of files.** Quotes, purchases and results begin with their day, for
+  example `2026-04-12-watering-timer.md`. Ideas, plans and notes have a plain name,
+  for example `keep-bees.md`. The `date` in the labels at the top (the frontmatter)
+  counts; the name only helps to find the document.
 
 ## Which type is right?
 

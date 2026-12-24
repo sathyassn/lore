@@ -43,6 +43,11 @@ stand on every document. This table shows the rest.
   dates.
 - A contract without `ends` runs until somebody cancels it. When that has
   happened, add `ends`.
+- **Names of files.** Bills, health papers and tax papers begin with their day, for
+  example `2026-12-08-electricity.md`. Statements begin with their month, for
+  example `2026-11-bank.md`. Contracts, insurances and identity papers have a plain
+  name, for example `gym.md`. The `date` in the labels at the top (the frontmatter)
+  counts; the name only helps to find the document.
 
 ## Which type is right?
 

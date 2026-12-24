@@ -15,6 +15,6 @@ tags: [watering]
 This plan carries out the idea
 [Water the balcony with a timer](../ideas/water-the-balcony-with-a-timer.md).
 
-- [x] Buy the [timer](../purchases/watering-timer.md)
+- [x] Buy the [timer](../purchases/2026-04-12-watering-timer.md)
 - [x] Lay the hose
 - [x] Try it for one week while somebody is at home

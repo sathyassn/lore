@@ -26,6 +26,10 @@ on every document. This table shows the rest.
   against something, such as "No phone app", is `stable` too.
 - A guide without `last_reviewed` has no recorded check. Somebody may still have
   checked it.
+- **Names of files.** A report begins with its day, for example
+  `2026-11-12-restore-test.md`. All other types have a plain name, for example
+  `replace-the-battery.md`. The `date` in the labels at the top (the frontmatter)
+  counts; the name only helps to find the document.
 
 ## Which type is right?
 

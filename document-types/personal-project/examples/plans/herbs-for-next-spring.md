@@ -11,7 +11,7 @@ tags: [herbs]
 
 *Made-up example. This garden does not exist.*
 
-- [x] Buy [seeds](../purchases/seeds-for-spring.md)
+- [x] Buy [seeds](../purchases/2026-12-05-seeds-for-spring.md)
 - [ ] Sow basil and chives indoors in February
 - [ ] Put the pots outside in April
 

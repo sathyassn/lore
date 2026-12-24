@@ -62,9 +62,9 @@ questions:
         because: tag storage
       - document: references/columns-of-the-readings-table.md
         because: tag storage
-      - document: reports/restore-test-in-november.md
+      - document: reports/2026-11-12-restore-test.md
         because: tag storage
-      - document: reports/readings-missing-in-july.md
+      - document: reports/2026-07-21-readings-missing.md
         because: tag storage, because the station stores only its last reading
       - document: faults/station-keeps-only-one-reading.md
         because: tag storage

@@ -3,7 +3,7 @@ type: fault
 title: The station keeps only one reading
 date: 2026-07-22
 progress: open
-about: /reports/readings-missing-in-july.md
+about: /reports/2026-07-21-readings-missing.md
 tags: [hardware, network, storage]
 ---
 
@@ -13,7 +13,7 @@ tags: [hardware, network, storage]
 
 - **What is wrong.** Without a connection the station overwrites its last
   reading. All earlier ones are lost, as in
-  [July](../reports/readings-missing-in-july.md).
+  [July](../reports/2026-07-21-readings-missing.md).
 - **How to see it.** Switch the router off for one hour. Afterwards only one
   reading arrives.
 - **Until it is repaired.** Leave the router on.
