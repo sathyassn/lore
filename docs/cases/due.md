@@ -13,7 +13,7 @@
 | due-4 | The matter is done or dropped | Not shown: progress done or dropped, status deprecated. | `A bill with progress: done is not listed.` | open: not built |
 | due-5 | A replaced document | Not shown. | `insurance/car.md is replaced; car-from-2028.md counts.` | open: not built |
 | due-6 | One document has two dates in the time asked | Each date is a line of its own. | `Car insurance: cancel by 28 Feb 2027 / Car insurance: ends 31 Mar 2027` | open: not built |
-| due-7 | --within is not understood | Stops. | `--within "3 months": write 90d, 12w or 3m.` | open: not built |
+| due-7 | --within is not understood | Stops, exit 2. | `--within "3 months": write 90d, 12w or 3m.` | open: not built |
 | due-8 | A date in a document does not exist | The other documents are shown, the file is named, exit 2. | `Not read: insurance/home.md:5 (ends "2027-02-30").` | open: not built |
 | due-9 | Which day is today | The day in UTC, the same on every computer. --as-of asks for another day. | `as of 24 Dec 2026` | open: not built |
 | due-10 | Papers lie in the inbox for more than 7 days | Named at the end. | `In the inbox for more than 7 days: scan-0390.pdf (12 days).` | open: not built |

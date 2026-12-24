@@ -15,7 +15,7 @@ All cases wait for the new settings. Some may hold on main already. They stay op
 | privacy-3 | An address, a home path or a private network address | Reported by kind. In the two personal sets the kinds address and home path are off. | `stops   guides/setup.md:12: path (linux-home-path)` | open: settings |
 | privacy-4 | A report that is not a fault | Allowed by one line in lore.yaml that names file and kind. No mark inside the document. | `privacy: allow: [{file: guides/setup.md, kind: email-address}]` | open: settings |
 | privacy-5 | PDFs, pictures and other files | Not read, and the count is said every time. Silence would look like a clean result. | `Not read: 6 files that are not Markdown.` | open: settings |
-| privacy-6 | A file that is not UTF-8 or too large | Reported, not searched. | `notes/old-letter.md: not UTF-8, not searched.` | open: settings |
+| privacy-6 | A file that is not UTF-8 or too large | Reported, not searched. Exit 2, as with privacy-12. | `notes/old-letter.md: not UTF-8, not searched.` | open: settings |
 | privacy-7 | A taken-over folder | Private data stops from the first day, also with enforce: list. Old findings are shown by adopt in its first step. | `stops   docs/plan/servers.md:7: network (rfc1918-ip)` | open: settings |
 | privacy-8 | Older versions in the Git history | Not searched. CodeFlow's secret scan does that. | `Only the files as they are now were read.` | open: settings |
 | privacy-9 | No lore.yaml | Works without settings: every Markdown file below the folder is read. | `9 documents read (no lore.yaml).` | open: settings |
