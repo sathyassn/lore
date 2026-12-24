@@ -1,6 +1,11 @@
 # Document types for personal affairs.
 # This is the only settings file of the set. Add your own types, labels and tags
 # here; ../README.md shows how. No program reads this file yet.
+#
+# folder is the one folder for new documents of a type. also_in may name older
+# folders where documents of that type still lie; no type of this set has it.
+# replaced_by may stand on every document and is never required. It names the
+# document that has taken the place of this one.
 
 set: personal-affairs
 
@@ -39,6 +44,9 @@ labels:
   cancel_by:
     form: date
     meaning: The last day on which you can cancel, so that it does not go on after its end.
+  replaced_by:
+    form: path
+    meaning: The document that has taken the place of this one.
   provider:
     form: text
     meaning: The company, shop, practice or person that the thing or service comes from.
@@ -64,7 +72,7 @@ labels:
 
 # Every type may also carry these labels. With year, any paper can be marked as
 # needed for a tax return; it keeps its type.
-always_optional: [tags, resource, year]
+always_optional: [tags, resource, replaced_by, year]
 
 # The tags in use. Look here before you make a new one, and add the new one here.
 tag_list:

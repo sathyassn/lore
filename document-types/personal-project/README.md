@@ -9,8 +9,8 @@ labels, is in the [overview of all sets](../README.md).
 
 ## Labels of each type
 
-Every document needs `type`, `title` and `date`. `tags` and `resource` may stand
-on every document. This table shows the rest.
+Every document needs `type`, `title` and `date`. `tags`, `resource` and
+`replaced_by` may stand on every document. This table shows the rest.
 
 | Type | Folder | Also needed | May have | Allowed words |
 |---|---|---|---|---|

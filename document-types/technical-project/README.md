@@ -10,15 +10,15 @@ labels, is in the [overview of all sets](../README.md).
 
 ## Labels of each type
 
-Every document needs `type`, `title` and `date`. `tags` and `resource` may stand
-on every document. This table shows the rest.
+Every document needs `type`, `title` and `date`. `tags`, `resource` and
+`replaced_by` may stand on every document. This table shows the rest.
 
 | Type | Folder | Also needed | May have | Allowed words |
 |---|---|---|---|---|
-| `decision` | `decisions/` | `status` | `replaced_by` | `status`: `draft`, `stable`, `deprecated` |
-| `guide` | `guides/` | `status` | `last_reviewed`, `audience`, `replaced_by` | `status`: `draft`, `stable`, `deprecated` |
+| `decision` | `decisions/` | `status` | | `status`: `draft`, `stable`, `deprecated` |
+| `guide` | `guides/` | `status` | `last_reviewed`, `audience` | `status`: `draft`, `stable`, `deprecated` |
 | `plan` | `plans/` | `progress` | `ends`, `about` | `progress`: `open`, `active`, `done`, `dropped` |
-| `reference` | `references/` | `status` | `version`, `last_reviewed`, `replaced_by` | `status`: `draft`, `stable`, `deprecated` |
+| `reference` | `references/` | `status` | `version`, `last_reviewed` | `status`: `draft`, `stable`, `deprecated` |
 | `report` | `reports/` | `kind` | `about` | `kind`: `incident`, `measurement`, `review`, `test` |
 | `fault` | `faults/` | `progress` | `about` | `progress`: `open`, `active`, `done`, `dropped` |
 
@@ -26,6 +26,8 @@ on every document. This table shows the rest.
   against something, such as "No phone app", is `stable` too.
 - A guide without `last_reviewed` has no recorded check. Somebody may still have
   checked it.
+- New guides go into `guides/`. The settings file also names `runbooks/` as an older
+  place of guides, with `also_in`. Delete that line if you have no such folder.
 - **Names of files.** A report begins with its day, for example
   `2026-11-12-restore-test.md`. All other types have a plain name, for example
   `replace-the-battery.md`. The `date` in the labels at the top (the frontmatter)

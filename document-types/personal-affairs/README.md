@@ -15,8 +15,8 @@ example on a bank statement.
 
 ## Labels of each type
 
-Every document needs `type`, `title` and `date`. `tags`, `resource` and `year` may
-stand on every document. This table shows the rest.
+Every document needs `type`, `title` and `date`. `tags`, `resource`, `replaced_by`
+and `year` may stand on every document. This table shows the rest.
 
 | Type | Folder | Also needed | May have | Allowed words |
 |---|---|---|---|---|

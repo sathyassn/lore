@@ -52,6 +52,9 @@ Rules for all sets:
   "none" or "unknown".
 - The type in the document decides, not the folder. The folders are a suggestion
   that keeps things tidy.
+- `replaced_by` may stand on a document of any type, and none requires it. It names
+  the document that has taken the place of this one, for example the new insurance
+  on the old one.
 - One document has one type. It comes from what the document is, not from what you
   use it for. A bill that you need for the tax return stays a bill.
 - Use `tags` for everything else that the document is about.
@@ -67,6 +70,19 @@ Rules for all sets:
   to find the document.
 - Do not call a document `index.md` or `log.md`. The format below keeps these two
   names for lists.
+
+## Folders
+
+- **One folder for each type is the default.** The settings file names it with
+  `folder`, for example `guides` for the type `guide`. New documents go there.
+- **`also_in` names older places.** If documents of a type already lie in another
+  folder, they can stay there, and `also_in` says where. The technical set shows it
+  at the type `guide`: `also_in: [runbooks]`. Most types do not need it.
+- **A matter may have its own folder** instead, for example `car/` for the
+  insurance and the bills of one car. The type still stands in each document.
+
+No program reads `folder` or `also_in` yet. They tell people where to put a
+document and where to look for it.
 
 ## All labels
 
@@ -87,7 +103,7 @@ set does not use it.
 | `cancel_by` | date | The last day on which you can cancel, so that it does not go on after its end. | - | - | yes |
 | `last_reviewed` | date | The last day for which a check is recorded that the text is still right. | yes | - | - |
 | `about` | path | The one other document that this one belongs to. | yes | yes | - |
-| `replaced_by` | path | The document that has taken the place of this one. | yes | - | - |
+| `replaced_by` | path | The document that has taken the place of this one. | yes | yes | yes |
 | `provider` | text | The company, shop, practice or person that the thing or service comes from. | - | yes | yes |
 | `amount` | number | The sum of money, without a currency sign, with a point before the cents. | - | yes | yes |
 | `currency` | word | The currency of the amount as three capital letters, for example USD. | - | yes | yes |

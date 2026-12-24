@@ -1,6 +1,11 @@
 # Document types for a personal project.
 # This is the only settings file of the set. Add your own types, labels and tags
 # here; ../README.md shows how. No program reads this file yet.
+#
+# folder is the one folder for new documents of a type. also_in may name older
+# folders where documents of that type still lie; no type of this set has it.
+# replaced_by may stand on every document and is never required. It names the
+# document that has taken the place of this one.
 
 set: personal-project
 
@@ -36,6 +41,9 @@ labels:
   about:
     form: path
     meaning: The one other document that this one belongs to.
+  replaced_by:
+    form: path
+    meaning: The document that has taken the place of this one.
   provider:
     form: text
     meaning: The company, shop, practice or person that the thing or service comes from.
@@ -57,7 +65,7 @@ labels:
     meaning: The PDF, photo or other file that this note describes. It lies beside the note.
 
 # Every type may also carry these labels.
-always_optional: [tags, resource]
+always_optional: [tags, resource, replaced_by]
 
 # The tags in use. Look here before you make a new one, and add the new one here.
 tag_list:
