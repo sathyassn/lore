@@ -1,0 +1,11 @@
+id = "ADR-0005"
+uid = "cbd84012-6838-4a64-950d-332df0d2f997"
+kind = "ADR"
+title = "One settings file with types, and the names of its keys"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-25T21:11:41Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
