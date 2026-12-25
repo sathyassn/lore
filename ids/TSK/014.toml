@@ -1,0 +1,11 @@
+id = "TSK-014"
+uid = "2c59de74-65c0-4994-86b7-c4c95f646005"
+kind = "TSK"
+title = "Build the release files with checksums"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-25T21:12:10Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
