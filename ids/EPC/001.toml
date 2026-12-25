@@ -1,0 +1,11 @@
+id = "EPC-001"
+uid = "bcf1d822-3d89-417a-99cd-d526e12eb020"
+kind = "EPC"
+title = "Lore 0.1.0: label, find and move documents"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-25T21:11:32Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
