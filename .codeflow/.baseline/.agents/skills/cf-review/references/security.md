@@ -117,12 +117,11 @@ SecurityFinding {
 }
 
 // Unified cf-review / cf-reviewer verdict integration:
-// SecurityFinding fields extend `findings[]` and `attack_log` inside the
-// unified `cf-reviewer` verdict block (never a separate conflicting schema).
+// Include SecurityFinding metadata and the attack log in the cf-review verdict.
 // SecurityVerdict below is the structured JSON adapter projection used by the
 // unattended `pipeline.workflow.js` `security` stage. Its `findings` are
 // strings, one per SecurityFinding, so the pipeline's single gate schema
-// holds; the full SecurityFinding[] objects live in the `cf-reviewer` block.
+// holds; the full SecurityFinding entries live in the cf-review verdict.
 SecurityVerdict {
   verdict:           approved | changes_requested
   attack_log:        string[]   // non-empty; assume-breach attempts made, and why each failed
@@ -145,7 +144,7 @@ Set `verdict` from the finding enums and gate state, never from prose:
   triaged (accepted only with recorded justification or revisit event).
 - Low / Info map to `minor` advisory findings (with disposition).
 - `approved` is legal only when every non-deferred criterion is verified on
-  this head, all required gates and mandatory deterministic scanner floors
+  this head or settled as `cf-review` says, all required gates and mandatory deterministic scanner floors
   pass, zero blocking findings remain, and `attack_log` is non-empty recording
   the assume-breach attempts actually made and why each failed. Anything less
   is `changes_requested`.
