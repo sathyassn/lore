@@ -1,0 +1,11 @@
+id = "TSK-011"
+uid = "01cd363b-b450-4dc3-bc65-9202420a670e"
+kind = "TSK"
+title = "Put, replace, adopt, the style check and check --fix"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-25T21:11:56Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
