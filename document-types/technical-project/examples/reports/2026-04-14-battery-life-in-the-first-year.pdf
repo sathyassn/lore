@@ -1,0 +1,51 @@
+%PDF-1.5
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length  335 >>
+stream
+BT
+/F1 20 Tf
+72 700 Td
+(MADE-UP EXAMPLE - NOT A REAL REPORT) Tj
+/F1 16 Tf
+0 -48 Td
+(Battery life in the first year) Tj
+/F1 12 Tf
+0 -30 Td
+(Example Rain Gauge, 14 April 2026) Tj
+0 -30 Td
+(Summer: one battery lasted 143 days.) Tj
+0 -20 Td
+(Winter: one battery lasted 96 days.) Tj
+0 -20 Td
+(One reading was sent every ten minutes.) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /XRef /Size 7 /W [1 2 1] /Root 1 0 R /Filter /ASCIIHexDecode /Length 78 >>
+stream
+00 0000 FF
+01 0009 00
+01 003A 00
+01 0073 00
+01 00F1 00
+01 0273 00
+01 02B9 00
+>
+endstream
+endobj
+startxref
+697
+%%EOF

@@ -3,7 +3,7 @@ id: ADR-0003
 uid: 8393bddd-94a1-4f87-b8b0-d6142068bb11
 title: Rust workspace and parser dependencies for lore check
 date: 2026-12-21
-status: proposed
+status: accepted
 superseded_by: null
 architecture_impact: fills the overview and the core area in architecture.md with the two crates and their boundary
 ---
@@ -30,12 +30,14 @@ replaces a parser that is easy to get subtly wrong: `pulldown-cmark` 0.13
 `serde_json` 1 (config input and canonical, key-sorted report output) and
 `sha2` 0.11 (path redaction). Globs and dates are small enough to write in
 the crate. `Cargo.lock` is committed, and the test
-`dependency_set_is_the_reviewed_one` lists every locked package, so a new
-dependency fails the build until it is reviewed.
+`dependency_set_is_the_reviewed_one` lists every locked package. A new
+dependency fails this test, and with it the full gate, until it is reviewed.
+The build itself does not check the list.
 
 ## Consequences
 
-- The tool builds to one static binary with no runtime services.
+- The tool builds to one binary with no runtime services. The build does not
+  ask for static linking, so the binary may use libraries of the system.
 - Every locked package is pure Rust; none performs I/O on its own.
 - Glob syntax is lore's own documented subset, not gitignore or globset.
 - A dependency change now means editing the allowlist test and this record's

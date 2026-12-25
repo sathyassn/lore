@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="420" viewBox="0 0 360 420" role="img" aria-label="Drawing of a made-up bill for a car repair">
+  <rect width="360" height="420" fill="#5f6f7a"/>
+  <rect x="50" y="30" width="260" height="360" fill="#ffffff"/>
+  <g font-family="monospace" font-size="14" fill="#222222">
+    <text x="70" y="65" font-size="16" font-weight="bold">MADE-UP EXAMPLE</text>
+    <text x="70" y="88">not a real bill</text>
+    <text x="70" y="130">Example Garage</text>
+    <text x="70" y="152">2026-11-17</text>
+    <text x="70" y="200">Brake pads, front</text>
+    <text x="70" y="222">USD 412.00</text>
+    <text x="70" y="270">Total USD 412.00</text>
+    <text x="70" y="318">Pay by 2026-12-01</text>
+  </g>
+</svg>

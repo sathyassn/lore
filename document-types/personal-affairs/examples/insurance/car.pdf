@@ -1,0 +1,51 @@
+%PDF-1.5
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length  308 >>
+stream
+BT
+/F1 20 Tf
+72 700 Td
+(MADE-UP EXAMPLE - NOT A REAL POLICY) Tj
+/F1 16 Tf
+0 -48 Td
+(Car insurance) Tj
+/F1 12 Tf
+0 -30 Td
+(Example Insurance, 1 April 2026) Tj
+0 -30 Td
+(Insured from 1 April 2026 to 31 March 2027.) Tj
+0 -20 Td
+(Price: 480.00 USD a year.) Tj
+0 -20 Td
+(Own share of a repair: 300.00 USD.) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /XRef /Size 7 /W [1 2 1] /Root 1 0 R /Filter /ASCIIHexDecode /Length 78 >>
+stream
+00 0000 FF
+01 0009 00
+01 003A 00
+01 0073 00
+01 00F1 00
+01 0258 00
+01 029E 00
+>
+endstream
+endobj
+startxref
+670
+%%EOF

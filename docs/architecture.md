@@ -29,6 +29,13 @@ starts no process; only `lore-cli`'s `lore index --output`/`--manifest` path
 writes generated output files, and `crates/lore-cli/tests/standalone.rs`
 enforces these boundaries and the dependency set.
 
+`document-types/` holds three ready sets of document types as plain files:
+settings in YAML, pages, made-up example documents, and questions with their
+answers. No crate reads this folder. The settings are separate from `lore.json`,
+which refuses keys it does not know, because it is not decided whether Lore or
+another program will use them. The reasons are in
+[`document-types/README.md`](../document-types/README.md#what-was-decided-and-why).
+
 ## Areas
 
 <!-- One subsection per entry in project.toml areas[]. For each: its

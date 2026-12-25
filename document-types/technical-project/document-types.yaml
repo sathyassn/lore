@@ -1,0 +1,139 @@
+# Document types for a technical project.
+# This is the only settings file of the set. Add your own types, labels and tags
+# here; ../README.md shows how. No program reads this file yet.
+#
+# folder is the one folder for new documents of a type. also_in may name older
+# folders where documents of that type still lie; here the type guide has it.
+# replaced_by may stand on every document and is never required. It names the
+# document that has taken the place of this one.
+
+set: technical-project
+
+# Every label that a document of this set may carry.
+# A label has the same name, form and meaning in all three sets.
+labels:
+  type:
+    form: word
+    meaning: What kind of document this is. One of the types below.
+  title:
+    form: text
+    meaning: The name a person would call the document by.
+  date:
+    form: date
+    meaning: The day the document was decided, written, bought, signed or issued.
+  status:
+    form: word
+    meaning: The life of the document itself, whether one can rely on it now.
+    words:
+      draft: Still being written or discussed. Do not rely on it yet.
+      stable: Finished and current. It holds or is in use.
+      deprecated: No longer current. It is kept only to look back.
+  progress:
+    form: word
+    meaning: How far the matter is that the document is about.
+    words:
+      open: Somebody still has to act, for example pay, decide, repair or begin.
+      active: Somebody is working on it now.
+      done: Finished, for example paid, handed in, repaired or carried out.
+      dropped: Given up or decided against.
+  kind:
+    form: word
+    meaning: A finer division within one type. The allowed words stand at the type.
+  tags:
+    form: list of words
+    meaning: What the document is about, across all types. The words stand in tag_list.
+  ends:
+    form: date
+    meaning: The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished.
+  last_reviewed:
+    form: date
+    meaning: The last day for which a check is recorded that the text is still right.
+  about:
+    form: path
+    meaning: The one other document that this one belongs to.
+  replaced_by:
+    form: path
+    meaning: The document that has taken the place of this one.
+  audience:
+    form: word
+    meaning: For whom the text is written.
+    words:
+      user: Uses the product.
+      operator: Keeps the product running.
+      developer: Changes the product.
+  version:
+    form: text
+    meaning: The version of the thing that the document describes. Write it in quotes.
+  resource:
+    form: path
+    meaning: The PDF, photo or other file that this note describes. It lies beside the note.
+
+# Every type may also carry these labels.
+always_optional: [tags, resource, replaced_by]
+
+# The tags in use. Look here before you make a new one, and add the new one here.
+tag_list:
+  backup: Copies of the readings and how to get them back.
+  battery: The battery and how long it lasts.
+  hardware: The station itself and its parts.
+  mobile-app: An app for the phone.
+  network: Sending readings, and the connection.
+  operation: Keeping the system running from day to day.
+  storage: Where and how readings are kept, in the station and in the database.
+  website: The page in the browser.
+
+types:
+  decision:
+    folder: decisions
+    purpose: Records what was decided and why, so that nobody has to decide it again.
+    differs: A decision says what holds and why; a plan says what will be done and by when.
+    required: [type, title, date, status]
+    optional: []
+    allowed:
+      status: [draft, stable, deprecated]
+
+  guide:
+    folder: guides
+    also_in: [runbooks]
+    purpose: Leads a person step by step to a result.
+    differs: You follow a guide from top to bottom; you look one thing up in a reference.
+    required: [type, title, date, status]
+    optional: [last_reviewed, audience]
+    allowed:
+      status: [draft, stable, deprecated]
+
+  plan:
+    folder: plans
+    purpose: Says what will be done, in which steps and by when.
+    differs: A plan looks ahead and can still change; a report says what has happened.
+    required: [type, title, date, progress]
+    optional: [ends, about]
+    allowed:
+      progress: [open, active, done, dropped]
+
+  reference:
+    folder: references
+    purpose: Holds facts to look up, such as settings, fields or limits.
+    differs: A reference is kept up to date; a report stays as it was on its date.
+    required: [type, title, date, status]
+    optional: [version, last_reviewed]
+    allowed:
+      status: [draft, stable, deprecated]
+
+  report:
+    folder: reports
+    purpose: Says what happened or what was measured, on one date.
+    differs: A report gives the findings; what follows from them is a decision or a plan.
+    required: [type, title, date, kind]
+    optional: [about]
+    allowed:
+      kind: [incident, measurement, review, test]
+
+  fault:
+    folder: faults
+    purpose: Says what does not work, and whether it is repaired.
+    differs: A fault stays open until it is repaired; an incident report tells afterwards what happened.
+    required: [type, title, date, progress]
+    optional: [about]
+    allowed:
+      progress: [open, active, done, dropped]
