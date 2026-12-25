@@ -1,0 +1,11 @@
+id = "ADR-0006"
+uid = "0d5c6d22-7e2b-477d-b3a3-cb66f9163309"
+kind = "ADR"
+title = "Lore changes documents through one writing crate"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-25T21:11:46Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
