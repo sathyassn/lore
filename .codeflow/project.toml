@@ -6,7 +6,13 @@ permission_preset = "acceptEdits"
 policy_armed = true
 product_one_liner = "lore"
 release_rules = 1
-scaffold_version = "4.1.0"
+scaffold_version = "4.2.0"
 schema_version = 1
 stack = "rust"
 tier = "standard"
+
+[scaffold_sha256]
+aarch64-apple-darwin = "d4c3a260cd5bd6aa959e5d74d6966129ef8783d0da3477cd11402bccb0661ace"
+version = "4.2.0"
+x86_64-apple-darwin = "d1f1493d724fd1444dd88d725931a6e3ea4ac9a8f713a826ea5974999341acae"
+x86_64-unknown-linux-gnu = "b11766e34baba876c45db082bf43799c57b8160f23c775829981f1044c3d35c0"
