@@ -155,15 +155,13 @@ evidence returns to its owning stage for repair and proportional re-verification
 - review concern -> the affected producer, then the finder's delta
   confirmation the discipline rules' "Review verdicts" states;
 - documentation or PR evidence gap -> `cf-ship` or the standalone docs owner;
-- deterministic gate failure -> fix or honor the gate, never bypass it;
+- deterministic gate failure -> the discipline rules' "When a check fails or
+  an issue turns up";
 - unavailable required capability -> bounded recovery, then an explicit
   limitation or reduced-assurance outcome.
 
-Do not restart the entire lifecycle when only one stage failed. Rework
-continues while repairs produce relevant evidence, each repeat with a changed
-hypothesis or new evidence; diagnose a stalled mechanism, an invalid
-assumption or a materially changed scope, then surface a genuine external
-dependency or operator-owned choice with options and a recommendation.
+Do not restart the entire lifecycle when only one stage failed. Rework follows
+"Review verdicts" and "Navigate blockers" in the discipline rules.
 
 ## Evidence, safety, and closeout
 
@@ -192,3 +190,20 @@ PR or backup push is not publication or protected-merge authority. Follow the
 PR to its readiness report; `autonomy.md` says which merges the primary takes
 and which stay with a human. After a landing, clean up as the worktree rules'
 "Cleanup" section states.
+
+## Claude execution
+
+Read this before dispatching work or requesting review in Claude Code.
+
+- Keep orchestration in the active primary session. Use `Explore` for broad
+  searches and native subagents for bounded routine work. Give parallel
+  branches separate worktrees and explicit file ownership. Bound fan-out by
+  memory and CPU and batch landings with one candidate per line.
+- Use the other lineage for independent review and apply the security lens
+  on its trigger. For same-family fallback, run `cf-reviewer` in the
+  foreground (`run_in_background: false`) and collect the verdict before
+  ending the turn.
+- For unattended, batch or parallel pipeline runs, set `args.stages` and
+  `args.models` in `.claude/workflows/pipeline.workflow.js`. This
+  single-vendor workflow does not substitute for the interactive duo.
+  `codeflow update` merges managed workflow changes with local edits.

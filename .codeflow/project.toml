@@ -10,6 +10,7 @@ scaffold_version = "4.2.0"
 schema_version = 1
 stack = "rust"
 tier = "standard"
+work_records_baseline = "cbda097a263b0009bcd425698882d8e80f458c9f"
 
 [scaffold_sha256]
 aarch64-apple-darwin = "d4c3a260cd5bd6aa959e5d74d6966129ef8783d0da3477cd11402bccb0661ace"
