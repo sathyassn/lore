@@ -732,33 +732,46 @@ fn privacy_2_the_next_step_names_the_settings_in_use() {
     let root = TempDir::new("privacy-2-settings");
     write(&root, "My Docs/a.md", "on 10.1.2.3\n");
     write(&root, "scan.yaml", "types: {note: {}}\n");
-    let docs = root.join("My Docs");
-    let (docs, scan) = (docs.to_str().unwrap(), root.join("scan.yaml"));
-    let scan = scan.to_str().unwrap();
+    // Relative names: Lore hides the user name in the path of a home folder,
+    // and the scratch folder may lie in one.
+    let (docs, scan) = ("My Docs", "scan.yaml");
+    let lore = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        common::Output {
+            code: out.status.code().unwrap(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stdout_bytes: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    };
     let found = "a.md:1: network (rfc1918-ip). Remove it, or";
     let by_config = format!("stops   {found} allow it under privacy in {scan}.");
-    let out = lore(["privacy", docs, "--config", scan]);
+    let out = lore(&["privacy", docs, "--config", scan]);
     assert_eq!((out.code, stops(&out.stdout)), (1, vec![by_config.clone()]));
     // lore check reads the same file.
-    let out = lore(["check", docs, "--config", scan]);
+    let out = lore(&["check", docs, "--config", scan]);
     assert_eq!((out.code, stops(&out.stdout)), (1, vec![by_config]));
-    let out = lore(["privacy", docs]);
+    let out = lore(&["privacy", docs]);
     let without = "create lore.yaml with at least one type in the searched folder and add the \
                    exception there under privacy.";
     assert_eq!(stops(&out.stdout), [format!("stops   {found} {without}")]);
-    let json = lore(["privacy", docs, "--format", "json"]).stdout;
+    let json = lore(&["privacy", docs, "--format", "json"]).stdout;
     assert!(json.contains(without), "{json}");
     // The named step works in each case.
     let allow = "types: {note: {}}\nprivacy: {allow: [{file: a.md, kind: rfc1918-ip}]}\n";
     write(&root, "scan.yaml", allow);
-    let out = lore(["privacy", docs, "--config", scan]);
+    let out = lore(&["privacy", docs, "--config", scan]);
     assert_eq!(out.code, 0, "{}", out.stdout);
     let said = format!("0 found, 1 allowed by {scan}\n");
     assert!(out.stdout.contains(&said), "{}", out.stdout);
     write(&root, "My Docs/lore.yaml", allow);
-    assert_eq!(lore(["privacy", docs]).code, 0);
+    assert_eq!(lore(&["privacy", docs]).code, 0);
     write(&root, "scan.yaml", "types: {note: {}}\nmax_file_bytes: 5\n");
-    let out = lore(["privacy", docs, "--config", scan]);
+    let out = lore(&["privacy", docs, "--config", scan]);
     let raise = format!("Raise max_file_bytes in {scan}.");
     assert!(out.stdout.contains(&raise), "{}", out.stdout);
 }
