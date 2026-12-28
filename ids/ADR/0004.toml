@@ -1,0 +1,11 @@
+id = "ADR-0004"
+uid = "8205fdb6-f6ff-46dc-8430-0437842dd8f5"
+kind = "ADR"
+title = "rustix for open folders and for exchanging two files"
+issuer = "admit:26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-28T17:17:03Z"
+target = "none"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
