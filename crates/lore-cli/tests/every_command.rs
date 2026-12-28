@@ -1,0 +1,538 @@
+//! What holds for all commands alike: settings behind a link out of the
+//! collection, and the record of a run that stopped. The numbers in the names
+//! are those of the list of rules.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use common::{outside, record, snapshot, write, Outside};
+use serde_json::json;
+
+const SETTINGS: &str = "\
+checks: {orphans: off}
+labels:
+  type: {form: word}
+  title: {form: text}
+  date: {form: date}
+  resource: {form: path}
+  replaced_by: {form: path}
+always_optional: [resource, replaced_by]
+types:
+  note: {folder: notes, required: [type, title, date]}
+";
+const NOTE: &str = "---\ntype: note\ntitle: A\ndate: 2026-06-01\n---\n\n# A\n";
+const RECORD: &str = ".lore-unfinished.json";
+const MOVE: &str = "lore move notes/a.md notes/b.md --write";
+
+/// A call of each command that works in the folder of [`collection`].
+const CALLS: [&[&str]; 12] = [
+    &["check"],
+    &["index"],
+    &["find", "a"],
+    &["due"],
+    &["privacy"],
+    &["set", "notes/a.md", "title=B", "--write"],
+    &["new", "note", "B", "--write"],
+    &["move", "notes/a.md", "notes/c.md", "--write"],
+    &["init", "--set", "personal-affairs", "--write"],
+    &["adopt", "--write"],
+    &[
+        "put",
+        "../other/scan.pdf",
+        "--type=note",
+        "--name=b",
+        "--write",
+    ],
+    &[
+        "replace",
+        "notes/a.md",
+        "../other/scan.pdf",
+        "--name=b",
+        "--write",
+    ],
+];
+
+/// The commands that write documents.
+const WRITING: [&str; 7] = ["set", "new", "move", "init", "adopt", "put", "replace"];
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn lore_in(folder: &Path, args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .expect("lore runs");
+    Run {
+        code: out.status.code().expect("an exit code"),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// The folder `docs` with one note, and a folder with a scan beside it.
+fn collection(name: &str) -> Outside {
+    let top = outside(name);
+    write(&top, "docs/lore.yaml", SETTINGS);
+    write(&top, "docs/notes/a.md", NOTE);
+    write(&top, "other/scan.pdf", "scan");
+    top
+}
+
+/// The call in [`CALLS`] of the command `name`.
+fn call_of(name: &str) -> &'static [&'static str] {
+    CALLS.iter().find(|call| call[0] == name).expect("a call")
+}
+
+#[test]
+fn every_call_works_without_a_link_and_a_record() {
+    for call in CALLS {
+        let top = collection(&format!("calls-{}", call[0]));
+        let out = lore_in(&top.join("docs"), call);
+        assert_eq!((out.code, &*out.stderr), (0, ""), "{call:?}");
+    }
+}
+
+/// The message names a missing file in plain words, not in those of Rust.
+#[test]
+fn g4_a_path_that_does_not_exist_is_named_in_plain_words() {
+    let top = collection("missing-path");
+    let calls: [&[&str]; 16] = [
+        &["move", "gone.md", "new.md"],
+        &["put", "gone.pdf", "--type", "note", "--name", "b"],
+        &["replace", "gone.md", "notes/a.md"],
+        &["check", "--fix", "gone"],
+        &["check", "--changed", "notes/a.md", "--config", "gone.yaml"],
+        &["check", "gone"],
+        &["check", "gone", "--config", "lore.yaml"],
+        &["check", "--config", "gone.yaml"],
+        &["index", "gone"],
+        &["find", "a", "--folder", "gone"],
+        &["due", "--folder", "gone"],
+        &["privacy", "gone"],
+        &["set", "gone.md", "title=B"],
+        &["init", "gone", "--set", "personal-affairs"],
+        &["adopt", "gone.md"],
+        &["set", "notes/a.md", "title=B", "--preview", "gone.json"],
+    ];
+    for call in calls {
+        let out = lore_in(&top.join("docs"), call);
+        assert_eq!((out.code, &*out.stdout), (2, ""), "{call:?}");
+        let message = "no such file or folder";
+        assert!(out.stderr.contains(message), "{call:?}: {}", out.stderr);
+    }
+}
+
+/// The command stops at a `lore.yaml` that is a link out of the collection,
+/// and shows and writes nothing.
+#[cfg(unix)]
+fn refuses_a_link_out(name: &str) {
+    let top = collection(&format!("link-{name}"));
+    let docs = top.join("docs");
+    // Its text would be a fault in the settings. No message may show it.
+    write(&top, "other/lore.yaml", "foreign_key: 1\n");
+    fs::remove_file(docs.join("lore.yaml")).unwrap();
+    std::os::unix::fs::symlink("../other/lore.yaml", docs.join("lore.yaml")).unwrap();
+    let before = snapshot(&top);
+    let out = lore_in(&docs, call_of(name));
+    assert_eq!((out.code, &*out.stdout), (2, ""), "{name}");
+    let message = match name {
+        // It takes no link at all.
+        "privacy" => "lore.yaml in the tree is a symbolic link",
+        _ => "lore.yaml is a link that leads out of the collection.",
+    };
+    assert!(out.stderr.contains(message), "{name}: {}", out.stderr);
+    assert!(!out.stderr.contains("foreign_key"), "{}", out.stderr);
+    assert!(before == snapshot(&top), "{name} wrote something");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_check_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("check");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_index_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("index");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_find_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("find");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_due_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("due");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_privacy_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("privacy");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_set_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("set");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_new_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("new");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_move_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("move");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_init_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("init");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_adopt_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("adopt");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_put_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("put");
+}
+
+#[cfg(unix)]
+#[test]
+fn g14_replace_refuses_settings_behind_a_link_out() {
+    refuses_a_link_out("replace");
+}
+
+/// [`collection`] with the record of a move that stopped.
+fn stopped(name: &str) -> Outside {
+    let top = collection(name);
+    write(
+        &top,
+        &format!("docs/{RECORD}"),
+        record_of_a_move(&top).to_string(),
+    );
+    top
+}
+
+fn record_of_a_move(top: &Path) -> serde_json::Value {
+    let names = ["notes/a.md", "notes/b.md"];
+    record(&top.join("docs"), ("move", &names), MOVE, &[])
+}
+
+/// Anybody can write such a file. Its text is repeated only if it says what
+/// Lore itself would write there.
+#[test]
+fn g22_nothing_of_a_record_that_does_not_fit_is_repeated() {
+    let top = collection("record-false");
+    let docs = top.join("docs");
+    let whole = docs.canonicalize().unwrap().display().to_string();
+    let quoted = lore_edit::init::in_quotes(&whole);
+    let init = format!("lore init {quoted} --set personal-affairs --write");
+    let fits = record_of_a_move(&top);
+    let with = |key: &str, value: serde_json::Value| {
+        let mut record = fits.clone();
+        record[key] = value;
+        record
+    };
+    let call = |call: &str| with("call", json!(call));
+    let mut false_ones = vec![
+        json!({"command": "FALSE", "call": "FALSE"}),
+        json!({"command": "move", "call": MOVE}),
+        with("schema", json!("lore-unfinished/v9")),
+        with("command", json!("FALSE")),
+        with("command", json!("put")),
+        with("names", json!(["FALSE"])),
+        with("names", json!(["notes/a.md", "../FALSE.md"])),
+        with("names", json!(["notes/a.md", 1, "notes/b.md"])),
+        with("writes", json!([{"path": "FALSE"}])),
+        with("writes", json!("FALSE")),
+        with("writes", json!([{"path": "FALSE\n", "written": true}])),
+        with("collection", serde_json::Value::Null),
+        call("FALSE"),
+        call(""),
+        call(&format!("{MOVE}; FALSE")),
+        call(&format!("{MOVE}\nFALSE")),
+        call(&format!("FALSE && {MOVE}")),
+        call("lore move notes/a.md notes/FALSE.md --write"),
+        call("lore move notes/a.md notes/b.md --FALSE --write"),
+    ];
+    let mut an_init = record(&docs, ("init", &["personal-affairs"]), &init, &[]);
+    for call in [
+        "lore init --set personal-affairs --write",
+        "lore init /FALSE --set personal-affairs --write",
+        &format!("{init} $(FALSE)"),
+    ] {
+        an_init["call"] = json!(call);
+        false_ones.push(an_init.clone());
+    }
+    let cause = "is there, but this version of Lore cannot read it.";
+    for record in false_ones {
+        write(&docs, RECORD, record.to_string());
+        for name in [
+            "find", "due", "privacy", "check", "set", "new", "move", "adopt", "put", "replace",
+        ] {
+            let out = lore_in(&docs, call_of(name));
+            let said = out.stdout + &out.stderr;
+            assert!(said.contains(cause), "{name}, {record}: {said}");
+            assert!(!said.contains("FALSE"), "{name}, {record}: {said}");
+            assert!(!said.contains(MOVE), "{name}, {record}: {said}");
+        }
+    }
+    // The other forms that Lore itself writes.
+    let a = lore_edit::init::in_quotes(&format!("{whole}/notes/a.md"));
+    let b = lore_edit::init::in_quotes(&format!("{whole}/notes/b.md"));
+    for good in [
+        call("lore move notes/a.md notes/b.md --leave-broken --write"),
+        call(&format!("lore move {a} {b} --write")),
+        record(&docs, ("init", &["personal-affairs"]), &init, &[]),
+    ] {
+        write(&docs, RECORD, good.to_string());
+        let out = lore_in(&docs, call_of("due"));
+        let line = format!("Run: {}\n", good["call"].as_str().unwrap());
+        assert!(out.stderr.ends_with(&line), "{}", out.stderr);
+    }
+}
+
+/// The command that a message names works: for each set that exists the call
+/// finishes the run, and for any other there is a way to begin anew.
+#[test]
+fn g22_the_command_that_a_record_of_init_leads_to_works() {
+    let sets = lore_edit::init::SETS.map(|set| set.name);
+    for set in sets.into_iter().chain(["household"]) {
+        let top = collection(&format!("record-set-{set}"));
+        let docs = top.join("docs");
+        let whole = docs.canonicalize().unwrap().display().to_string();
+        let whole = lore_edit::init::in_quotes(&whole);
+        let call = format!("lore init {whole} --set {set} --write");
+        let begun = record(&docs, ("init", &[set]), &call, &[("lore.yaml", true)]);
+        write(&docs, RECORD, begun.to_string());
+        let is_known = sets.contains(&set);
+        let mut named = String::new();
+        for name in ["check", "find", "set", "new"] {
+            let out = lore_in(&docs, call_of(name));
+            let said = out.stdout + &out.stderr;
+            assert_eq!(said.contains(set), is_known, "{name}: {said}");
+            let command = said.rfind("lore init ").expect("a command");
+            named = said[command..].trim_end().to_string();
+        }
+        if is_known {
+            assert_eq!(named, call);
+            // The path in it may be in quotes.
+            let out = lore_in(&docs, &["init", ".", "--set", set, "--write"]);
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            assert!(!docs.join(RECORD).exists());
+            continue;
+        }
+        for args in [
+            &["init"][..],
+            &["init", "--moved"],
+            &["init", "--set", set, "--write"],
+            &["init", "--set", "personal-affairs", "--write"],
+        ] {
+            let out = lore_in(&docs, args);
+            assert_eq!((out.code, &*out.stdout), (2, ""), "{args:?}");
+            assert!(out.stderr.trim_end().ends_with(&named), "{}", out.stderr);
+            assert!(!out.stderr.contains(set), "{}", out.stderr);
+        }
+        assert!(docs.join(RECORD).exists());
+        let args: Vec<&str> = named.split(' ').skip(1).collect();
+        let out = lore_in(&docs, &args);
+        assert_eq!((out.code, &*out.stderr), (0, ""), "{named}");
+        for set in sets {
+            assert!(out.stdout.contains(set), "{}", out.stdout);
+        }
+    }
+}
+
+/// A record says which collection it belongs to.
+#[test]
+fn g21_and_g22_a_record_from_another_folder_stops_and_stays() {
+    let top = collection("record-copied");
+    let docs = top.join("docs");
+    let other = collection("record-copied-from");
+    let call = "lore init /x --set personal-affairs --write";
+    let from = other.join("docs");
+    let copied = record(&from, ("init", &["personal-affairs"]), call, &[]);
+    let cause = "was begun in another folder.";
+    for (record, way) in [
+        (copied, "run in it: lore init --moved --write"),
+        (
+            record_of_a_move(&other),
+            "move it back, finish the run there",
+        ),
+    ] {
+        write(&docs, RECORD, record.to_string());
+        let before = snapshot(&top);
+        for call in CALLS {
+            let out = lore_in(&docs, call);
+            let said = out.stdout + &out.stderr;
+            assert!(
+                said.contains(cause) && said.contains(way),
+                "{call:?}: {said}"
+            );
+            let code = match call[0] {
+                "find" | "due" | "privacy" => 0,
+                "check" => 1,
+                _ => 2,
+            };
+            assert_eq!(out.code, code, "{call:?}: {said}");
+            assert!(!said.contains("Finish the"), "{call:?}: {said}");
+        }
+        assert!(before == snapshot(&top));
+    }
+}
+
+#[test]
+fn g21_no_other_writing_command_begins() {
+    let top = stopped("record-writing");
+    let before = snapshot(&top);
+    for name in WRITING {
+        let out = lore_in(&top.join("docs"), call_of(name));
+        assert_eq!((out.code, &*out.stdout), (2, ""), "{name}");
+        let expected = format!("lore: Finish the move first: {MOVE}\n");
+        assert_eq!(out.stderr, expected, "{name}");
+    }
+    // `check` writes only with `--fix`, and that does not begin either.
+    let out = lore_in(&top.join("docs"), &["check", "--fix"]);
+    assert_eq!((out.code, &*out.stdout), (2, ""));
+    let expected = format!("lore: Finish the move first: {MOVE}\n");
+    assert_eq!(out.stderr, expected);
+    assert!(before == snapshot(&top));
+}
+
+#[test]
+fn g22_check_reports_one_fault_with_the_call() {
+    let top = stopped("record-check");
+    let docs = top.join("docs");
+    let line =
+        format!("stops   {RECORD}: unfinished move from notes/a.md to notes/b.md. Run: {MOVE}\n");
+    // Also when only other files are named.
+    for args in [
+        &["check"][..],
+        &["check", "notes/a.md"],
+        &["check", "--changed", "notes/a.md"],
+        &["check", "--changed", "notes/gone.md"],
+    ] {
+        let out = lore_in(&docs, args);
+        assert_eq!((out.code, &*out.stderr), (1, ""), "{args:?}");
+        let (_, below) = out.stdout.split_once('\n').unwrap();
+        assert_eq!(below, line, "{args:?}");
+    }
+    let out = lore_in(&docs, &["check", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(report["findings"][0]["code"], "unfinished-run");
+    let out = lore_in(&docs, &["check", "--hide-paths"]);
+    assert!(out.stdout.contains(": unfinished move from path#"));
+    assert!(!out.stdout.contains("notes/"), "{}", out.stdout);
+}
+
+/// `enforce: list` is for faults in documents. A run that stopped is none.
+#[test]
+fn g22_a_record_stops_whatever_is_enforced() {
+    let top = stopped("record-listed");
+    let docs = top.join("docs");
+    write(&docs, "lore.yaml", format!("enforce: list\n{SETTINGS}"));
+    for args in [&["check"][..], &["check", "--changed", "notes/a.md"]] {
+        let out = lore_in(&docs, args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.stdout);
+        let line = format!("\nstops   {RECORD}: unfinished move");
+        assert!(out.stdout.contains(&line), "{}", out.stdout);
+        assert!(!out.stdout.contains("enforce"), "{}", out.stdout);
+    }
+    write(&docs, RECORD, "{");
+    let out = lore_in(&docs, &["check"]);
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    let line = format!("\nstops   {RECORD}: {RECORD} is there, but");
+    assert!(out.stdout.contains(&line), "{}", out.stdout);
+}
+
+#[test]
+fn g22_index_writes_nothing_and_leaves_the_old_index() {
+    let top = collection("record-index");
+    let docs = top.join("docs");
+    let args = ["index"];
+    assert_eq!(lore_in(&docs, &args).code, 0);
+    write(&docs, "notes/c.md", NOTE);
+    write(&docs, RECORD, record_of_a_move(&top).to_string());
+    let before = snapshot(&top);
+    let expected = format!(
+        "lore: {RECORD}: unfinished move from notes/a.md to notes/b.md. Run: {MOVE}\n\
+         No index is made until that run is finished.\n"
+    );
+    // Nor does it print one or compare the old one.
+    for more in [&[][..], &["--format", "json"], &["--check"]] {
+        let out = lore_in(&docs, &[&args, more].concat());
+        assert_eq!((out.code, &*out.stdout), (2, ""), "{more:?}");
+        assert_eq!(out.stderr, expected, "{more:?}");
+    }
+    let out = lore_in(&docs, &["index", "--hide-paths"]);
+    assert_eq!((out.code, &*out.stdout), (2, ""));
+    assert!(out.stderr.contains("Run: path#"), "{}", out.stderr);
+    assert!(!out.stderr.contains("notes/"), "{}", out.stderr);
+    assert!(before == snapshot(&top));
+    // Nothing else kept it from being written.
+    fs::remove_file(docs.join(RECORD)).unwrap();
+    assert_eq!(lore_in(&docs, &args).code, 0);
+}
+
+#[test]
+fn g22_find_due_and_privacy_answer_and_say_so() {
+    let top = stopped("record-reading");
+    let docs = top.join("docs");
+    let expected =
+        format!("lore: {RECORD}: unfinished move from notes/a.md to notes/b.md. Run: {MOVE}\n");
+    for name in ["find", "due", "privacy"] {
+        let args = call_of(name);
+        let out = lore_in(&docs, args);
+        assert_eq!((out.code, &*out.stderr), (0, &*expected), "{name}");
+        assert!(!out.stdout.is_empty(), "{name}");
+        fs::rename(docs.join(RECORD), docs.join("aside.json")).unwrap();
+        let without = lore_in(&docs, args);
+        fs::rename(docs.join("aside.json"), docs.join(RECORD)).unwrap();
+        assert_eq!(without.stderr, "", "{name}");
+        assert_eq!(out.stdout, without.stdout, "{name}");
+        let out = lore_in(&docs, &[args, &["--hide-paths"]].concat());
+        assert!(out.stderr.contains("Run: path#"), "{name}: {}", out.stderr);
+        assert!(!out.stderr.contains("notes/"), "{name}: {}", out.stderr);
+    }
+}
+
+#[test]
+fn g22_a_record_that_nobody_can_read_stops_too() {
+    let top = collection("record-broken");
+    let docs = top.join("docs");
+    write(&docs, RECORD, "{");
+    let out = lore_in(&docs, &["check"]);
+    assert_eq!(out.code, 1);
+    let cause = "is there, but this version of Lore cannot read it.";
+    assert!(out.stdout.contains(cause), "{}", out.stdout);
+    let before = snapshot(&top);
+    for name in WRITING {
+        let out = lore_in(&docs, call_of(name));
+        assert_eq!(out.code, 2, "{name}");
+        assert!(out.stderr.contains(cause), "{name}: {}", out.stderr);
+    }
+    assert!(before == snapshot(&top));
+}

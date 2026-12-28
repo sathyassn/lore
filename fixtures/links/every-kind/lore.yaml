@@ -1,0 +1,9 @@
+labels:
+  owner: {form: text}
+  status: {form: word}
+  source: {form: text}
+  last_reviewed: {form: date}
+types:
+  guide:
+    required: [owner, status, source, last_reviewed]
+    max_age_days: 365

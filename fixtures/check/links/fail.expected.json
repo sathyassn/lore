@@ -1,69 +1,90 @@
 {
   "as_of": "2026-06-30",
+  "enforce": "block",
   "findings": [
     {
       "check": "links",
       "code": "broken-anchor",
-      "line": 16,
-      "path": "path#dc0dbe13416a",
-      "target": "path#292a911f9862"
+      "level": "fault",
+      "line": 19,
+      "message": "#setup-2 leads to no heading or name of this form. Write the heading as it is.",
+      "path": "guide.md",
+      "target": "#setup-2"
     },
     {
       "check": "links",
       "code": "broken-anchor",
-      "line": 16,
-      "path": "path#dc0dbe13416a",
-      "target": "path#c83ebbc66b4b"
+      "level": "fault",
+      "line": 19,
+      "message": "README.md#nope leads to no heading or name of this form. Write the heading as it is.",
+      "path": "guide.md",
+      "target": "README.md#nope"
     },
     {
       "check": "links",
       "code": "broken-link",
-      "line": 16,
-      "path": "path#dc0dbe13416a",
-      "target": "path#586b1a63e9c2"
+      "level": "fault",
+      "line": 19,
+      "message": "missing.md not found. Correct the address, or remove the link.",
+      "path": "guide.md",
+      "target": "missing.md"
     },
     {
       "check": "links",
       "code": "link-escapes-root",
-      "line": 16,
-      "path": "path#dc0dbe13416a",
-      "target": "path#bd44b89043df"
+      "level": "fault",
+      "line": 19,
+      "message": "../outside.md leaves the collection, and its repository has no such file. Correct the address.",
+      "path": "guide.md",
+      "target": "../outside.md"
     },
     {
       "check": "links",
       "code": "wikilink-ambiguous",
-      "line": 18,
+      "level": "fault",
+      "line": 21,
       "matches": 2,
-      "path": "path#dc0dbe13416a",
-      "target": "path#ab5aa97074c4"
+      "message": "[[notes]] fits x/notes.md and y/notes.md. Write the exact name, with its folder if needed.",
+      "path": "guide.md",
+      "target": "notes"
     },
     {
       "check": "links",
       "code": "wikilink-unresolved",
-      "line": 18,
-      "path": "path#dc0dbe13416a",
-      "target": "path#20aeff0494e8"
+      "level": "fault",
+      "line": 21,
+      "message": "nowhere is the name of no page or file. Correct the name.",
+      "path": "guide.md",
+      "target": "nowhere"
     },
     {
       "check": "links",
       "code": "broken-link",
-      "line": 28,
-      "path": "path#dc0dbe13416a",
-      "target": "path#6d3cfd6c9fa9"
+      "level": "fault",
+      "line": 31,
+      "message": "gone.md not found. Correct the address, or remove the link.",
+      "path": "guide.md",
+      "target": "gone.md"
     }
   ],
-  "paths": "redacted",
-  "schema": "lore-report/v1",
+  "not_labelled": [],
+  "not_read": [],
+  "paths": "shown",
+  "schema": "lore-report/v2",
   "summary": {
     "by_check": {
+      "files": 0,
       "freshness": 0,
       "frontmatter": 0,
-      "input": 0,
+      "labels": 0,
       "links": 7,
-      "orphans": 0,
-      "provenance": 0
+      "orphans": 0
     },
     "documents": 4,
-    "findings": 7
+    "listed": 0,
+    "not_labelled": 0,
+    "not_read": 0,
+    "stop": 7,
+    "would_stop": 0
   }
 }

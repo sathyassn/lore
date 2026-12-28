@@ -2,7 +2,7 @@
 
 lore
 
-- **Stack:** Rust workspace, `lore-core` and `lore-cli` (ADR-0003)
+- **Stack:** Rust workspace, `lore-core`, `lore-edit` and `lore-cli` (ADR-0003, ADR-0004)
 - **Areas:** core
 - **Tier:** standard
 
@@ -93,4 +93,4 @@ Situations that cut across stages:
   errors, a build and all tests, each with `--locked` where Cargo takes it.
 - `codeflow test --mode quick` runs format and clippy, also before a push. The
   full gate runs in CI on every pull request and on `main`.
-- Only `crates/lore-cli/src/outputs.rs` may create, change or remove a file.
+- Only the crate `lore-edit` may create, change or remove a file.

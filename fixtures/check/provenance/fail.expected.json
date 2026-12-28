@@ -1,64 +1,89 @@
 {
   "as_of": "2026-06-30",
+  "enforce": "block",
   "findings": [
     {
-      "check": "provenance",
-      "code": "missing-field",
+      "check": "labels",
+      "code": "missing-label",
       "field": "owner",
-      "path": "path#fecccc975324"
+      "level": "fault",
+      "line": 1,
+      "message": "owner is missing. A doc needs: type, title, date, owner, status, source, last_reviewed",
+      "path": "a.md"
     },
     {
-      "check": "provenance",
-      "code": "missing-field",
+      "check": "labels",
+      "code": "missing-label",
       "field": "source",
-      "path": "path#fecccc975324"
+      "level": "fault",
+      "line": 1,
+      "message": "source is missing. A doc needs: type, title, date, owner, status, source, last_reviewed",
+      "path": "a.md"
     },
     {
-      "check": "provenance",
-      "code": "invalid-date",
+      "check": "labels",
+      "code": "not-a-date",
       "field": "last_reviewed",
-      "line": 5,
-      "path": "path#11dd481a3da4"
+      "level": "fault",
+      "line": 8,
+      "message": "last_reviewed \"2026/06/01\" is not a date. Write a real day as YYYY-MM-DD.",
+      "path": "b.md"
     },
     {
-      "check": "provenance",
-      "code": "invalid-date",
+      "check": "labels",
+      "code": "not-a-date",
       "field": "last_reviewed",
-      "line": 5,
-      "path": "path#c285dde67a08"
+      "level": "fault",
+      "line": 8,
+      "message": "last_reviewed \"2026-02-30\" is not a date. Write a real day as YYYY-MM-DD.",
+      "path": "c.md"
     },
     {
-      "check": "provenance",
-      "code": "invalid-date",
+      "check": "labels",
+      "code": "not-a-date",
       "field": "last_reviewed",
-      "line": 5,
-      "path": "path#70df5b0ba061"
+      "level": "fault",
+      "line": 8,
+      "message": "last_reviewed \"2026-06-01T10:00:00Z\" is not a date. Write a real day as YYYY-MM-DD.",
+      "path": "d.md"
     },
     {
-      "check": "provenance",
-      "code": "missing-field",
+      "check": "labels",
+      "code": "missing-label",
       "field": "owner",
-      "path": "path#aacf0bccc928"
+      "level": "fault",
+      "line": 1,
+      "message": "owner is missing. A doc needs: type, title, date, owner, status, source, last_reviewed",
+      "path": "e.md"
     },
     {
-      "check": "provenance",
-      "code": "missing-field",
+      "check": "labels",
+      "code": "missing-label",
       "field": "status",
-      "path": "path#aacf0bccc928"
+      "level": "fault",
+      "line": 1,
+      "message": "status is missing. A doc needs: type, title, date, owner, status, source, last_reviewed",
+      "path": "e.md"
     }
   ],
-  "paths": "redacted",
-  "schema": "lore-report/v1",
+  "not_labelled": [],
+  "not_read": [],
+  "paths": "shown",
+  "schema": "lore-report/v2",
   "summary": {
     "by_check": {
+      "files": 0,
       "freshness": 0,
       "frontmatter": 0,
-      "input": 0,
+      "labels": 7,
       "links": 0,
-      "orphans": 0,
-      "provenance": 7
+      "orphans": 0
     },
     "documents": 6,
-    "findings": 7
+    "listed": 0,
+    "not_labelled": 0,
+    "not_read": 0,
+    "stop": 7,
+    "would_stop": 0
   }
 }

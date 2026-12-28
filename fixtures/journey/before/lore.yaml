@@ -1,0 +1,18 @@
+entry_points: [README.md]
+checks: {orphans: stop, unlabelled: stop}
+labels:
+  owner: {form: text}
+  status: {form: word}
+  source: {form: text}
+  last_reviewed: {form: date}
+  replaced_by: {form: path}
+types:
+  note:
+    folder: notes
+    required: [owner, status, source, last_reviewed]
+    max_age_days: 14
+    successor: {closing_word: archived}
+  guide:
+    required: [owner, status, source, last_reviewed]
+    max_age_days: 180
+    successor: {closing_word: archived}

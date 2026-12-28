@@ -1,4 +1,7 @@
 ---
+type: doc
+title: Linked
+date: 2026-06-01
 owner: docs-team
 status: active
 source: synthetic fixture
