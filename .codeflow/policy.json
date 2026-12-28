@@ -56,7 +56,6 @@
     "privilege_escalation": "block",
     "headless_peer_runs": "block",
     "outward_actions": "block",
-    "secret_reads": "block",
-    "text_guard": "relaxed"
+    "secret_reads": "block"
   }
 }
