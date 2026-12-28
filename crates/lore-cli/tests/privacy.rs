@@ -62,7 +62,7 @@ fn synthetic_secrets() -> (String, String, String, String, String, String, Strin
 
 fn clean_tree(name: &str) -> TempDir {
     let root = TempDir::new(name);
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     write(
         &root,
         "README.md",
@@ -106,7 +106,9 @@ fn privacy_help_and_bad_arguments() {
         vec!["privacy", r, "--allow-private-ip", ""],
         vec!["privacy", r, "--allow-private-ip", "10.0.0.0/33"],
         vec!["privacy", r, "--allow-private-ip", "[bad"],
-        vec!["privacy", r, "--reveal-paths=yes"],
+        vec!["privacy", r, "--hide-paths=yes"],
+        // Names are shown without it, so the old option is refused.
+        vec!["privacy", r, "--reveal-paths"],
         vec!["privacy", r, "extra-arg"],
         vec!["privacy", missing_tree.to_str().unwrap()],
     ] {
@@ -120,26 +122,27 @@ fn privacy_help_and_bad_arguments() {
         assert!(out.stderr.starts_with("lore: "), "{args:?}: {}", out.stderr);
     }
 
-    // Malformed lore.json in the tree is exit 2.
+    // Malformed lore.yaml in the tree is exit 2.
     let bad_cfg = TempDir::new("privacy-malformed-config");
     write(
         &bad_cfg,
-        "lore.json",
-        r#"{"types": [], "privacy": {"bad": []}}"#,
+        "lore.yaml",
+        "types: {doc: {}}\nprivacy: {bad: []}\n",
     );
     write(&bad_cfg, "README.md", "# Hi\n");
     let out = privacy_cmd(&bad_cfg, &[]);
     assert_eq!(out.code, 2);
-    assert!(out.stderr.contains("unknown key `bad`"), "{}", out.stderr);
+    let named = "\"bad\" is not a known key";
+    assert!(out.stderr.contains(named), "{}", out.stderr);
 }
 
 #[test]
-fn errors_hide_paths_unless_revealed() {
+fn errors_hide_paths_when_asked() {
     let base = TempDir::new("privacy-error-paths");
     write(&base, "client-folder/file.md", "# File\n");
     write(&base, "client-folder/bad.json", "{ nope");
     write(&base, "client-folder/binary.json", [0xff, 0xfe]);
-    write(&base, "bad-tree/client-folder/lore.json", "[]");
+    write(&base, "bad-tree/client-folder/lore.yaml", "[]");
     let tree = base.join("client-folder").to_str().unwrap().to_string();
     let bad_tree = base.join("bad-tree/client-folder");
     let bad_tree = bad_tree.to_str().unwrap().to_string();
@@ -155,6 +158,15 @@ fn errors_hide_paths_unless_revealed() {
     ] {
         let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
         args.insert(0, "privacy");
+        let shown = lore(&args);
+        assert_eq!(shown.code, 2, "{args:?}");
+        assert!(
+            shown.stderr.contains("client-folder"),
+            "{args:?}: {}",
+            shown.stderr
+        );
+
+        args.push("--hide-paths");
         let hidden = lore(&args);
         assert_eq!(hidden.code, 2, "{args:?}: {}", hidden.stderr);
         assert!(
@@ -163,26 +175,17 @@ fn errors_hide_paths_unless_revealed() {
             hidden.stderr
         );
         assert!(hidden.stderr.contains("path#"), "{}", hidden.stderr);
-
-        args.insert(1, "--reveal-paths");
-        let revealed = lore(&args);
-        assert_eq!(revealed.code, 2, "{args:?}");
-        assert!(
-            revealed.stderr.contains("client-folder"),
-            "{args:?}: {}",
-            revealed.stderr
-        );
     }
 
     // A mistyped option is named without its value.
-    let out = lore(["privacy", &format!("--confg={tree}/lore.json")]);
+    let out = lore(["privacy", &format!("--confg={tree}/lore.yaml")]);
     assert_eq!(out.code, 2);
     assert!(out.stderr.contains("`--confg`"), "{}", out.stderr);
     assert!(!out.stderr.contains("client-folder"), "{}", out.stderr);
 }
 
 #[test]
-fn errors_hide_bad_values_unless_revealed() {
+fn errors_hide_bad_values_when_asked() {
     let root = clean_tree("privacy-error-values");
     let tree = root.to_str().unwrap();
     let mut cases: Vec<Vec<String>> = [
@@ -196,23 +199,24 @@ fn errors_hide_bad_values_unless_revealed() {
     .iter()
     .map(|arg| vec![arg.to_string()])
     .collect();
-    let doc_type = r#""types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 1}]"#;
     let configs = [
-        r#"{"types": [{"name": "d", "include": ["[client-folder"], "max_age_days": 1}]}"#.into(),
-        format!(r#"{{{doc_type}, "exclude": ["client-folder//x"]}}"#),
-        format!(r#"{{{doc_type}, "entry_points": ["client-folder/{{a"]}}"#),
-        format!(r#"{{{doc_type}, "/srv/client-folder": 1}}"#),
-        format!(r#"{{{doc_type}, "privacy": {{"allow_paths": ["[client-folder"]}}}}"#),
-        format!(r#"{{{doc_type}, "privacy": {{"allow_emails": ["client-folder/a"]}}}}"#),
-        format!(r#"{{{doc_type}, "privacy": {{"allow_private_ips": ["client-folder/8"]}}}}"#),
-        r#"{"types": [{"name": "a/client-folder", "include": ["a"], "max_age_days": 1},
-            {"name": "a/client-folder", "include": ["b"], "max_age_days": 1}]}"#
-            .into(),
+        "without_labels: ['[client-folder']",
+        "exclude: ['client-folder//x']",
+        "entry_points: ['client-folder/{a']",
+        "/srv/client-folder: 1",
+        "privacy: {allow_paths: ['[client-folder']}",
+        "privacy: {allow_emails: [client-folder/a]}",
+        "privacy: {allow_private_ips: [client-folder/8]}",
+        "always_optional: [a/client-folder]",
     ];
     let folder = TempDir::new("privacy-error-values-config");
     for (n, text) in configs.iter().enumerate() {
-        write(&folder, &format!("{n}.json"), text);
-        let path = folder.join(format!("{n}.json"));
+        write(
+            &folder,
+            &format!("{n}.yaml"),
+            format!("types: {{doc: {{}}}}\n{text}\n"),
+        );
+        let path = folder.join(format!("{n}.yaml"));
         cases.push(vec![format!("--config={}", path.to_str().unwrap())]);
     }
 
@@ -220,24 +224,24 @@ fn errors_hide_bad_values_unless_revealed() {
     for case in &cases {
         let mut args = vec!["privacy", tree];
         args.extend(case.iter().map(String::as_str));
+        let shown = lore(&args);
+        args.push("--hide-paths");
         let hidden = lore(&args);
-        args.push("--reveal-paths");
-        let revealed = lore(&args);
         let right = hidden.code == 2
             && hidden.stderr.contains("path#")
             && !hidden.stderr.contains("client-folder")
-            && revealed.code == 2
-            && revealed.stderr.contains("client-folder");
+            && shown.code == 2
+            && shown.stderr.contains("client-folder");
         if !right {
             let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
-            wrong.push((first(&hidden.stderr), first(&revealed.stderr)));
+            wrong.push((first(&hidden.stderr), first(&shown.stderr)));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
-fn reveal_paths_as_the_value_of_an_option_reveals_nothing() {
+fn hide_paths_as_the_value_of_an_option_is_not_the_option() {
     let bad = "--format=/srv/client-folder";
     let mut wrong = Vec::new();
     for option in [
@@ -246,9 +250,9 @@ fn reveal_paths_as_the_value_of_an_option_reveals_nothing() {
         "--allow-email",
         "--allow-private-ip",
     ] {
-        let hidden = lore(["privacy", bad, option, "--reveal-paths"]);
-        let revealed = lore(["privacy", bad, option, "x", "--reveal-paths"]);
-        if hidden.stderr.contains("client-folder") || !revealed.stderr.contains("client-folder") {
+        let shown = lore(["privacy", bad, option, "--hide-paths"]);
+        let hidden = lore(["privacy", bad, option, "x", "--hide-paths"]);
+        if hidden.stderr.contains("client-folder") || !shown.stderr.contains("client-folder") {
             wrong.push(option);
         }
     }
@@ -258,7 +262,7 @@ fn reveal_paths_as_the_value_of_an_option_reveals_nothing() {
 #[test]
 fn detects_all_categories_and_never_echoes_raw_secrets() {
     let root = TempDir::new("privacy-all-categories");
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     let (ghp, gho, pat, glp, sk, aws, pem) = synthetic_secrets();
 
     write(
@@ -292,10 +296,10 @@ AWS: {aws}
 
     let before = snapshot(&root);
 
-    let text_redacted = privacy_cmd(&root, &[]);
-    let text_revealed = privacy_cmd(&root, &["--reveal-paths"]);
-    let json_redacted = privacy_cmd(&root, &["--format", "json"]);
-    let json_revealed = privacy_cmd(&root, &["--format", "json", "--reveal-paths"]);
+    let text_redacted = privacy_cmd(&root, &["--hide-paths"]);
+    let text_revealed = privacy_cmd(&root, &[]);
+    let json_redacted = privacy_cmd(&root, &["--format", "json", "--hide-paths"]);
+    let json_revealed = privacy_cmd(&root, &["--format", "json"]);
 
     for out in [
         &text_redacted,
@@ -310,14 +314,14 @@ AWS: {aws}
     // Zero writes.
     assert_eq!(snapshot(&root), before);
 
-    // Default outputs redact file paths; --reveal-paths shows them.
+    // File names are shown, unless --hide-paths hides them.
     assert!(!text_redacted.stdout.contains("notes/leaks.md"));
     assert!(!json_redacted.stdout.contains("notes/leaks.md"));
     assert!(text_revealed.stdout.contains("notes/leaks.md"));
     assert!(json_revealed.stdout.contains("notes/leaks.md"));
 
     // NEVER echo raw secrets, usernames, Tailscale hostnames, IP host octets or emails,
-    // even when --reveal-paths is passed!
+    // whether paths are shown or not!
     let forbidden_literals = [
         ghp.as_str(),
         gho.as_str(),
@@ -355,17 +359,17 @@ AWS: {aws}
         }
     }
 
-    // Verify canonical lore-privacy/v1 JSON structure and counts.
+    // Verify canonical lore-privacy/v2 JSON structure and counts.
     let parsed: serde_json::Value = serde_json::from_str(&json_revealed.stdout).unwrap();
     let mut canonical = serde_json::to_string_pretty(&parsed).unwrap();
     canonical.push('\n');
     assert_eq!(json_revealed.stdout, canonical);
 
-    assert_eq!(parsed["schema"], "lore-privacy/v1");
-    assert_eq!(parsed["paths"], "revealed");
-    assert_eq!(parsed["summary"]["files"], 1);
+    assert_eq!(parsed["schema"], "lore-privacy/v2");
+    assert_eq!(parsed["paths"], "shown");
+    assert_eq!(parsed["summary"]["documents"], 1);
     assert_eq!(parsed["summary"]["findings"], 16);
-    assert_eq!(parsed["summary"]["by_category"]["input"], 0);
+    assert_eq!(parsed["summary"]["not_read"], 0);
     assert_eq!(parsed["summary"]["by_category"]["network"], 5);
     assert_eq!(parsed["summary"]["by_category"]["path"], 3);
     assert_eq!(parsed["summary"]["by_category"]["secret"], 7);
@@ -373,7 +377,7 @@ AWS: {aws}
 
     // Deterministic across runs.
     let second = privacy_cmd(&root, &["--format", "json"]);
-    assert_eq!(second.stdout_bytes, json_redacted.stdout_bytes);
+    assert_eq!(second.stdout_bytes, json_revealed.stdout_bytes);
 }
 
 #[test]
@@ -381,16 +385,11 @@ fn allowlists_in_cli_and_config_suppress_expected_matches() {
     let root = TempDir::new("privacy-allowlists");
     write(
         &root,
-        "lore.json",
-        r#"{
-  "types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 365}],
-  "exclude": ["excluded/**"],
-  "privacy": {
-    "allow_emails": ["*@example.com"],
-    "allow_private_ips": ["10.0.0.0/24"],
-    "allow_paths": ["fixtures/**"]
-  }
-}"#,
+        "lore.yaml",
+        format!(
+            "{CONFIG}exclude: ['excluded/**']\nprivacy:\n  allow_emails: ['*@example.com']\n  \
+             allow_private_ips: [10.0.0.0/24]\n  allow_paths: ['fixtures/**']\n"
+        ),
     );
     write(
         &root,
@@ -411,10 +410,15 @@ fn allowlists_in_cli_and_config_suppress_expected_matches() {
     );
 
     // Without CLI allowlists, only the two non-config-allowed items in README.md fire.
-    let partial = privacy_cmd(&root, &["--format", "json", "--reveal-paths"]);
+    let partial = privacy_cmd(&root, &["--format", "json"]);
     assert_eq!(partial.code, 1, "{}", partial.stderr);
     let parsed: serde_json::Value = serde_json::from_str(&partial.stdout).unwrap();
-    assert_eq!(parsed["summary"]["files"], 1);
+    assert_eq!(parsed["summary"]["documents"], 1);
+    assert_eq!(parsed["summary"]["allowed_by_settings"], 2);
+    assert_eq!(
+        parsed["summary"]["left_out"],
+        serde_json::json!({"not_markdown": 0, "symbolic_links": 0, "allow_paths": 1, "exclude": 1})
+    );
     assert_eq!(parsed["summary"]["findings"], 2);
     assert_eq!(parsed["summary"]["by_category"]["email"], 1);
     assert_eq!(parsed["summary"]["by_category"]["network"], 1);
@@ -433,7 +437,7 @@ fn allowlists_in_cli_and_config_suppress_expected_matches() {
     let clean_json: serde_json::Value = serde_json::from_str(&clean.stdout).unwrap();
     assert_eq!(clean_json["summary"]["findings"], 0);
 
-    // A lore.json with a `privacy` block remains compatible with `lore check` and `lore index`.
+    // A lore.yaml with a `privacy` block remains compatible with `lore check` and `lore index`.
     let check_out = common::check(&root, &["--format", "json"]);
     assert_eq!(check_out.code, 1, "{}", check_out.stderr);
     let index_out = lore([
@@ -444,23 +448,23 @@ fn allowlists_in_cli_and_config_suppress_expected_matches() {
         "--format".as_ref(),
         "json".as_ref(),
     ]);
-    // fixtures/synthetic.md is an orphan so index exits 1 (not 2 config error).
-    assert_eq!(index_out.code, 1, "{}", index_out.stderr);
+    // fixtures/synthetic.md is an orphan: the index counts it, and all was read.
+    assert_eq!(index_out.code, 0, "{}", index_out.stderr);
 }
 
 #[test]
-fn works_with_and_without_lore_json_and_respects_scope() {
-    // Tree with NO lore.json scans .md and .markdown files, skips .txt and .git.
+fn works_with_and_without_settings_and_respects_scope() {
+    // Tree with NO lore.yaml scans .md and .markdown files, skips .txt and .git.
     let root = TempDir::new("privacy-no-config");
     write(&root, "README.md", "# Clean\n\nNo leaks here.\n");
     write(&root, "notes/info.markdown", "Contact leak@corp.test\n");
     write(&root, "notes/ignored.txt", "Ignored /Users/alice/secret\n");
     write(&root, ".git/notes.md", "Git internal /Users/alice/secret\n");
 
-    let out = privacy_cmd(&root, &["--format", "json", "--reveal-paths"]);
+    let out = privacy_cmd(&root, &["--format", "json"]);
     assert_eq!(out.code, 1, "{}", out.stderr);
     let parsed: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(parsed["summary"]["files"], 2);
+    assert_eq!(parsed["summary"]["documents"], 2);
     assert_eq!(parsed["summary"]["findings"], 1);
     assert_eq!(parsed["findings"][0]["path"], "notes/info.markdown");
     assert_eq!(parsed["findings"][0]["code"], "email-address");
@@ -479,8 +483,8 @@ fn works_with_and_without_lore_json_and_respects_scope() {
         String::from_utf8_lossy(&cwd_out.stderr)
     );
     let cwd_json: serde_json::Value = serde_json::from_slice(&cwd_out.stdout).unwrap();
-    assert_eq!(cwd_json["schema"], "lore-privacy/v1");
-    assert_eq!(cwd_json["summary"]["files"], 1);
+    assert_eq!(cwd_json["schema"], "lore-privacy/v2");
+    assert_eq!(cwd_json["summary"]["documents"], 1);
     assert_eq!(cwd_json["summary"]["findings"], 0);
 }
 
@@ -500,11 +504,8 @@ fn symlink_safety_non_utf8_and_oversized_files() {
     let root = TempDir::new("privacy-safety");
     write(
         &root,
-        "lore.json",
-        r#"{
-  "types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 365}],
-  "max_file_bytes": 128
-}"#,
+        "lore.yaml",
+        "types: {doc: {}}\nmax_file_bytes: 128\n",
     );
     // Clean document with UTF-8 BOM and CRLF endings.
     write(&root, "README.md", "\u{feff}# Clean\r\n\r\nSafe text.\r\n");
@@ -512,26 +513,26 @@ fn symlink_safety_non_utf8_and_oversized_files() {
     symlink(outside.join("external.md"), root.join("linked-secret.md")).unwrap();
     // Directory symlink loop -> must NEVER hang.
     symlink(&root, root.join("loop-dir")).unwrap();
-    // Oversized file -> reported as input/file-too-large and never scanned.
+    // Oversized file -> reported as file-too-large and never scanned.
     write(&root, "big.md", format!("{}\n{ghp}\n", "a".repeat(200)));
-    // Non-UTF-8 file -> reported as input/not-utf8.
+    // Non-UTF-8 file -> reported as not-utf8.
     write(&root, "bad.md", b"# Bad\n\xff\xfe\n");
 
     let before = snapshot(&root);
-    let out = privacy_cmd(&root, &["--format", "json", "--reveal-paths"]);
-    assert_eq!(out.code, 1, "{}", out.stderr);
+    let out = privacy_cmd(&root, &["--format", "json"]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
     assert_eq!(snapshot(&root), before);
 
     let parsed: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
-    // Only regular in-scope files README.md, bad.md, big.md are counted (symlinks skipped).
-    assert_eq!(parsed["summary"]["files"], 3);
-    assert_eq!(parsed["summary"]["findings"], 2);
-    assert_eq!(parsed["summary"]["by_category"]["input"], 2);
-    assert_eq!(parsed["summary"]["by_category"]["secret"], 0);
-    assert_eq!(parsed["findings"][0]["path"], "bad.md");
-    assert_eq!(parsed["findings"][0]["code"], "not-utf8");
-    assert_eq!(parsed["findings"][1]["path"], "big.md");
-    assert_eq!(parsed["findings"][1]["code"], "file-too-large");
+    // Only README.md is read; the links are counted and not followed.
+    assert_eq!(parsed["summary"]["documents"], 1);
+    assert_eq!(parsed["summary"]["left_out"]["symbolic_links"], 2);
+    assert_eq!(parsed["summary"]["findings"], 0);
+    assert_eq!(parsed["summary"]["not_read"], 2);
+    assert_eq!(parsed["not_read"][0]["path"], "bad.md");
+    assert_eq!(parsed["not_read"][0]["code"], "not-utf8");
+    assert_eq!(parsed["not_read"][1]["path"], "big.md");
+    assert_eq!(parsed["not_read"][1]["code"], "file-too-large");
     assert!(!out.stdout.contains(&ghp));
 }
 
@@ -561,13 +562,17 @@ fn a_symlinked_root_or_default_config_is_refused() {
     // An outside config could switch the scan off for every file.
     let tree = TempDir::new("privacy-symlink-config");
     write(&tree, "README.md", "Contact leak@corp.test\n");
-    write(&outside, "off.json", r#"{"types": []}"#);
-    symlink(outside.join("off.json"), tree.join("lore.json")).unwrap();
+    write(
+        &outside,
+        "off.yaml",
+        "types: {doc: {}}\nprivacy: {allow_paths: ['**']}\n",
+    );
+    symlink(outside.join("off.yaml"), tree.join("lore.yaml")).unwrap();
     let out = privacy_cmd(&tree, &[]);
     assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
     assert!(out.stderr.contains("symbolic link"), "{}", out.stderr);
     // Naming that config is a choice, so it is used.
-    let named = outside.join("off.json");
+    let named = outside.join("off.yaml");
     let out = privacy_cmd(&tree, &["--config", named.to_str().unwrap()]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
 }
@@ -580,13 +585,7 @@ fn privacy_scan_fix_rescan_journey() {
     // 3. Remediate leaked secrets/paths/network literals and add an email allowlist.
     // 4. Rescan -> exit 0 with 0 findings.
     let root = TempDir::new("privacy-journey");
-    write(
-        &root,
-        "lore.json",
-        r#"{
-  "types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 365}]
-}"#,
-    );
+    write(&root, "lore.yaml", CONFIG);
     let (ghp, _, _, _, _, aws, _) = synthetic_secrets();
     write(
         &root,
@@ -604,7 +603,7 @@ fn privacy_scan_fix_rescan_journey() {
     let before = snapshot(&root);
 
     // 1. Dirty scan -> exit 1, redacted paths and redacted secret snippets.
-    let dirty_json_1 = privacy_cmd(&root, &["--format", "json"]);
+    let dirty_json_1 = privacy_cmd(&root, &["--format", "json", "--hide-paths"]);
     assert_eq!(dirty_json_1.code, 1, "{}", dirty_json_1.stderr);
     assert!(!dirty_json_1.stdout.contains("deploy.md"));
     assert!(!dirty_json_1.stdout.contains(&ghp));
@@ -613,17 +612,17 @@ fn privacy_scan_fix_rescan_journey() {
     assert!(!dirty_json_1.stdout.contains("support@example.com"));
 
     let parsed: serde_json::Value = serde_json::from_str(&dirty_json_1.stdout).unwrap();
-    assert_eq!(parsed["schema"], "lore-privacy/v1");
-    assert_eq!(parsed["summary"]["files"], 2);
+    assert_eq!(parsed["schema"], "lore-privacy/v2");
+    assert_eq!(parsed["summary"]["documents"], 2);
     assert_eq!(parsed["summary"]["findings"], 7);
 
     // 2. Repeat run is byte-identical and read-only.
-    let dirty_json_2 = privacy_cmd(&root, &["--format", "json"]);
+    let dirty_json_2 = privacy_cmd(&root, &["--format", "json", "--hide-paths"]);
     assert_eq!(dirty_json_2.code, 1);
     assert_eq!(dirty_json_2.stdout_bytes, dirty_json_1.stdout_bytes);
     assert_eq!(snapshot(&root), before);
 
-    let dirty_text = privacy_cmd(&root, &["--reveal-paths"]);
+    let dirty_text = privacy_cmd(&root, &[]);
     assert_eq!(dirty_text.code, 1);
     assert!(dirty_text.stdout.contains("deploy.md:"));
     assert!(!dirty_text.stdout.contains(&ghp));
@@ -631,13 +630,8 @@ fn privacy_scan_fix_rescan_journey() {
     // 3. Remediate leaks and allowlist the documented support address.
     write(
         &root,
-        "lore.json",
-        r#"{
-  "types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 365}],
-  "privacy": {
-    "allow_emails": ["support@example.com"]
-  }
-}"#,
+        "lore.yaml",
+        format!("{CONFIG}privacy: {{allow_emails: [support@example.com]}}\n"),
     );
     write(
         &root,
@@ -655,24 +649,774 @@ fn privacy_scan_fix_rescan_journey() {
         clean_json.stdout, clean_json.stderr
     );
     let clean_parsed: serde_json::Value = serde_json::from_str(&clean_json.stdout).unwrap();
-    assert_eq!(clean_parsed["summary"]["files"], 2);
+    assert_eq!(clean_parsed["summary"]["documents"], 2);
     assert_eq!(clean_parsed["summary"]["findings"], 0);
 
     let clean_text = privacy_cmd(&root, &[]);
     assert_eq!(clean_text.code, 0);
     assert!(clean_text
         .stdout
-        .starts_with("lore privacy: 0 findings in 2 files\n"));
+        .starts_with("2 documents read, 0 findings. "));
+}
+
+// The cases by their numbers in the list of cases.
+
+/// The line that says what was not searched.
+const GIT: &str =
+    "Only the files as they are now were read. Older versions in Git were not searched.";
+
+/// Asserts that a run ends with `code` and prints exactly `expected`.
+fn assert_prints(root: &Path, args: &[&str], code: i32, expected: &[&str]) {
+    let out = privacy_cmd(root, args);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines, expected, "{args:?}");
+    assert_eq!((out.code, out.stderr.as_str()), (code, ""), "{args:?}");
+}
+
+/// The lines of `lore check` or `lore privacy` that stop.
+fn stops(stdout: &str) -> Vec<String> {
+    let lines = stdout.lines().filter(|line| line.starts_with("stops "));
+    let mut lines: Vec<String> = lines.map(str::to_string).collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn privacy_1_and_5_nothing_found_says_what_was_not_read() {
+    let root = clean_tree("privacy-1");
+    let nothing = "1 document read, 0 findings. Not read: 0 files that are not Markdown.";
+    assert_prints(&root, &[], 0, &[nothing, GIT]);
+    write(&root, "a.pdf", "x");
+    let one = "1 document read, 0 findings. Not read: 1 file that is not Markdown.";
+    assert_prints(&root, &[], 0, &[one, GIT]);
+    for name in ["papers/b.pdf", "papers/c.JPG", "d.txt"] {
+        write(&root, name, "mail jo@corp.test");
+    }
+    let more = "1 document read, 0 findings. Not read: 4 files that are not Markdown.";
+    assert_prints(&root, &[], 0, &[more, GIT]);
+}
+
+#[test]
+fn privacy_2_3_and_8_a_finding_names_file_line_and_kind() {
+    let root = clean_tree("privacy-2");
+    let (ghp, ..) = synthetic_secrets();
+    write(&root, "guides/deploy.md", format!("# Deploy\n\n{ghp}\n"));
+    write(
+        &root,
+        "guides/setup.md",
+        "Path /home/jotest/x\nask jo@corp.test\non 10.1.2.3\n",
+    );
+    assert_prints(
+        &root,
+        &[],
+        1,
+        &[
+            "3 documents read, 4 findings. Not read: 0 files that are not Markdown.",
+            GIT,
+            "stops   guides/deploy.md:3: secret (github-token), value hidden. Remove it, or allow \
+             it under privacy in lore.yaml.",
+            "stops   guides/setup.md:1: path (linux-home-path). Remove it, or allow it under \
+             privacy in lore.yaml.",
+            "stops   guides/setup.md:2: email (email-address). Remove it, or allow it under \
+             privacy in lore.yaml.",
+            "stops   guides/setup.md:3: network (rfc1918-ip). Remove it, or allow it under \
+             privacy in lore.yaml.",
+        ],
+    );
+}
+
+/// The next step names the file that this call reads, and without settings it
+/// says that somebody has to make it.
+#[test]
+fn privacy_2_the_next_step_names_the_settings_in_use() {
+    let root = TempDir::new("privacy-2-settings");
+    write(&root, "My Docs/a.md", "on 10.1.2.3\n");
+    write(&root, "scan.yaml", "types: {note: {}}\n");
+    // Relative names: Lore hides the user name in the path of a home folder,
+    // and the scratch folder may lie in one.
+    let (docs, scan) = ("My Docs", "scan.yaml");
+    let lore = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        common::Output {
+            code: out.status.code().unwrap(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stdout_bytes: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    };
+    let found = "a.md:1: network (rfc1918-ip). Remove it, or";
+    let by_config = format!("stops   {found} allow it under privacy in {scan}.");
+    let out = lore(&["privacy", docs, "--config", scan]);
+    assert_eq!((out.code, stops(&out.stdout)), (1, vec![by_config.clone()]));
+    // lore check reads the same file.
+    let out = lore(&["check", docs, "--config", scan]);
+    assert_eq!((out.code, stops(&out.stdout)), (1, vec![by_config]));
+    let out = lore(&["privacy", docs]);
+    let without = "create lore.yaml with at least one type in the searched folder and add the \
+                   exception there under privacy.";
+    assert_eq!(stops(&out.stdout), [format!("stops   {found} {without}")]);
+    let json = lore(&["privacy", docs, "--format", "json"]).stdout;
+    assert!(json.contains(without), "{json}");
+    // The named step works in each case.
+    let allow = "types: {note: {}}\nprivacy: {allow: [{file: a.md, kind: rfc1918-ip}]}\n";
+    write(&root, "scan.yaml", allow);
+    let out = lore(&["privacy", docs, "--config", scan]);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    let said = format!("0 found, 1 allowed by {scan}\n");
+    assert!(out.stdout.contains(&said), "{}", out.stdout);
+    write(&root, "My Docs/lore.yaml", allow);
+    assert_eq!(lore(&["privacy", docs]).code, 0);
+    write(&root, "scan.yaml", "types: {note: {}}\nmax_file_bytes: 5\n");
+    let out = lore(&["privacy", docs, "--config", scan]);
+    let raise = format!("Raise max_file_bytes in {scan}.");
+    assert!(out.stdout.contains(&raise), "{}", out.stdout);
+}
+
+#[test]
+fn privacy_3_the_personal_sets_do_not_look_for_addresses_and_home_paths() {
+    let sets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sets");
+    for (set, is_personal) in [
+        ("personal-affairs", true),
+        ("personal-project", true),
+        ("technical-project", false),
+    ] {
+        let root = TempDir::new(&format!("privacy-3-{set}"));
+        fs::copy(sets.join(set).join("lore.yaml"), root.join("lore.yaml")).unwrap();
+        write(
+            &root,
+            "a.md",
+            "ask jo@corp.test, see /Users/jotest/a\non 10.1.2.3\n",
+        );
+        let out = privacy_cmd(&root, &[]);
+        assert_eq!(out.code, 1, "{set}: {}{}", out.stdout, out.stderr);
+        let network = "stops   a.md:2: network (rfc1918-ip). Remove it, or allow it under \
+                       privacy in lore.yaml."
+            .to_string();
+        let off = "Not searched for, switched off in lore.yaml: email-address, linux-home-path, \
+                   macos-home-path, windows-home-path\n";
+        if is_personal {
+            assert_eq!(stops(&out.stdout), [network], "{set}");
+            assert!(out.stdout.contains(off), "{set}: {}", out.stdout);
+        } else {
+            assert_eq!(stops(&out.stdout).len(), 3, "{set}: {}", out.stdout);
+            assert!(!out.stdout.contains("switched off"), "{set}");
+        }
+    }
+}
+
+#[test]
+fn privacy_4_one_line_allows_one_kind_in_one_file() {
+    let root = clean_tree("privacy-4");
+    let (ghp, ..) = synthetic_secrets();
+    let text = format!("ask jo@corp.test\non 10.1.2.3\n{ghp}\n");
+    write(&root, "guides/setup.md", &text);
+    write(&root, "guides/other.md", "ask jo@corp.test\n");
+    let allow = "{file: guides/setup.md, kind: email-address}";
+    let token = "{file: guides/setup.md, kind: github-token}";
+    let settings = format!("{CONFIG}privacy: {{allow: [{allow}, {token}]}}\n");
+    write(&root, "lore.yaml", settings);
+    assert_prints(
+        &root,
+        &[],
+        1,
+        &[
+            "3 documents read, 2 findings. Not read: 0 files that are not Markdown.",
+            GIT,
+            "2 found, 2 allowed by lore.yaml",
+            "stops   guides/other.md:1: email (email-address). Remove it, or allow it under \
+             privacy in lore.yaml.",
+            "stops   guides/setup.md:2: network (rfc1918-ip). Remove it, or allow it under \
+             privacy in lore.yaml.",
+        ],
+    );
+}
+
+#[test]
+fn privacy_6_a_file_that_cannot_be_searched_is_named() {
+    let root = TempDir::new("privacy-6");
+    write(
+        &root,
+        "lore.yaml",
+        "types: {doc: {}}\nmax_file_bytes: 100\n",
+    );
+    write(&root, "a.md", "ask jo@corp.test\n");
+    write(&root, "big.md", "x".repeat(101));
+    write(&root, "notes/old-letter.md", b"\xff ask jo@corp.test\n");
+    assert_prints(
+        &root,
+        &[],
+        2,
+        &[
+            "1 document read, 1 finding. Not read: 0 files that are not Markdown.",
+            GIT,
+            "unread  big.md: larger than 100 bytes, not searched. Raise max_file_bytes in \
+             lore.yaml.",
+            "unread  notes/old-letter.md: not UTF-8, not searched.",
+            "stops   a.md:1: email (email-address). Remove it, or allow it under privacy in \
+             lore.yaml.",
+        ],
+    );
+}
+
+#[test]
+fn privacy_9_without_settings_every_document_is_read() {
+    let root = TempDir::new("privacy-9");
+    write(&root, "a.md", "# A\n");
+    write(&root, "b/c.markdown", "# C\n");
+    let line = "2 documents read (no lore.yaml), 0 findings. Not read: 0 files that are not \
+                Markdown.";
+    assert_prints(&root, &[], 0, &[line, GIT]);
+}
+
+#[test]
+fn privacy_10_the_three_older_settings_stay() {
+    let root = TempDir::new("privacy-10");
+    let privacy = "privacy: {allow_emails: ['*@example.com'], allow_private_ips: [10.0.0.0/8], \
+                   allow_paths: ['samples/**']}\nexclude: ['old/**']\n";
+    write(&root, "lore.yaml", format!("{CONFIG}{privacy}"));
+    write(&root, "a.md", "ask docs@example.com on 10.1.2.3\n");
+    write(&root, "samples/b.md", "ask jo@corp.test\n");
+    write(&root, "old/c.md", "ask jo@corp.test\n");
+    let left_out = "Not read: 0 files that are not Markdown, 1 document left out by allow_paths, \
+                    1 document left out by exclude.";
+    assert_prints(
+        &root,
+        &[],
+        0,
+        &[
+            &format!("1 document read, 0 findings. {left_out}"),
+            GIT,
+            "0 found, 2 allowed by lore.yaml",
+        ],
+    );
+    write(&root, "d.md", "ask jo@corp.test\n");
+    assert_prints(
+        &root,
+        &["--allow-email", "jo@corp.test"],
+        0,
+        &[
+            &format!("2 documents read, 0 findings. {left_out}"),
+            GIT,
+            "0 found, 2 allowed by lore.yaml, 1 allowed by the options of this call",
+        ],
+    );
+}
+
+#[test]
+fn privacy_11_a_private_value_in_a_name_is_found_and_hidden() {
+    let root = clean_tree("privacy-11");
+    write(&root, "guides/jo.test@corp.test.md", doc("# A\n"));
+    write(&root, "server-10.1.2.3/b.md", doc("# B\n"));
+    assert_prints(
+        &root,
+        &[],
+        1,
+        &[
+            "3 documents read, 2 findings. Not read: 0 files that are not Markdown.",
+            GIT,
+            "stops   guides/[hidden].md:1: private data in the file name (email-address). Rename \
+             it, or allow it under privacy in lore.yaml.",
+            "stops   [hidden]/b.md:1: private data in the folder name (rfc1918-ip). Rename it, \
+             or allow it under privacy in lore.yaml.",
+        ],
+    );
+    // One line allows a name too.
+    let allow = "privacy: {allow: [{file: 'server-*/**', kind: rfc1918-ip}]}\n";
+    write(&root, "lore.yaml", format!("{CONFIG}{allow}"));
+    let out = privacy_cmd(&root, &[]);
+    assert_eq!(stops(&out.stdout).len(), 1, "{}", out.stdout);
+    assert!(out.stdout.contains("1 found, 1 allowed by lore.yaml"));
+}
+
+/// A name with a private value stands in no output of either command, also
+/// where the document has other faults or is the target of a broken link.
+#[test]
+fn privacy_11_no_output_holds_a_private_value_of_a_name() {
+    let root = clean_tree("privacy-11-check");
+    write(&root, "guides/jo.test@corp.test.md", "# No labels\n");
+    write(&root, "host-10.1.2.3/b.md", b"\xff");
+    write(
+        &root,
+        "guides/links.md",
+        doc("# Links\n\n[a](gone.test@corp.test.md)\n[[gone.wiki@corp.test]]\n"),
+    );
+    for command in ["check", "privacy"] {
+        for extra in [
+            &[][..],
+            &["--hide-paths"],
+            &["--format", "json"],
+            &["--format", "json", "--hide-paths"],
+        ] {
+            let mut args: Vec<OsString> = vec![command.into(), root.as_os_str().into()];
+            args.extend(extra.iter().map(Into::into));
+            let out = lore(args);
+            assert_eq!(out.code, 2, "{command} {extra:?}: {}", out.stderr);
+            let said = format!("{}{}", out.stdout, out.stderr);
+            for part in ["corp.test", "jo.test", "gone.", "10.1.2.3"] {
+                assert!(!said.contains(part), "{command} {extra:?}: {part}\n{said}");
+            }
+            let mark = if extra.contains(&"--hide-paths") {
+                "path#"
+            } else {
+                "guides/[hidden].md"
+            };
+            assert!(said.contains(mark), "{command} {extra:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn check_4_and_privacy_7_private_data_stops_whatever_is_enforced() {
+    let root = TempDir::new("privacy-7");
+    write(&root, "lore.yaml", format!("{CONFIG}enforce: list\n"));
+    write(&root, "docs/README.md", "# Home\n\n[gone](gone.md)\n");
+    write(
+        &root,
+        "docs/plan/servers.md",
+        doc("# Servers\n\non 10.1.2.3\n"),
+    );
+    let out = common::check(&root, &[]);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    let line = "stops   docs/plan/servers.md:13: network (rfc1918-ip). Remove it, or allow it \
+                under privacy in lore.yaml.";
+    assert_eq!(stops(&out.stdout), [line]);
+    assert!(out.stdout.contains(" 1 stop, "), "{}", out.stdout);
+    let other = "would stop  docs/README.md:3: ";
+    assert!(out.stdout.contains(other), "{}", out.stdout);
+
+    // Without the private data the same folder passes.
+    write(&root, "docs/plan/servers.md", doc("# Servers\n"));
+    assert_eq!(common::check(&root, &[]).code, 0);
+}
+
+#[test]
+fn check_stops_on_a_mailto_address_that_is_not_allowed() {
+    let root = clean_tree("privacy-mailto");
+    let allow = "privacy: {allow_emails: [docs@example.com]}\n";
+    write(
+        &root,
+        "lore.yaml",
+        format!("{CONFIG}enforce: list\n{allow}"),
+    );
+    let page = |address: &str| write(&root, "a.md", doc(&format!("[mail](mailto:{address})\n")));
+    page("docs@example.com");
+    let out = common::check(&root, &[]);
+    assert_eq!((out.code, stops(&out.stdout)), (0, vec![]));
+    page("other@example.com");
+    let out = common::check(&root, &[]);
+    let line = "stops   a.md:11: email (email-address). Remove it, or allow it under privacy in \
+                lore.yaml."
+        .to_string();
+    assert_eq!((out.code, stops(&out.stdout)), (1, vec![line]));
+}
+
+/// The Git hook passes names in; private data stops there too, in the content
+/// and in a folder name, and only for the files that it names.
+#[test]
+fn check_changed_stops_on_private_data_in_the_named_files() {
+    let root = clean_tree("privacy-changed");
+    write(&root, "lore.yaml", format!("{CONFIG}enforce: list\n"));
+    write(&root, "a.md", doc("on 10.1.2.3\n"));
+    write(&root, "b.md", doc("ask jo@corp.test\n"));
+    write(&root, "jo@corp.test/c.md", doc("# C\n"));
+    let changed = |names: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args(["check", "--as-of", common::AS_OF, "--changed"])
+            .args(names)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        (out.status.code(), stops(&text))
+    };
+    let a = "stops   a.md:11: network (rfc1918-ip). Remove it, or allow it under privacy in \
+             lore.yaml."
+        .to_string();
+    let c = "stops   [hidden]/c.md:1: private data in the folder name (email-address). Rename \
+             it, or allow it under privacy in lore.yaml."
+        .to_string();
+    assert_eq!(changed(&["README.md"]), (Some(0), vec![]));
+    assert_eq!(changed(&["a.md"]), (Some(1), vec![a]));
+    assert_eq!(changed(&["jo@corp.test/c.md"]), (Some(1), vec![c]));
+}
+
+/// Both commands find the same on the same folder.
+#[test]
+fn check_and_privacy_never_disagree() {
+    let root = TempDir::new("privacy-both");
+    let (ghp, _, _, _, _, aws, _) = synthetic_secrets();
+    let privacy = "exclude: ['old/**']\nprivacy:\n  off: [macos-home-path]\n  \
+                   allow_emails: ['*@example.com']\n  allow_paths: ['samples/**']\n  \
+                   allow: [{file: a.md, kind: rfc1918-ip}]\n";
+    write(&root, "lore.yaml", format!("{CONFIG}{privacy}"));
+    let text = format!(
+        "docs@example.com jo@corp.test 10.1.2.3 100.64.1.2\n/Users/jotest/a /home/jotest/b\n\
+         {ghp} {aws}\nbox.tail0test.ts.net\n"
+    );
+    for path in [
+        "a.md",
+        "b/c.markdown",
+        "old/d.md",
+        "samples/e.md",
+        "jo@corp.test/f.md",
+    ] {
+        write(&root, path, doc(&text));
+    }
+    write(&root, "labels.md", "---\nowner: jo@corp.test\n---\n");
+    write(&root, "broken.md", "---\nowner: jo@corp.test\n");
+    write(&root, "not-text.md", b"\xff");
+
+    let findings = |command: &str| {
+        let args = [
+            command.as_ref(),
+            root.as_os_str(),
+            "--format".as_ref(),
+            "json".as_ref(),
+        ];
+        let out = lore(args);
+        assert_eq!(out.code, 2, "{command}: {}", out.stderr);
+        let json: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        let all = json["findings"].as_array().unwrap().iter();
+        let mut found: Vec<String> = all
+            .filter(|f| command == "privacy" || f["check"] == "privacy")
+            .map(|f| format!("{} {} {} {}", f["path"], f["line"], f["code"], f["message"]))
+            .collect();
+        found.sort();
+        found
+    };
+    let found = findings("privacy");
+    assert!(found.len() > 20, "{found:#?}");
+    assert_eq!(findings("check"), found);
+
+    let privacy = privacy_cmd(&root, &[]).stdout;
+    let check = stops(&common::check(&root, &[]).stdout);
+    for line in stops(&privacy) {
+        assert!(check.contains(&line), "{line}\n{check:#?}");
+    }
+}
+
+/// What `lore check` prints without private data holds no word of it, so that
+/// it is the same as before the search was added.
+#[test]
+fn check_says_nothing_about_private_data_where_there_is_none() {
+    let root = clean_tree("privacy-none");
+    write(&root, "home/garden/a.md", doc("# A\n\n[gone](gone.md)\n"));
+    for args in [&[][..], &["--format", "json"]] {
+        let out = common::check(&root, args);
+        assert_eq!(out.code, 1, "{}", out.stderr);
+        assert!(out.stdout.contains("home/garden/a.md"), "{}", out.stdout);
+        let said = out.stdout.to_lowercase();
+        assert!(!said.contains("priva"), "{said}");
+    }
+}
+
+/// The standard error of `lore check` in `folder`, which must end with 2.
+fn wrong_check(folder: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+        .arg("check")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{args:?}: {said}");
+    said
+}
+
+#[test]
+fn check_errors_never_show_a_private_value() {
+    let base = TempDir::new("check-error-values");
+    write(&base, "tree/lore.yaml", CONFIG);
+    write(&base, "tree/a.txt", "x");
+    write(&base, "tree/jo@corp.test.txt", "x");
+    let private = "types: {doc: {}}\nexclude: ['[jo@corp.test']\n";
+    write(&base, "tree/bad.yaml", private);
+    write(&base, "bad/lore.yaml", private);
+    write(&base, "none-jo@corp.test/a.md", "# A\n");
+    write(&base, "old-jo@corp.test/lore.json", "{}");
+    let tree = base.join("tree");
+    let mut wrong = Vec::new();
+    for args in [
+        &["--as-of", "jo@corp.test"][..],
+        &["--format=jo@corp.test"],
+        &["--jo@corp.test"],
+        &["--confg=jo@corp.test"],
+        &["a.md", "jo@corp.test"],
+        &["jo@corp.test"],
+        &["jo@corp.test.txt"],
+        &["--config", "jo@corp.test"],
+        &["--config", "lore.yaml", "jo@corp.test"],
+        &["--config", "lore.yaml", "jo@corp.test.txt"],
+        &["--config", "bad.yaml"],
+        &["../bad"],
+        &["../none-jo@corp.test"],
+        &["../old-jo@corp.test"],
+    ] {
+        for hide in [false, true] {
+            let mut args = args.to_vec();
+            if hide {
+                args.push("--hide-paths");
+            }
+            let said = wrong_check(&tree, &args);
+            if said.contains("corp.test") {
+                wrong.push((args.join(" "), said.lines().next().unwrap().to_string()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn check_errors_hide_paths_when_asked() {
+    let base = TempDir::new("check-error-paths");
+    write(&base, "tree/lore.yaml", CONFIG);
+    write(&base, "tree/client-folder.txt", "x");
+    let bad = "types: {doc: {}}\nexclude: ['client-folder//x']\n";
+    write(&base, "tree/bad.yaml", bad);
+    write(&base, "bad/lore.yaml", bad);
+    write(&base, "client-folder/a.md", "# A\n");
+    write(&base, "old/client-folder/lore.json", "{}");
+    let tree = base.join("tree");
+    let mut wrong = Vec::new();
+    for args in [
+        &["--as-of", "/srv/client-folder"][..],
+        &["--format", "/srv/client-folder"],
+        &["-/srv/client-folder"],
+        &["a.md", "client-folder/b.md"],
+        &["client-folder/gone"],
+        &["client-folder.txt"],
+        &["--config", "client-folder.yaml"],
+        &["--config", "bad.yaml"],
+        &["--config", "lore.yaml", "client-folder"],
+        &["--config", "lore.yaml", "client-folder.txt"],
+        &["../bad"],
+        &["../client-folder"],
+        &["../old/client-folder"],
+    ] {
+        let shown = wrong_check(&tree, args);
+        let hidden = wrong_check(&tree, &[args, &["--hide-paths"]].concat());
+        if !shown.contains("client-folder")
+            || hidden.contains("client-folder")
+            || !hidden.contains("path#")
+        {
+            let first = |text: &str| text.lines().next().unwrap().to_string();
+            wrong.push((first(&shown), first(&hidden)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // As the value of an option it does not ask to hide anything.
+    let said = wrong_check(
+        &tree,
+        &["--config", "--hide-paths", "a.md", "client-folder"],
+    );
+    assert!(said.contains("client-folder"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn check_changed_hides_a_name_that_it_cannot_open() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = clean_tree("check-changed-locked");
+    write(&root, "locked/a.md", doc("# A\n"));
+    // Its name begins like an error about `x`.
+    write(&root, "x: locked/a.md", doc("# A\n"));
+    let allow = |mode| {
+        for folder in ["locked", "x: locked"] {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(root.join(folder), mode).unwrap();
+        }
+    };
+    allow(0o000);
+    let readable = root.join("locked/a.md").symlink_metadata().is_ok();
+    let run = |name: &str, extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args(["check", "--changed", "README.md", "x", name])
+            .args(extra)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let folders = ["locked", "x: locked"];
+    let said = folders.map(|folder| {
+        let name = format!("{folder}/jo@corp.test.md");
+        (run(&name, &[]), run(&name, &["--hide-paths"]))
+    });
+    allow(0o755);
+    if readable {
+        // An administrator may open everything.
+        return;
+    }
+    for (folder, (shown, hidden)) in folders.iter().zip(said) {
+        let line = format!("lore: cannot open {folder}/[hidden].md: permission denied\n");
+        assert_eq!(shown, line);
+        let name = format!("{folder}/jo@corp.test.md");
+        let line = format!(
+            "lore: cannot open {}: permission denied\n",
+            lore_core::report::redact(&name)
+        );
+        assert_eq!(hidden, line);
+    }
+}
+
+/// Runs `lore` with `command` on `root` again and again while `page` is
+/// exchanged for a symbolic link to `target` and back, and gives each output
+/// to `look`.
+#[cfg(unix)]
+fn while_a_page_changes(
+    root: &Path,
+    command: &str,
+    page: &str,
+    target: &Path,
+    mut look: impl FnMut(&common::Output),
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Pages before it, so that some time passes between the walk and its turn.
+    for i in 0..300 {
+        write(root, &format!("a/{i:03}.md"), doc("# A\n"));
+    }
+    let kept = root.join("kept.txt");
+    fs::copy(root.join(page), &kept).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let beside = root.join("beside.txt");
+            while !done.load(Ordering::Relaxed) {
+                fs::copy(&kept, &beside).unwrap();
+                fs::rename(&beside, root.join(page)).unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+                std::os::unix::fs::symlink(target, &beside).unwrap();
+                fs::rename(&beside, root.join(page)).unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+        let args = [command.as_ref(), root.as_os_str(), "--format=json".as_ref()];
+        let outputs: Vec<common::Output> = (0..40).map(|_| lore(args)).collect();
+        done.store(true, Ordering::Relaxed);
+        outputs.iter().for_each(&mut look);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_takes_the_place_of_a_page_is_not_followed() {
+    let root = clean_tree("privacy-exchanged");
+    let outside = TempDir::new("privacy-exchanged-outside");
+    write(&outside, "b.md", "ask jo@corp.test\n");
+    write(&root, "z.md", doc("# Z\n"));
+    while_a_page_changes(&root, "privacy", "z.md", &outside.join("b.md"), |out| {
+        assert!(!out.stdout.contains("email-address"), "{}", out.stdout);
+    });
+}
+
+/// Every page that `check` counts was also searched, or it is named.
+#[cfg(unix)]
+#[test]
+fn check_names_a_page_that_the_search_could_not_read() {
+    let root = clean_tree("check-exchanged");
+    write(&root, "clean.txt", doc("# Clean\n"));
+    write(&root, "z.md", doc("ask jo@corp.test\n"));
+    while_a_page_changes(&root, "check", "z.md", &root.join("clean.txt"), |out| {
+        let json: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        if json["summary"]["documents"] == 302 {
+            let mut not_read = json["not_read"].as_array().unwrap().iter();
+            let is_named = not_read.any(|one| one["path"] == "z.md") && out.code == 2;
+            let is_found = json["summary"]["by_check"]["privacy"] == 1;
+            assert!(is_named || is_found, "{}", out.code);
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn privacy_12_a_folder_that_cannot_be_read_ends_with_2() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = clean_tree("privacy-12");
+    write(&root, "drafts/private/a.md", "# A\n");
+    let folder = root.join("drafts/private");
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let readable = fs::read_dir(&folder).is_ok();
+    let out = privacy_cmd(&root, &[]);
+    let json = privacy_cmd(&root, &["--format", "json"]);
+    allow(0o755);
+    if readable {
+        // An administrator may read every folder.
+        return;
+    }
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let first = "1 document read, 0 findings. Not read: 0 files that are not Markdown.";
+    let incomplete = "Scan incomplete. Could not read drafts/private/.";
+    assert_eq!(lines, [first, GIT, incomplete]);
+    assert_eq!((out.code, json.code), (2, 2));
+    let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(json["not_read"][0]["path"], "drafts/private");
+    assert_eq!(json["not_read"][0]["code"], "unreadable-directory");
+}
+
+#[test]
+fn g29_json_holds_what_the_text_says() {
+    let root = clean_tree("privacy-json");
+    write(&root, "a.pdf", "x");
+    write(&root, "guides/jo@corp.test.md", "on 10.1.2.3\n");
+    let json = privacy_cmd(&root, &["--format", "json"]);
+    let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let wanted = serde_json::json!({
+        "schema": "lore-privacy/v2",
+        "paths": "shown",
+        "has_settings": true,
+        "git_history_searched": false,
+        "switched_off": [],
+        "summary": {
+            "documents": 2,
+            "findings": 2,
+            "by_category": {"network": 1, "path": 0, "secret": 0, "email": 1},
+            "allowed_by_settings": 0,
+            "allowed_by_options": 0,
+            "not_read": 0,
+            "left_out": {
+                "not_markdown": 1, "symbolic_links": 0, "allow_paths": 0, "exclude": 0,
+            },
+        },
+        "findings": [
+            {
+                "path": "guides/[hidden].md",
+                "line": 1,
+                "category": "email",
+                "code": "email-address",
+                "place": "file-name",
+                "message": "private data in the file name (email-address). Rename it, or allow it \
+                            under privacy in lore.yaml.",
+            },
+            {
+                "path": "guides/[hidden].md",
+                "line": 1,
+                "column": 4,
+                "category": "network",
+                "code": "rfc1918-ip",
+                "place": "text",
+                "message": "network (rfc1918-ip). Remove it, or allow it under privacy in \
+                            lore.yaml.",
+                "redacted": "10.[REDACTED]",
+            },
+        ],
+        "not_read": [],
+    });
+    assert_eq!(json, wanted);
 }
 
 #[test]
 fn privacy_on_two_thousand_clean_documents_is_deterministic_and_fast() {
     let root = TempDir::new("privacy-bench");
-    write(
-        &root,
-        "lore.json",
-        r#"{"types": [{"name": "doc", "include": ["**/*.md"], "max_age_days": 365}]}"#,
-    );
+    write(&root, "lore.yaml", CONFIG);
     const DOCS: usize = 2_000;
     const AREAS: usize = 20;
     let mut readme = String::from("# Bench\n\n");

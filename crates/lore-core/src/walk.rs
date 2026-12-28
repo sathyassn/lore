@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::folder::{cause, Folder, Kind, NotOpened};
 use crate::report::TreePath;
 
 /// A regular file found by the walk.
@@ -11,14 +12,18 @@ use crate::report::TreePath;
 pub struct File {
     /// The tree-relative path, exact to the byte.
     pub path: TreePath,
-    /// The native path the file is opened by. It is never rebuilt from a
-    /// displayed path, so a name that is not valid UTF-8 opens the right file.
+    /// The native path of the file. It is never rebuilt from a displayed path,
+    /// so a name that is not valid UTF-8 is the right one.
     pub full: PathBuf,
+    /// The same path, counted from the root.
+    inside: PathBuf,
 }
 
 /// Files found under the root, sorted by their exact relative path bytes.
 #[derive(Debug, Default)]
 pub struct Tree {
+    /// The root, if it could be opened.
+    root: Option<Folder>,
     pub files: Vec<File>,
     /// Directories walked into, sorted (the root is the empty path).
     pub dirs: Vec<TreePath>,
@@ -28,7 +33,23 @@ pub struct Tree {
     pub unreadable: Vec<(TreePath, String)>,
 }
 
-/// Lists regular files under `root`.
+impl Tree {
+    /// Opens a file that the walk has found, from the folder that it walked.
+    pub fn open(&self, file: &File) -> Result<fs::File, NotOpened> {
+        match &self.root {
+            Some(root) => root.file(&file.inside),
+            None => Err(NotOpened::Exchanged),
+        }
+    }
+
+    /// When a file that the walk has found came to its place, in seconds
+    /// since 1970, as [`Folder::came`] says.
+    pub fn came(&self, file: &File) -> Option<i64> {
+        self.root.as_ref()?.came(&file.inside)
+    }
+}
+
+/// Lists regular files under `root`, a path without links.
 ///
 /// Symbolic links are never followed during the walk, so a link loop cannot
 /// make it run forever, and a link out of the tree cannot pull outside files
@@ -36,7 +57,17 @@ pub struct Tree {
 /// check. Directories named `.git` are skipped.
 pub fn walk(root: &Path) -> Tree {
     let mut tree = Tree::default();
-    visit(root, &TreePath::default(), &mut tree);
+    let top = TreePath::default();
+    match Folder::open(root) {
+        Ok(root) => {
+            visit(&root, Path::new(""), &top, &mut tree);
+            tree.root = Some(root);
+        }
+        Err(e) => {
+            tree.unreadable.push((display_dir(&top), reason(e)));
+            tree.dirs.push(top);
+        }
+    }
     tree.files.sort_by(|a, b| a.path.cmp(&b.path));
     tree.dirs.sort();
     tree.symlinks.sort();
@@ -57,47 +88,39 @@ pub fn child(prefix: &TreePath, name: &OsStr) -> TreePath {
     TreePath::from_bytes(bytes)
 }
 
-fn visit(dir: &Path, prefix: &TreePath, tree: &mut Tree) {
+/// Lists the folder at `inside`, which is `prefix`, and those in it. Each is
+/// opened from the root again, so that a deep tree needs few open folders.
+fn visit(root: &Folder, inside: &Path, prefix: &TreePath, tree: &mut Tree) {
     tree.dirs.push(prefix.clone());
-    let entries = match fs::read_dir(dir) {
+    let entries = root.folder(inside).and_then(|folder| {
+        let entries = folder.entries();
+        entries.map_err(NotOpened::Unreadable)
+    });
+    let mut entries = match entries {
         Ok(entries) => entries,
-        Err(e) => {
-            tree.unreadable
-                .push((display_dir(prefix), e.kind().to_string()));
-            return;
-        }
+        Err(e) => return tree.unreadable.push((display_dir(prefix), reason(e))),
     };
-    let mut items = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => items.push(entry),
-            Err(e) => {
-                tree.unreadable
-                    .push((display_dir(prefix), e.kind().to_string()));
-                return;
-            }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, kind) in entries {
+        let path = child(prefix, &name);
+        let inside = inside.join(&name);
+        match kind {
+            Kind::Folder if name != ".git" => visit(root, &inside, &path, tree),
+            Kind::File => tree.files.push(File {
+                path,
+                full: root.path().join(&inside),
+                inside,
+            }),
+            Kind::Link => tree.symlinks.push(path),
+            Kind::Folder | Kind::Other => {}
         }
     }
-    items.sort_by_key(|e| e.file_name());
-    for entry in items {
-        let name = entry.file_name();
-        let rel = child(prefix, &name);
-        // `DirEntry::file_type` does not follow symbolic links.
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            if name != ".git" {
-                visit(&entry.path(), &rel, tree);
-            }
-        } else if kind.is_file() {
-            tree.files.push(File {
-                path: rel,
-                full: entry.path(),
-            });
-        } else if kind.is_symlink() {
-            tree.symlinks.push(rel);
-        }
+}
+
+fn reason(error: NotOpened) -> String {
+    match error {
+        NotOpened::Unreadable(e) => cause(e.kind()),
+        NotOpened::NoFile | NotOpened::Exchanged => "it changed meanwhile".to_string(),
     }
 }
 

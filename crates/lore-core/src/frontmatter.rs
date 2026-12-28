@@ -91,6 +91,17 @@ pub enum FieldValue {
     Complex,
 }
 
+/// One entry of a plain list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// The entry's text, as written once quotes are removed.
+    pub text: String,
+    /// Whether it stood without quotes.
+    pub unquoted: bool,
+    /// File line of the entry.
+    pub line: usize,
+}
+
 /// One top-level field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
@@ -98,6 +109,11 @@ pub struct Field {
     pub value: FieldValue,
     /// File line of the key.
     pub line: usize,
+    /// Whether the value is a scalar that stood without quotes.
+    pub unquoted: bool,
+    /// The entries of a list that holds only scalars, also of an empty one.
+    /// `None` for every other value.
+    pub items: Option<Vec<Item>>,
 }
 
 /// The fields of a well-formed block.
@@ -143,6 +159,9 @@ pub fn parse(yaml: &str) -> Result<Fields, Malformed> {
     let mut out = receiver.fields;
     for field in out.fields.iter_mut().chain(out.duplicates.iter_mut()) {
         field.line += FIRST_LINE - 1;
+        for item in field.items.iter_mut().flatten() {
+            item.line += FIRST_LINE - 1;
+        }
     }
     Ok(out)
 }
@@ -155,14 +174,23 @@ struct Receiver {
     seen: BTreeSet<String>,
     /// While inside a field's list or mapping: whether it has had no entry.
     nested_empty: bool,
+    /// The entries of the open list, as long as it holds only scalars.
+    items: Option<Vec<Item>>,
     fields: Fields,
     problem: Option<(&'static str, usize)>,
 }
 
 impl Receiver {
-    fn record(&mut self, value: FieldValue) {
+    fn record(&mut self, value: FieldValue, unquoted: bool) {
+        let items = self.items.take();
         if let Some((key, line)) = self.key.take() {
-            let field = Field { key, value, line };
+            let field = Field {
+                key,
+                value,
+                line,
+                unquoted,
+                items,
+            };
             if self.seen.insert(field.key.clone()) {
                 self.fields.fields.push(field);
             } else {
@@ -200,34 +228,51 @@ impl MarkedEventReceiver for Receiver {
             }
             (1, _) if self.expect_key => self.fail("a field name is not plain text", mark),
             (1, Event::Scalar(text, style, ..)) => {
-                let value = if style == TScalarStyle::Plain && is_null(&text) {
+                let unquoted = style == TScalarStyle::Plain;
+                let value = if unquoted && is_null(&text) {
                     FieldValue::Null
                 } else {
                     FieldValue::Scalar(text)
                 };
-                self.record(value);
+                self.record(value, unquoted);
             }
-            (1, Event::Alias(_)) => self.record(FieldValue::Complex),
+            (1, Event::Alias(_)) => self.record(FieldValue::Complex, false),
             // A field's list or mapping is recorded when it closes, once it
             // is known whether it had any entry.
-            (1, Event::MappingStart(..) | Event::SequenceStart(..)) => {
+            (1, event @ (Event::MappingStart(..) | Event::SequenceStart(..))) => {
                 self.depth = 2;
                 self.nested_empty = true;
+                self.items = matches!(event, Event::SequenceStart(..)).then(Vec::new);
             }
             (2, Event::MappingEnd | Event::SequenceEnd) => {
                 self.depth = 1;
-                self.record(if self.nested_empty {
+                let value = if self.nested_empty {
                     FieldValue::Empty
                 } else {
                     FieldValue::Complex
-                });
+                };
+                self.record(value, false);
             }
             (_, Event::MappingStart(..) | Event::SequenceStart(..)) => {
                 self.nested_empty = false;
+                self.items = None;
                 self.depth += 1;
             }
             (_, Event::MappingEnd | Event::SequenceEnd) => self.depth -= 1,
-            (_, Event::Scalar(..) | Event::Alias(_)) => self.nested_empty = false,
+            (_, Event::Scalar(text, style, ..)) => {
+                self.nested_empty = false;
+                if let Some(items) = &mut self.items {
+                    items.push(Item {
+                        text,
+                        unquoted: style == TScalarStyle::Plain,
+                        line: mark.line(),
+                    });
+                }
+            }
+            (_, Event::Alias(_)) => {
+                self.nested_empty = false;
+                self.items = None;
+            }
         }
     }
 }
@@ -295,6 +340,40 @@ mod tests {
         let keys: Vec<&str> = fields.fields.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys, ["a", "b", "c", "d", "e", "f", "g", "h", "last"]);
         assert_eq!(fields.fields[4].line, 6);
+    }
+
+    #[test]
+    fn a_plain_list_keeps_its_entries_and_a_value_its_quotes() {
+        let fields = parse(
+            "tags: [storage, \"2026\"]\npaths:\n  - a.pdf\n  - b.pdf\nnone: []\n\
+             mixed: [a, [b]]\nmap: {a: b}\nyear: 2026\nversion: '1.10'\nopen:\n",
+        )
+        .unwrap();
+        let field = |key: &str| fields.fields.iter().find(|f| f.key == key).unwrap();
+        let items = |key: &str| {
+            field(key).items.as_ref().map(|items| {
+                items
+                    .iter()
+                    .map(|i| (i.text.as_str(), i.unquoted, i.line))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            items("tags"),
+            Some(vec![("storage", true, 2), ("2026", false, 2)])
+        );
+        assert_eq!(
+            items("paths"),
+            Some(vec![("a.pdf", true, 4), ("b.pdf", true, 5)])
+        );
+        assert_eq!(items("none"), Some(vec![]));
+        assert_eq!(items("mixed"), None);
+        assert_eq!(items("map"), None);
+        assert_eq!(items("year"), None);
+        assert!(field("year").unquoted);
+        assert!(!field("version").unquoted);
+        assert!(!field("tags").unquoted);
+        assert!(field("open").unquoted);
     }
 
     #[test]

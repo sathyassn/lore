@@ -7,7 +7,7 @@ use lore_core::Date;
 
 fn clean_tree(name: &str) -> std::path::PathBuf {
     let root = scratch(name);
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     write(&root, "README.md", doc("# Home\n"));
     root
 }
@@ -42,7 +42,9 @@ fn bad_arguments_exit_two() {
         vec!["check", r, "--as-of", "30/06/2026"],
         vec!["check", r, "--format", "yaml"],
         vec!["check", r, "second-path"],
-        vec!["check", r, "--reveal-paths=yes"],
+        vec!["check", r, "--hide-paths=yes"],
+        // The names of files are shown unless --hide-paths is given.
+        vec!["check", r, "--reveal-paths"],
     ] {
         let out = lore(&args);
         assert_eq!(out.code, 2, "{args:?}: {}", out.stderr);
@@ -64,8 +66,8 @@ fn inline_values_and_config_override() {
     let root = scratch("cli-config");
     write(&root, "README.md", doc("# Home\n"));
     let config_dir = scratch("cli-config-elsewhere");
-    write(&config_dir, "custom.json", CONFIG);
-    let config = config_dir.join("custom.json");
+    write(&config_dir, "custom.yaml", CONFIG);
+    let config = config_dir.join("custom.yaml");
     let out = lore([
         "check".as_ref(),
         root.as_os_str(),
@@ -108,5 +110,5 @@ fn path_defaults_to_the_current_folder() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("in 1 document "));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("1 document checked, "));
 }

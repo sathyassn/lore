@@ -9,11 +9,11 @@
 <!-- One or two sentences: what this exists to do, and the problem it solves. -->
 
 Lore keeps a folder of documents in order, so that a person or an agent can find
-the right one and rely on it. Each document says in a few labelled lines at its
-top what it is; the lists, answers and checks are all made from these lines.
+the right one and rely on it. Each document has a few labels at its top that say
+what it is. Lore lists, finds and checks documents by these labels.
 
-Without this, nobody can say with certainty which decision still holds, which
-insurance ends soon or which links lead nowhere.
+In a folder without labels, somebody has to open many documents to learn which
+decision still holds, which insurance ends soon or which links lead nowhere.
 
 ## Users
 
@@ -35,8 +35,8 @@ insurance ends soon or which links lead nowhere.
 This is the scope of release 0.1.0, planned for 6 January 2027. The table in
 [Rules for every command](cases/every-command.md) says which commands are on main.
 
-- **One program, `lore`,** with twelve commands for the life of a document: set up
-  a folder, write and file documents, ask questions, and keep everything in order.
+- **One program, `lore`,** with twelve commands. They set up a folder, write, file and
+  move documents, answer questions, and check labels and links.
 - **Plain files.** Documents are Markdown files with labels in YAML at the top.
   There is no database. A PDF, photo or office file gets a note beside it that
   carries its labels.
@@ -45,7 +45,8 @@ This is the scope of release 0.1.0, planned for 6 January 2027. The table in
   technical project, a personal project and personal affairs; one for CodeFlow is
   planned.
 - **Changes only after a preview.** A command that changes documents first shows
-  what it would do.
+  what it would do. One exception: `index --output` and `--manifest` write their
+  generated files without a preview.
 - **Systems:** macOS and Linux. Windows is planned for 0.1.0 and comes later if it
   is not proven by then.
 
@@ -55,12 +56,13 @@ This is the scope of release 0.1.0, planned for 6 January 2027. The table in
      do, stated explicitly so planning can be checked against them. -->
 
 - **Lore reads no text inside a PDF or Word file.** It reads the note beside the
-  file, so whatever people will search for has to stand in the note.
-- **Lore makes no sums.** Its output names the amounts; whoever asks adds them up.
+  file, so the words that people will search for have to stand in the note.
+- **Lore makes no sums.** Its output names the amounts, and the user adds them up.
 - **Lore starts no Git and asks no AI.**
 - **Lore uses no network.** The one planned exception is `lore check --web`, and
   only where a folder's settings switch it on.
 - **Lore never writes the records of CodeFlow,** its specifications, epics and
   tasks. It only reads them.
-- **Lore has no undo command.** A command that changes documents shows a
-  preview first, and the user saves the earlier state, for example in Git.
+- **Lore has no undo command.** A command that changes documents shows the change
+  first, except `index --output` and `--manifest`, which write their generated
+  files at once. The user saves the earlier state, for example in Git.

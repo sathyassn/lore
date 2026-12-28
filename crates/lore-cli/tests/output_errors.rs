@@ -15,7 +15,7 @@ use common::{doc, scratch, write, AS_OF, CONFIG};
 /// `privacy` all have findings.
 fn tree_with_findings(name: &str) -> PathBuf {
     let root = scratch(name);
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     write(&root, "README.md", doc("# Home\n"));
     // Built from parts, so that this file holds no private address itself.
     let address = ["10", "0", "0", "1"].join(".");
@@ -29,7 +29,7 @@ fn tree_with_findings(name: &str) -> PathBuf {
 
 fn clean_tree(name: &str) -> PathBuf {
     let root = scratch(name);
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     write(&root, "README.md", doc("# Home\n"));
     root
 }
@@ -67,7 +67,7 @@ fn a_report_that_cannot_be_written_exits_two() {
         args("check", &clean, &[]),
         args("check", &clean, &["--format", "json"]),
         args("check", &findings, &[]),
-        args("index", &clean, &[]),
+        args("index", &clean, &["--format", "markdown"]),
         args("index", &clean, &["--format", "json"]),
         args("privacy", &clean, &[]),
         args("privacy", &findings, &["--format", "json"]),
@@ -130,7 +130,7 @@ fn a_closed_pipe_keeps_the_exit_status_of_the_command() {
     for (args, code) in [
         (args("check", &clean, &[]), 0),
         (args("check", &findings, &["--format", "json"]), 1),
-        (args("index", &clean, &[]), 0),
+        (args("index", &clean, &["--format", "markdown"]), 0),
         (args("privacy", &findings, &[]), 1),
         (vec!["--help".into()], 0),
         (vec!["--version".into()], 0),
@@ -153,10 +153,11 @@ fn a_closed_pipe_keeps_the_exit_status_of_the_command() {
     drop(reader);
     let index = Command::new(env!("CARGO_BIN_EXE_lore"))
         .args(args("index", &findings, &[]))
+        .stdout(Stdio::null())
         .stderr(writer)
         .status()
         .unwrap();
-    if index.code() != Some(1) {
+    if index.code() != Some(0) {
         wrong.push(format!("index findings: {index}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

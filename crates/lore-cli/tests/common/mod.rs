@@ -12,14 +12,24 @@ use std::time::SystemTime;
 /// The fixed date every fixture is checked against.
 pub const AS_OF: &str = "2026-06-30";
 
-/// The standard config for generated trees.
-pub const CONFIG: &str = r#"{
-  "types": [
-    {"name": "note", "include": ["notes/**/*.md"], "max_age_days": 30},
-    {"name": "doc", "include": ["**/*.md"], "max_age_days": 365}
-  ]
-}
-"#;
+/// The standard settings for generated trees. No page is left alone, so that
+/// a `README.md` counts like every other document.
+pub const CONFIG: &str = "\
+without_labels: []
+checks: {orphans: stop, unlabelled: stop}
+labels:
+  owner: {form: text}
+  status: {form: word}
+  source: {form: text}
+  last_reviewed: {form: date}
+types:
+  note:
+    required: [owner, status, source, last_reviewed]
+    max_age_days: 30
+  doc:
+    required: [owner, status, source, last_reviewed]
+    max_age_days: 365
+";
 
 pub struct Output {
     pub code: i32,
@@ -71,6 +81,33 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// An empty folder outside the source tree, removed at the end of its test.
+pub struct Outside(PathBuf);
+
+impl std::ops::Deref for Outside {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// [`scratch`] for a test that must not see the Git repository and the
+/// CodeFlow project of the source tree in the folders above.
+pub fn outside(name: &str) -> Outside {
+    let time = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_nanos();
+    let name = format!("lore-{name}-{}-{time}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    fs::create_dir(&dir).expect("create scratch");
+    Outside(dir.canonicalize().expect("scratch"))
+}
+
 /// Writes `content` to `root/rel`, creating folders.
 pub fn write(root: &Path, rel: &str, content: impl AsRef<[u8]>) {
     let path = root.join(rel);
@@ -78,6 +115,29 @@ pub fn write(root: &Path, rel: &str, content: impl AsRef<[u8]>) {
         fs::create_dir_all(parent).expect("create parent");
     }
     fs::write(path, content).expect("write file");
+}
+
+/// The record of an unfinished run, as Lore leaves it in the collection `root`.
+pub fn record(
+    root: &Path,
+    (command, names): (&str, &[&str]),
+    call: &str,
+    writes: &[(&str, bool)],
+) -> serde_json::Value {
+    let write = |(path, written): &(&str, bool)| {
+        serde_json::json!({
+            "path": path,
+            "written": written,
+        })
+    };
+    serde_json::json!({
+        "schema": "lore-unfinished/v1",
+        "collection": lore_core::unfinished::mark_of(root),
+        "command": command,
+        "names": names,
+        "call": call,
+        "writes": writes.iter().map(write).collect::<Vec<_>>(),
+    })
 }
 
 /// Copies a folder tree (regular files only).
@@ -94,14 +154,24 @@ pub fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// A document with complete, fresh frontmatter.
+/// A document of the type `doc` with complete, fresh labels in eight lines and
+/// an empty line below them, so that `body` begins on line 11. Its title is
+/// the first line of `body` if that is a heading.
 pub fn doc(body: &str) -> String {
-    doc_reviewed("2026-06-01", body)
+    typed("doc", "2026-06-01", body)
 }
 
-pub fn doc_reviewed(last_reviewed: &str, body: &str) -> String {
+/// Like [`doc`], of the type `note` and last reviewed on the given day.
+pub fn note_reviewed(last_reviewed: &str, body: &str) -> String {
+    typed("note", last_reviewed, body)
+}
+
+fn typed(doc_type: &str, last_reviewed: &str, body: &str) -> String {
+    let heading = body.lines().next().and_then(|line| line.strip_prefix("# "));
+    let title = heading.map_or("Untitled", str::trim);
     format!(
-        "---\nowner: docs-team\nstatus: active\nsource: synthetic\nlast_reviewed: {last_reviewed}\n---\n\n{body}"
+        "---\ntype: {doc_type}\ntitle: {title}\ndate: 2026-06-01\nowner: docs-team\n\
+         status: active\nsource: synthetic\nlast_reviewed: {last_reviewed}\n---\n\n{body}"
     )
 }
 
@@ -114,6 +184,17 @@ pub fn snapshot(root: &Path) -> Snapshot {
     let mut out = BTreeMap::new();
     collect(root, &mut out);
     out
+}
+
+/// The same without the times and sizes of the folders. A command that tries a
+/// folder out makes a file there for a moment, and changes them with that.
+pub fn without_folder_times(mut snapshot: Snapshot) -> Snapshot {
+    for (kind, size, time, _) in snapshot.values_mut() {
+        if kind == "dir" {
+            (*size, *time) = (0, None);
+        }
+    }
+    snapshot
 }
 
 fn collect(dir: &Path, out: &mut Snapshot) {
@@ -150,9 +231,17 @@ fn collect(dir: &Path, out: &mut Snapshot) {
     }
 }
 
-/// `(path, "check/code")` pairs from a revealed JSON report.
+/// `(path, "check/code")` pairs from a JSON report of `lore check` that shows
+/// the paths: first the faults and hints, then as `input` what was not read.
 pub fn codes(json: &str) -> Vec<(String, String)> {
     let report: serde_json::Value = serde_json::from_str(json).expect("valid JSON report");
+    let not_read = report["not_read"].as_array().expect("not_read array");
+    let not_read = not_read.iter().map(|f| {
+        (
+            f["path"].as_str().expect("path").to_string(),
+            format!("input/{}", f["code"].as_str().expect("code")),
+        )
+    });
     report["findings"]
         .as_array()
         .expect("findings array")
@@ -167,5 +256,6 @@ pub fn codes(json: &str) -> Vec<(String, String)> {
                 ),
             )
         })
+        .chain(not_read)
         .collect()
 }

@@ -1,0 +1,18 @@
+exclude: ["drafts/**"]
+checks: {orphans: stop, unlabelled: stop}
+labels:
+  owner: {form: text}
+  status: {form: word}
+  source: {form: text}
+  last_reviewed: {form: date}
+  replaced_by: {form: path}
+types:
+  note:
+    folder: notes
+    required: [owner, status, source, last_reviewed]
+    max_age_days: 30
+    successor: {closing_word: archived}
+  doc:
+    required: [owner, status, source, last_reviewed]
+    max_age_days: 365
+    successor: {closing_word: archived}
