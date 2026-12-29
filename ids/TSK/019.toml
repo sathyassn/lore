@@ -1,0 +1,11 @@
+id = "TSK-019"
+uid = "7469dd50-9af2-453e-8d27-a8325a236d40"
+kind = "TSK"
+title = "Every command answers in JSON"
+issuer = "26560960+sathyassn@users.noreply.github.com"
+created = "2026-12-29T08:49:39Z"
+target = "main"
+introduced = "none"
+landed = "none"
+mapped = []
+mapped_by = "none"
