@@ -1,35 +1,47 @@
-//! Read-only privacy and secret scanner (`lore privacy`, `lore-privacy/v1`).
+//! Read-only privacy and secret scanner (`lore privacy`, `lore-privacy/v2`).
 //!
-//! Scans in-scope Markdown documents for private network literals (Tailscale
-//! `*.ts.net`, CGNAT `100.64.0.0/10`, RFC 1918 IPv4), local workstation home
-//! paths (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`), common
+//! Scans in-scope Markdown documents, their names and the names of their
+//! folders for private network literals (Tailscale `*.ts.net`, CGNAT
+//! `100.64.0.0/10`, RFC 1918 IPv4), local workstation home paths
+//! (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`), common
 //! secret/token prefixes and PEM private key headers, and email addresses.
+//!
+//! `lore check` uses the same [`scan`], so the two commands never disagree.
 //!
 //! Matched sensitive values are always redacted in both text and JSON reports
 //! so `lore privacy` never echoes raw secrets or personal data. Like the rest
 //! of `lore-core`, this module never writes files, opens network connections
 //! or spawns processes.
 
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
-use crate::config::{Config, DEFAULT_MAX_FILE_BYTES};
+use crate::config::{Config, CONFIG_FILE, DEFAULT_MAX_FILE_BYTES};
+use crate::documents::{Cause, Unread};
+use crate::folder::{cause, NotOpened};
 use crate::glob::{Glob, GlobError};
 use crate::index::is_symlink_path;
-use crate::report::{redact_bytes, Paths, TreePath};
+use crate::report::{one_line, redact_bytes, Paths, TreePath};
 use crate::{walk, InputError};
 
 /// The privacy report schema identifier.
-pub const PRIVACY_SCHEMA: &str = "lore-privacy/v1";
+pub const PRIVACY_SCHEMA: &str = "lore-privacy/v2";
+
+/// What stands in the place of a private value.
+pub(crate) const HIDDEN: &str = "[hidden]";
+
+/// Why a document was not searched that something else took the place of.
+pub(crate) const CHANGED: &str = "it changed during the search, not searched. Run again.";
 
 /// Which privacy category produced a finding. Order here is report order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PrivacyCategory {
-    /// A file or directory that could not be scanned.
-    Input,
     /// Private network or Tailscale literal.
     Network,
     /// Local workstation home path.
@@ -41,8 +53,7 @@ pub enum PrivacyCategory {
 }
 
 impl PrivacyCategory {
-    pub const ALL: [PrivacyCategory; 5] = [
-        PrivacyCategory::Input,
+    pub const ALL: [PrivacyCategory; 4] = [
         PrivacyCategory::Network,
         PrivacyCategory::Path,
         PrivacyCategory::Secret,
@@ -51,11 +62,28 @@ impl PrivacyCategory {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            PrivacyCategory::Input => "input",
             PrivacyCategory::Network => "network",
             PrivacyCategory::Path => "path",
             PrivacyCategory::Secret => "secret",
             PrivacyCategory::Email => "email",
+        }
+    }
+}
+
+/// Where a private value stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Text,
+    FileName,
+    FolderName,
+}
+
+impl Place {
+    fn as_str(self) -> &'static str {
+        match self {
+            Place::Text => "text",
+            Place::FileName => "file-name",
+            Place::FolderName => "folder-name",
         }
     }
 }
@@ -65,25 +93,59 @@ impl PrivacyCategory {
 pub struct PrivacyFinding {
     /// The tree-relative path of the file.
     pub path: TreePath,
-    /// 1-based line number when the finding comes from file content.
-    pub line: Option<usize>,
+    /// 1-based line number; 1 for a value in a name.
+    pub line: usize,
     /// 1-based character column when the finding comes from file content.
     pub column: Option<usize>,
     pub category: PrivacyCategory,
+    /// The kind, by the word that `lore.yaml` uses for it.
     pub code: &'static str,
     /// Redacted snippet that never contains the raw secret or personal value.
     pub redacted: Option<String>,
+    pub place: Place,
 }
 
 impl PrivacyFinding {
-    pub fn input(code: &'static str, path: impl Into<TreePath>) -> Self {
+    /// What was found and where, without the value, and the next step.
+    /// `settings` is what messages call the settings file, if there is one.
+    pub fn sentence(&self, settings: Option<&str>) -> String {
+        let kind = match self.place {
+            Place::Text => self.category.as_str(),
+            Place::FileName => "private data in the file name",
+            Place::FolderName => "private data in the folder name",
+        };
+        let end = match self.category {
+            PrivacyCategory::Secret => ", value hidden",
+            _ => "",
+        };
+        let next = match self.place {
+            Place::Text => "Remove",
+            Place::FileName | Place::FolderName => "Rename",
+        };
+        let allow = match settings {
+            Some(settings) => format!("allow it under privacy in {}", one_line(settings)),
+            None => format!(
+                "create {CONFIG_FILE} with at least one type in the searched folder and add the \
+                 exception there under privacy"
+            ),
+        };
+        format!("{kind} ({}){end}. {next} it, or {allow}.", self.code)
+    }
+
+    fn name(
+        path: TreePath,
+        category: PrivacyCategory,
+        code: &'static str,
+        place: Place,
+    ) -> PrivacyFinding {
         PrivacyFinding {
-            path: path.into(),
-            line: None,
+            path,
+            line: 1,
             column: None,
-            category: PrivacyCategory::Input,
+            category,
             code,
             redacted: None,
+            place,
         }
     }
 
@@ -97,11 +159,12 @@ impl PrivacyFinding {
     ) -> Self {
         PrivacyFinding {
             path,
-            line: Some(line),
+            line,
             column: Some(column),
             category,
             code,
             redacted: Some(redacted.into()),
+            place: Place::Text,
         }
     }
 }
@@ -158,7 +221,7 @@ impl IpAllowRule {
     }
 }
 
-/// Extra runtime allowlists merged with any `privacy` block in `lore.json`.
+/// Extra runtime allowlists merged with any `privacy` block in `lore.yaml`.
 #[derive(Clone, Debug, Default)]
 pub struct PrivacyOptions {
     /// Lowercase globs matched against lowercase email addresses.
@@ -194,17 +257,49 @@ impl PrivacyOptions {
 }
 
 /// The result of one `lore privacy` run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrivacyReport {
-    /// Number of in-scope files scanned.
-    pub files: usize,
+    /// Number of documents searched.
+    pub documents: usize,
     /// Sorted by path, line, column, category, code and redacted snippet.
     pub findings: Vec<PrivacyFinding>,
+    /// Documents and folders that could not be read, sorted by path.
+    pub not_read: Vec<Unread>,
+    /// Values that the settings allow.
+    pub allowed: usize,
+    /// Values that only the options of this call allow.
+    pub allowed_by_options: usize,
+    /// Files left out because they are not Markdown.
+    pub not_markdown: usize,
+    /// Symbolic links, which are not followed.
+    pub links: usize,
+    /// Documents left out by `allow_paths`.
+    pub skipped: usize,
+    /// Documents left out by `exclude`.
+    pub excluded: usize,
+    /// What messages call the settings file, if there is one.
+    pub settings: Option<String>,
+    /// The kinds that the settings switch off.
+    pub off: Vec<String>,
 }
 
 impl PrivacyReport {
+    /// Whether everything was read and nothing was found.
     pub fn is_clean(&self) -> bool {
-        self.findings.is_empty()
+        self.exit_code() == 0
+    }
+
+    /// 2 if something could not be read, 1 if something was found, or else 0.
+    pub fn exit_code(&self) -> u8 {
+        if self.not_read.is_empty() {
+            u8::from(!self.findings.is_empty())
+        } else {
+            2
+        }
+    }
+
+    fn show(&self, paths: Paths, path: &TreePath) -> String {
+        show_names(paths, path, &self.off, true)
     }
 
     fn count(&self, category: PrivacyCategory) -> usize {
@@ -214,7 +309,7 @@ impl PrivacyReport {
             .count()
     }
 
-    /// The canonical `lore-privacy/v1` JSON report: sorted keys, two-space
+    /// The canonical `lore-privacy/v2` JSON report: sorted keys, two-space
     /// indent, trailing newline. Raw secrets are never included.
     pub fn to_json(&self, paths: Paths) -> String {
         let findings: Vec<Value> = self
@@ -227,10 +322,11 @@ impl PrivacyReport {
                 if let Some(column) = f.column {
                     object.insert("column".into(), json!(column));
                 }
-                if let Some(line) = f.line {
-                    object.insert("line".into(), json!(line));
-                }
-                object.insert("path".into(), json!(show_path(paths, &f.path)));
+                object.insert("line".into(), json!(f.line));
+                let message = f.sentence(self.settings.as_deref());
+                object.insert("message".into(), json!(message));
+                object.insert("path".into(), json!(self.show(paths, &f.path)));
+                object.insert("place".into(), json!(f.place.as_str()));
                 if let Some(redacted) = &f.redacted {
                     object.insert("redacted".into(), json!(redacted));
                 }
@@ -243,19 +339,42 @@ impl PrivacyReport {
             by_category.insert(category.as_str().into(), json!(self.count(category)));
         }
 
-        let paths_mode = match paths {
-            Paths::Redacted => "redacted",
-            Paths::Revealed => "revealed",
-        };
+        let not_read: Vec<Value> = self
+            .not_read
+            .iter()
+            .map(|unread| {
+                json!({
+                    "path": self.show(paths, &unread.path),
+                    "code": unread.cause.as_str(),
+                    "message": unread.reason,
+                })
+            })
+            .collect();
         let report = json!({
             "schema": PRIVACY_SCHEMA,
-            "paths": paths_mode,
+            "paths": match paths {
+                Paths::Redacted => "hidden",
+                Paths::Revealed => "shown",
+            },
+            "has_settings": self.settings.is_some(),
+            "git_history_searched": false,
+            "switched_off": self.off,
             "summary": {
-                "files": self.files,
+                "documents": self.documents,
                 "findings": self.findings.len(),
                 "by_category": by_category,
+                "allowed_by_settings": self.allowed,
+                "allowed_by_options": self.allowed_by_options,
+                "not_read": self.not_read.len(),
+                "left_out": {
+                    "not_markdown": self.not_markdown,
+                    "symbolic_links": self.links,
+                    "allow_paths": self.skipped,
+                    "exclude": self.excluded,
+                },
             },
             "findings": findings,
+            "not_read": not_read,
         });
         let mut out =
             serde_json::to_string_pretty(&report).expect("a JSON value always serializes");
@@ -263,133 +382,352 @@ impl PrivacyReport {
         out
     }
 
-    /// A short human summary, one line per finding, with matched values always
-    /// redacted and paths redacted unless `Paths::Revealed`.
+    /// What was read and what was not, then a line for each thing that could
+    /// not be read and for each finding. A found value is never shown, also
+    /// not one in a name.
     pub fn to_text(&self, paths: Paths) -> String {
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "lore privacy: {} finding{} in {} file{}",
-            self.findings.len(),
-            plural(self.findings.len()),
-            self.files,
-            plural(self.files),
+        let found = self.findings.len();
+        let settings = one_line(self.settings.as_deref().unwrap_or(CONFIG_FILE));
+        let mut out = format!(
+            "{} document{} read{}, {found} finding{}. Not read: {}.\n",
+            self.documents,
+            plural(self.documents),
+            if self.settings.is_some() {
+                ""
+            } else {
+                " (no lore.yaml)"
+            },
+            plural(found),
+            self.left_out(),
         );
-        let counts: Vec<String> = PrivacyCategory::ALL
+        out.push_str(
+            "Only the files as they are now were read. Older versions in Git were not searched.\n",
+        );
+        let allowed = [
+            (self.allowed, &*settings),
+            (self.allowed_by_options, "the options of this call"),
+        ];
+        let allowed: Vec<String> = allowed
             .iter()
-            .map(|&c| format!("{} {}", c.as_str(), self.count(c)))
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, by)| format!("{count} allowed by {by}"))
             .collect();
-        let _ = writeln!(out, "{}", counts.join(", "));
-        for f in &self.findings {
-            let shown_path = show_path(paths, &f.path);
-            let location = match (f.line, f.column) {
-                (Some(line), Some(col)) => format!("{shown_path}:{line}:{col}"),
-                (Some(line), None) => format!("{shown_path}:{line}"),
-                _ => shown_path,
+        if !allowed.is_empty() {
+            let _ = writeln!(out, "{found} found, {}", allowed.join(", "));
+        }
+        if !self.off.is_empty() {
+            let _ = writeln!(
+                out,
+                "Not searched for, switched off in {settings}: {}",
+                self.off.join(", ")
+            );
+        }
+        for unread in &self.not_read {
+            let path = one_line(&self.show(paths, &unread.path));
+            let _ = match unread.cause {
+                Cause::Folder => {
+                    writeln!(out, "Scan incomplete. Could not read {path}/.")
+                }
+                _ => writeln!(out, "unread  {path}: {}", unread.reason),
             };
-            let _ = write!(out, "{location} {}/{}", f.category.as_str(), f.code);
-            if let Some(redacted) = &f.redacted {
-                let _ = write!(out, " redacted={redacted}");
-            }
-            out.push('\n');
+        }
+        for f in &self.findings {
+            let path = one_line(&self.show(paths, &f.path));
+            let sentence = f.sentence(self.settings.as_deref());
+            let _ = writeln!(out, "stops   {path}:{}: {sentence}", f.line);
         }
         out
+    }
+
+    /// The files that were left out on purpose, in words.
+    fn left_out(&self) -> String {
+        let files = |count: usize| match count {
+            1 => "1 file that is not Markdown".to_string(),
+            count => format!("{count} files that are not Markdown"),
+        };
+        let documents =
+            |count: usize, by: &str| format!("{count} document{} left out by {by}", plural(count));
+        let mut out = vec![files(self.not_markdown)];
+        if self.links > 0 {
+            out.push(format!(
+                "{} symbolic link{}",
+                self.links,
+                plural(self.links)
+            ));
+        }
+        if self.skipped > 0 {
+            out.push(documents(self.skipped, "allow_paths"));
+        }
+        if self.excluded > 0 {
+            out.push(documents(self.excluded, "exclude"));
+        }
+        out.join(", ")
+    }
+}
+
+/// What the settings and the options of a call allow.
+struct Rules<'a> {
+    settings: Option<&'a Config>,
+    options: &'a PrivacyOptions,
+    findings: Vec<PrivacyFinding>,
+    allowed: usize,
+    allowed_by_options: usize,
+    /// Whether an entry for one file counts. Not for a file that Lore
+    /// writes from many documents.
+    per_file: bool,
+}
+
+impl Rules<'_> {
+    /// Whether `value`, of the kind `kind`, is a finding. If something allows
+    /// it, it is counted instead.
+    fn stops(&mut self, shown_path: &str, kind: &str, value: &str) -> bool {
+        let value = value.to_ascii_lowercase();
+        let fits = |emails: &[Glob], ips: &[IpAllowRule]| match kind {
+            // Two addresses in one, as in `jo@corp.test@example.com`, are not
+            // the one that an entry allows.
+            "email-address" => {
+                value.matches('@').count() == 1 && emails.iter().any(|glob| glob.is_match(&value))
+            }
+            "rfc1918-ip" | "cgnat-ip" => parse_ipv4_exact(&value)
+                .is_some_and(|ip| ips.iter().any(|rule| rule.matches(ip, &value))),
+            _ => false,
+        };
+        if let Some(privacy) = self.settings.map(|settings| &settings.privacy) {
+            if privacy.off.iter().any(|off| off == kind) {
+                return false;
+            }
+            let mut allow = privacy.allow.iter();
+            let per_file = self.per_file;
+            if allow.any(|allow| per_file && allow.kind == kind && allow.file.is_match(shown_path))
+                || fits(&privacy.allow_emails, &privacy.allow_private_ips)
+            {
+                self.allowed += 1;
+                return false;
+            }
+        }
+        if fits(&self.options.allow_emails, &self.options.allow_private_ips) {
+            self.allowed_by_options += 1;
+            return false;
+        }
+        true
+    }
+
+    /// Judges every private value in the name of the document at `path` and
+    /// in the names of its folders.
+    fn judge_names(&mut self, path: &TreePath, shown_path: &str) {
+        let names = private_names(path);
+        let last = names.len() - 1;
+        for (i, name) in names.into_iter().enumerate() {
+            let place = if i == last {
+                Place::FileName
+            } else {
+                Place::FolderName
+            };
+            for found in name.found {
+                if self.stops(shown_path, found.code, &found.value) {
+                    self.findings.push(PrivacyFinding::name(
+                        path.clone(),
+                        found.category,
+                        found.code,
+                        place,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Judges every private value in the content of the document at `path`.
+    fn judge_text(&mut self, path: &TreePath, shown_path: &str, text: &str) {
+        for (idx, raw_line) in text.split('\n').enumerate() {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            // The findings of this line by their start. They never overlap.
+            let mut kept: BTreeMap<usize, LineMatch> = BTreeMap::new();
+            for m in candidates(line, Words::Apart).into_iter().flatten() {
+                let before = kept.range(..m.end).next_back();
+                // Only a finding hides another one, not a value that is
+                // allowed or whose kind is off.
+                if before.is_none_or(|(_, before)| before.end <= m.start)
+                    && self.stops(shown_path, m.code, &line[m.start..m.end])
+                {
+                    kept.insert(m.start, m);
+                }
+            }
+            let (mut column, mut counted) = (1, 0);
+            for (start, m) in kept {
+                column += line[counted..start].chars().count();
+                counted = start;
+                self.findings.push(PrivacyFinding::content(
+                    path.clone(),
+                    idx + 1,
+                    column,
+                    m.category,
+                    m.code,
+                    m.redacted,
+                ));
+            }
+        }
     }
 }
 
 /// Runs the read-only privacy scanner on the tree at `root`.
 ///
-/// When `config` is provided, in-scope files follow `config.types`,
-/// `config.exclude`, `config.max_file_bytes` and `config.privacy`. When
-/// `config` is `None`, all `.md` and `.markdown` files under `root` are
-/// scanned with [`DEFAULT_MAX_FILE_BYTES`]. Symbolic links are never followed,
-/// a `root` that is one is refused, and `.git` directories are skipped.
+/// Reads all `.md` and `.markdown` files under `root`, up to a size of
+/// [`DEFAULT_MAX_FILE_BYTES`]. When `config` is provided, its `exclude`,
+/// `max_file_bytes` and `privacy` count; its `enforce` does not. Symbolic links
+/// are never followed, a `root` that is one is refused, and `.git` directories
+/// are skipped.
 pub fn scan(
     root: &Path,
     config: Option<&Config>,
     extra: &PrivacyOptions,
 ) -> Result<PrivacyReport, InputError> {
+    scan_with_files(root, config, extra).map(|(report, _)| report)
+}
+
+/// The first private value in `text`, a file that Lore is about to write: its
+/// line and its kind. The text comes from many documents, so only what
+/// `lore.yaml` allows everywhere counts: a kind that is off, an allowed
+/// address. What it allows in one file, or `allow_paths`, does not.
+pub fn first_private_line(text: &str, config: &Config) -> Option<(usize, PrivacyCategory)> {
+    let options = PrivacyOptions::default();
+    let mut rules = Rules {
+        settings: Some(config),
+        options: &options,
+        findings: Vec::new(),
+        allowed: 0,
+        allowed_by_options: 0,
+        per_file: false,
+    };
+    rules.judge_text(&TreePath::default(), "", text);
+    let first = rules.findings.into_iter().min_by_key(|found| found.line);
+    first.map(|found| (found.line, found.category))
+}
+
+/// [`scan`], and every file that it came upon, whether it searched it or not.
+pub(crate) fn scan_with_files(
+    root: &Path,
+    config: Option<&Config>,
+    extra: &PrivacyOptions,
+) -> Result<(PrivacyReport, HashSet<TreePath>), InputError> {
     if is_symlink_path(root) {
         return Err(InputError("the tree is a symbolic link".to_string()));
     }
     let root = fs::canonicalize(root)
-        .map_err(|e| InputError(format!("cannot open the tree: {}", e.kind())))?;
+        .map_err(|e| InputError(format!("cannot open the tree: {}", cause(e.kind()))))?;
     if !root.is_dir() {
         return Err(InputError("the tree is not a directory".to_string()));
     }
 
     let max_file_bytes = config.map_or(DEFAULT_MAX_FILE_BYTES, |c| c.max_file_bytes);
-    let allow_emails: Vec<&Glob> = config
-        .into_iter()
-        .flat_map(|c| c.privacy.allow_emails.iter())
-        .chain(extra.allow_emails.iter())
-        .collect();
-    let allow_private_ips: Vec<&IpAllowRule> = config
-        .into_iter()
-        .flat_map(|c| c.privacy.allow_private_ips.iter())
-        .chain(extra.allow_private_ips.iter())
-        .collect();
     let allow_paths: Vec<&Glob> = config
         .into_iter()
         .flat_map(|c| c.privacy.allow_paths.iter())
         .chain(extra.allow_paths.iter())
         .collect();
 
+    let is_excluded =
+        |path: &TreePath| config.is_some_and(|config| config.is_excluded(&path.display()));
+
     let tree = walk::walk(&root);
-    let mut findings = Vec::new();
-    for (dir, _reason) in &tree.unreadable {
-        findings.push(PrivacyFinding::input("unreadable-directory", dir.clone()));
+    let mut report = PrivacyReport {
+        settings: config.map(|config| config.shown.clone()),
+        off: config.map_or_else(Vec::new, |config| config.privacy.off.clone()),
+        links: tree.symlinks.iter().filter(|p| !is_excluded(p)).count(),
+        ..PrivacyReport::default()
+    };
+    for (folder, reason) in &tree.unreadable {
+        if !is_excluded(folder) {
+            report.not_read.push(Unread {
+                path: folder.clone(),
+                line: None,
+                cause: Cause::Folder,
+                reason: format!("the folder cannot be read ({reason}), not searched."),
+            });
+        }
     }
 
-    let mut files_scanned = 0usize;
+    let mut rules = Rules {
+        settings: config,
+        options: extra,
+        findings: Vec::new(),
+        allowed: 0,
+        allowed_by_options: 0,
+        per_file: true,
+    };
     for file in &tree.files {
-        let display = file.path.display();
-        let in_scope = match config {
-            Some(cfg) => cfg.type_of(&display).is_some(),
-            None => is_markdown_path(&file.path),
-        };
-        if !in_scope || allow_paths.iter().any(|g| g.is_match(&display)) {
-            continue;
-        }
-        files_scanned += 1;
-
-        match fs::metadata(&file.full) {
-            Ok(meta) if meta.len() > max_file_bytes => {
-                findings.push(PrivacyFinding::input("file-too-large", file.path.clone()));
-                continue;
+        let shown = file.path.display();
+        let is_markdown = is_markdown_path(&file.path);
+        if is_excluded(&file.path) {
+            report.excluded += usize::from(is_markdown);
+        } else if !is_markdown {
+            // The settings file is read, although not searched.
+            report.not_markdown += usize::from(shown != CONFIG_FILE);
+        } else if allow_paths.iter().any(|g| g.is_match(&shown)) {
+            report.skipped += 1;
+        } else {
+            rules.judge_names(&file.path, &shown);
+            match read_text(&tree, file, max_file_bytes, config) {
+                Ok(text) => {
+                    report.documents += 1;
+                    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                    rules.judge_text(&file.path, &shown, text);
+                }
+                Err((cause, reason)) => report.not_read.push(Unread {
+                    path: file.path.clone(),
+                    line: None,
+                    cause,
+                    reason,
+                }),
             }
-            Ok(_) => {}
-            Err(_) => {
-                findings.push(PrivacyFinding::input("unreadable-file", file.path.clone()));
-                continue;
-            }
         }
-        let Ok(bytes) = fs::read(&file.full) else {
-            findings.push(PrivacyFinding::input("unreadable-file", file.path.clone()));
-            continue;
-        };
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            findings.push(PrivacyFinding::input("not-utf8", file.path.clone()));
-            continue;
-        };
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        scan_text(
-            &file.path,
-            text,
-            &allow_emails,
-            &allow_private_ips,
-            &mut findings,
-        );
     }
 
-    findings.sort();
-    Ok(PrivacyReport {
-        files: files_scanned,
-        findings,
-    })
+    rules.findings.sort();
+    // Two values of one kind in one name are one finding.
+    rules.findings.dedup();
+    report.not_read.sort();
+    report.findings = rules.findings;
+    report.allowed = rules.allowed;
+    report.allowed_by_options = rules.allowed_by_options;
+    let files = tree.files.into_iter().map(|file| file.path).collect();
+    Ok((report, files))
 }
 
-fn is_markdown_path(path: &TreePath) -> bool {
+/// The text of a file that the walk has found, or why it cannot be searched.
+/// Only the file that was opened counts, whatever takes its place.
+fn read_text(
+    tree: &walk::Tree,
+    file: &walk::File,
+    max_bytes: u64,
+    config: Option<&Config>,
+) -> Result<String, (Cause, String)> {
+    let unreadable = |e: std::io::Error| {
+        let reason = format!(
+            "the file cannot be read ({}), not searched.",
+            cause(e.kind())
+        );
+        (Cause::File, reason)
+    };
+    let file = tree.open(file).map_err(|e| match e {
+        NotOpened::Unreadable(e) => unreadable(e),
+        NotOpened::NoFile | NotOpened::Exchanged => (Cause::File, CHANGED.to_string()),
+    })?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > max_bytes {
+        let settings = config.map_or(CONFIG_FILE, |config| &config.shown);
+        let settings = one_line(settings);
+        let reason = format!(
+            "larger than {max_bytes} bytes, not searched. Raise max_file_bytes in {settings}."
+        );
+        return Err((Cause::TooLarge, reason));
+    }
+    String::from_utf8(bytes).map_err(|_| (Cause::NotUtf8, "not UTF-8, not searched.".to_string()))
+}
+
+pub(crate) fn is_markdown_path(path: &TreePath) -> bool {
     let bytes = path.as_bytes();
     let name = match bytes.iter().rposition(|&b| b == b'/') {
         Some(i) => &bytes[i + 1..],
@@ -413,50 +751,124 @@ struct LineMatch {
     redacted: String,
 }
 
-fn scan_text(
-    path: &TreePath,
-    text: &str,
-    allow_emails: &[&Glob],
-    allow_private_ips: &[&IpAllowRule],
-    out: &mut Vec<PrivacyFinding>,
-) {
-    for (idx, raw_line) in text.split('\n').enumerate() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.is_empty() {
-            continue;
-        }
-        let line_no = idx + 1;
-        let mut matches = Vec::new();
-        scan_secrets(line, &mut matches);
-        scan_tailscale(line, &mut matches);
-        scan_private_ips(line, allow_private_ips, &mut matches);
-        scan_home_paths(line, &mut matches);
-        scan_emails(line, allow_emails, &mut matches);
+/// How the words stand among which a private value is looked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Words {
+    /// The running text of a document.
+    Apart,
+    /// Names, and the messages that repeat them. They join words with `_`, `-`
+    /// and `.`, so a value may start or end at any of them, where running text
+    /// would not count it.
+    Joined,
+}
 
-        for m in matches {
-            let col = line[..m.start].chars().count() + 1;
-            out.push(PrivacyFinding::content(
-                path.clone(),
-                line_no,
-                col,
-                m.category,
-                m.code,
-                m.redacted,
-            ));
-        }
+impl Words {
+    /// Whether a value may start at `i` because of the sign before it.
+    fn may_start(self, bytes: &[u8], i: usize) -> bool {
+        self == Words::Joined && i > 0 && matches!(bytes[i - 1], b'_' | b'-' | b'.' | b' ')
     }
 }
 
-fn overlaps_any(matches: &[LineMatch], start: usize, end: usize) -> bool {
-    matches.iter().any(|m| start < m.end && m.start < end)
+/// Every private value in one line, a list for each search, secrets first.
+/// Each list goes from left to right and its values do not overlap. Those of
+/// two lists may.
+fn candidates(line: &str, words: Words) -> [Vec<LineMatch>; 5] {
+    [
+        scan_secrets(line, words),
+        scan_tailscale(line, words),
+        scan_private_ips(line, words),
+        scan_home_paths(line),
+        scan_emails(line, words),
+    ]
+}
+
+/// The private values in one line of a message, apart from the kinds in `off`.
+fn joined_values<'a>(text: &str, off: &'a [String]) -> impl Iterator<Item = LineMatch> + 'a {
+    let found = candidates(text, Words::Joined).into_iter().flatten();
+    found.filter(|m| !off.iter().any(|off| off == m.code))
+}
+
+/// The kind of the private value in one line of text, if it holds one. Of
+/// several a secret counts first. What the settings allow counts here too.
+pub fn private_kind(text: &str) -> Option<PrivacyCategory> {
+    joined_values(text, &[]).next().map(|m| m.category)
+}
+
+/// The text, or only its kind if it holds a private value.
+pub fn hidden(text: &str) -> String {
+    match private_kind(text) {
+        Some(kind) => format!("[hidden: {}]", kind.as_str()),
+        None => text.to_string(),
+    }
+}
+
+/// `text` with each private value replaced, apart from the kinds in `off`.
+/// Values that overlap are hidden as one.
+pub(crate) fn conceal(text: &str, off: &[String]) -> String {
+    let mut found: Vec<LineMatch> = joined_values(text, off).collect();
+    found.sort_by_key(|m| m.start);
+    let mut out = String::with_capacity(text.len());
+    let mut end = 0;
+    for m in found {
+        if m.start >= end {
+            out.push_str(&text[end..m.start]);
+            out.push_str(HIDDEN);
+        }
+        end = end.max(m.end);
+    }
+    out.push_str(&text[end..]);
+    out
+}
+
+/// Whether the link target `target` holds a private value of a kind that is
+/// not in `off`, as it is written or behind percent signs.
+pub(crate) fn target_is_private(target: &str, off: &[String]) -> bool {
+    /// Nobody encodes a target more often without wanting to hide something.
+    const ROUNDS: usize = 8;
+    let mut text = Cow::Borrowed(target);
+    for _ in 0..ROUNDS {
+        if joined_values(&text, off).next().is_some() {
+            return true;
+        }
+        match decode_percent(&text) {
+            Some(decoded) => text = Cow::Owned(decoded),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// `text` with every `%40` and the like read as the byte that it stands for,
+/// or nothing if there is none.
+fn decode_percent(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let digit = |at: usize| char::from(*bytes.get(at)?).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], digit(i + 1), digit(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    (out.len() < bytes.len()).then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 // ---------------------------------------------------------------------------
 // Secrets & private keys
 // ---------------------------------------------------------------------------
 
-fn scan_secrets(line: &str, out: &mut Vec<LineMatch>) {
+fn scan_secrets(line: &str, words: Words) -> Vec<LineMatch> {
     let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    // Before this place no `sk-` begins a key.
+    let mut no_key_before = 0;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
@@ -474,7 +886,7 @@ fn scan_secrets(line: &str, out: &mut Vec<LineMatch>) {
                 }
             }
             b'g' => {
-                if let Some((prefix, code, end)) = match_git_token(bytes, i) {
+                if let Some((prefix, code, end)) = match_git_token(bytes, i, words) {
                     out.push(LineMatch {
                         start: i,
                         end,
@@ -486,8 +898,8 @@ fn scan_secrets(line: &str, out: &mut Vec<LineMatch>) {
                     continue;
                 }
             }
-            b's' => {
-                if let Some(end) = match_sk_token(bytes, i) {
+            b's' if i >= no_key_before => match match_sk_token(bytes, i, words) {
+                Some((end, true)) => {
                     out.push(LineMatch {
                         start: i,
                         end,
@@ -498,7 +910,10 @@ fn scan_secrets(line: &str, out: &mut Vec<LineMatch>) {
                     i = end;
                     continue;
                 }
-            }
+                // What is no key has no key in its end either.
+                Some((end, false)) => no_key_before = end,
+                None => {}
+            },
             b'A' => {
                 if let Some((prefix, end)) = match_aws_key(bytes, i) {
                     out.push(LineMatch {
@@ -516,6 +931,7 @@ fn scan_secrets(line: &str, out: &mut Vec<LineMatch>) {
         }
         i += 1;
     }
+    out
 }
 
 /// Matches `-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`.
@@ -544,8 +960,13 @@ fn match_private_key_header(slice: &[u8]) -> Option<usize> {
     None
 }
 
-fn match_git_token(bytes: &[u8], i: usize) -> Option<(&'static str, &'static str, usize)> {
-    if i > 0 && is_ident_char(bytes[i - 1]) {
+fn match_git_token(
+    bytes: &[u8],
+    i: usize,
+    words: Words,
+) -> Option<(&'static str, &'static str, usize)> {
+    let may_start = words.may_start(bytes, i);
+    if i > 0 && is_ident_char(bytes[i - 1]) && !may_start {
         return None;
     }
     let rest = &bytes[i..];
@@ -573,7 +994,7 @@ fn match_git_token(bytes: &[u8], i: usize) -> Option<(&'static str, &'static str
     }
 
     if rest.starts_with(b"glpat-") {
-        if i > 0 && bytes[i - 1] == b'-' {
+        if i > 0 && bytes[i - 1] == b'-' && !may_start {
             return None;
         }
         let tail_start = i + "glpat-".len();
@@ -587,8 +1008,10 @@ fn match_git_token(bytes: &[u8], i: usize) -> Option<(&'static str, &'static str
     None
 }
 
-fn match_sk_token(bytes: &[u8], i: usize) -> Option<usize> {
-    if i > 0 && (is_ident_char(bytes[i - 1]) || bytes[i - 1] == b'-') {
+/// The end of the word that begins with `sk-` at `i`, and whether it is a key.
+fn match_sk_token(bytes: &[u8], i: usize, words: Words) -> Option<(usize, bool)> {
+    let is_joined = i > 0 && (is_ident_char(bytes[i - 1]) || bytes[i - 1] == b'-');
+    if is_joined && !words.may_start(bytes, i) {
         return None;
     }
     if !bytes[i..].starts_with(b"sk-") {
@@ -600,7 +1023,7 @@ fn match_sk_token(bytes: &[u8], i: usize) -> Option<usize> {
     });
     let tail = &bytes[tail_start..end];
     if tail.len() < 20 {
-        return None;
+        return Some((end, false));
     }
     // Avoid hyphenated lowercase English slugs while catching all real and
     // synthetic API keys (which contain digits, uppercase, or a long unbroken
@@ -608,11 +1031,7 @@ fn match_sk_token(bytes: &[u8], i: usize) -> Option<usize> {
     let has_digit = tail.iter().any(u8::is_ascii_digit);
     let has_upper = tail.iter().any(u8::is_ascii_uppercase);
     let max_alnum_run = longest_run(tail, u8::is_ascii_alphanumeric);
-    if has_digit || has_upper || max_alnum_run >= 16 {
-        Some(end)
-    } else {
-        None
-    }
+    Some((end, has_digit || has_upper || max_alnum_run >= 16))
 }
 
 fn match_aws_key(bytes: &[u8], i: usize) -> Option<(&'static str, usize)> {
@@ -646,34 +1065,43 @@ fn match_aws_key(bytes: &[u8], i: usize) -> Option<(&'static str, usize)> {
 // Network: Tailscale domains and private/CGNAT IPv4
 // ---------------------------------------------------------------------------
 
-fn scan_tailscale(line: &str, out: &mut Vec<LineMatch>) {
+fn scan_tailscale(line: &str, words: Words) -> Vec<LineMatch> {
+    const HOST: &[u8] = b".ts.net";
     let bytes = line.as_bytes();
-    if bytes.len() < 8 {
-        return;
-    }
+    let mut out = Vec::new();
+    // Where the DNS labels begin that go on at `i`.
+    let mut start = 0;
     let mut i = 0;
-    while i + 7 <= bytes.len() {
-        if bytes[i] == b'.' && bytes[i + 1..i + 7].eq_ignore_ascii_case(b"ts.net") {
-            let end = i + 7;
-            // After `.ts.net`, reject if immediately followed by a DNS label
-            // character or `.` + DNS label char (e.g. `foo.ts.net.example.com`).
-            let trailing_ok = match bytes.get(end) {
-                None => true,
-                Some(&b'.') => !bytes.get(end + 1).is_some_and(|&c| is_dns_char(c)),
-                Some(&c) => !is_dns_char(c) && c != b'_',
-            };
-            if trailing_ok {
-                // Walk left to capture DNS labels before `.ts.net`.
-                let mut start = i;
-                while start > 0 && (is_dns_char(bytes[start - 1]) || bytes[start - 1] == b'.') {
-                    start -= 1;
-                }
-                while start < i && bytes[start] == b'.' {
-                    start += 1;
-                }
-                let leading_ok = start == 0 || !is_ident_char(bytes[start - 1]);
-                let prefix = &bytes[start..i];
-                if leading_ok && valid_dns_prefix(prefix) && !overlaps_any(out, start, end) {
+    while i < bytes.len() {
+        if !is_dns_char(bytes[i]) && bytes[i] != b'.' {
+            i += 1;
+            start = i;
+            continue;
+        }
+        if bytes[i] == b'.' {
+            let end = i + HOST.len();
+            if i == start || bytes[i - 1] == b'.' {
+                // No label may be empty.
+                start = i + 1;
+            } else if bytes
+                .get(i..end)
+                .is_some_and(|host| host.eq_ignore_ascii_case(HOST))
+            {
+                let next = bytes.get(end);
+                let is_host = match words {
+                    Words::Joined => !next.is_some_and(|&c| is_dns_char(c)),
+                    // Not `foo.ts.net.example.com`, nor a part of a longer word.
+                    Words::Apart => {
+                        let ends = match next {
+                            None => true,
+                            Some(&b'.') => !bytes.get(end + 1).is_some_and(|&c| is_dns_char(c)),
+                            Some(&c) => !is_dns_char(c) && c != b'_',
+                        };
+                        ends && (start == 0 || !is_ident_char(bytes[start - 1]))
+                            && valid_dns_prefix(&bytes[start..i])
+                    }
+                };
+                if is_host {
                     out.push(LineMatch {
                         start,
                         end,
@@ -682,12 +1110,14 @@ fn scan_tailscale(line: &str, out: &mut Vec<LineMatch>) {
                         redacted: "[REDACTED].ts.net".to_string(),
                     });
                     i = end;
+                    start = end;
                     continue;
                 }
             }
         }
         i += 1;
     }
+    out
 }
 
 fn valid_dns_prefix(prefix: &[u8]) -> bool {
@@ -708,41 +1138,39 @@ fn valid_dns_prefix(prefix: &[u8]) -> bool {
     true
 }
 
-fn scan_private_ips(line: &str, allow_private_ips: &[&IpAllowRule], out: &mut Vec<LineMatch>) {
+fn scan_private_ips(line: &str, words: Words) -> Vec<LineMatch> {
     let bytes = line.as_bytes();
+    let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         // Every RFC 1918 (10/8, 172.16/12, 192.168/16) and CGNAT (100.64/10)
         // IPv4 literal starts with ASCII `'1'`.
-        if bytes[i] == b'1' && (i == 0 || !is_ip_left_neighbor(bytes[i - 1])) {
+        let left_ok = || i == 0 || !is_ip_left_neighbor(bytes[i - 1]) || words.may_start(bytes, i);
+        if bytes[i] == b'1' && left_ok() {
             if let Some((ip, end)) = parse_ipv4_at(bytes, i) {
                 let right_ok = match bytes.get(end) {
+                    _ if words == Words::Joined => true,
                     None => true,
                     Some(&b'.') => !bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric),
                     Some(&c) => !c.is_ascii_alphanumeric() && c != b'_',
                 };
-                if right_ok {
-                    let classified = classify_private_ip(ip);
-                    if let Some((code, redacted)) = classified {
-                        let ip_text = &line[i..end];
-                        let allowed = allow_private_ips.iter().any(|r| r.matches(ip, ip_text));
-                        if !allowed && !overlaps_any(out, i, end) {
-                            out.push(LineMatch {
-                                start: i,
-                                end,
-                                category: PrivacyCategory::Network,
-                                code,
-                                redacted: redacted.to_string(),
-                            });
-                            i = end;
-                            continue;
-                        }
-                    }
+                let classified = classify_private_ip(ip).filter(|_| right_ok);
+                if let Some((code, redacted)) = classified {
+                    out.push(LineMatch {
+                        start: i,
+                        end,
+                        category: PrivacyCategory::Network,
+                        code,
+                        redacted: redacted.to_string(),
+                    });
+                    i = end;
+                    continue;
                 }
             }
         }
         i += 1;
     }
+    out
 }
 
 fn is_ip_left_neighbor(b: u8) -> bool {
@@ -806,44 +1234,42 @@ fn parse_ipv4_at(bytes: &[u8], start: usize) -> Option<([u8; 4], usize)> {
 // Local workstation home paths
 // ---------------------------------------------------------------------------
 
-fn scan_home_paths(line: &str, out: &mut Vec<LineMatch>) {
+fn scan_home_paths(line: &str) -> Vec<LineMatch> {
     let bytes = line.as_bytes();
+    let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'/' && (i == 0 || !is_path_left_neighbor(bytes[i - 1])) {
             if let Some((code, redacted, end)) = match_unix_home(line, i) {
-                if !overlaps_any(out, i, end) {
-                    out.push(LineMatch {
-                        start: i,
-                        end,
-                        category: PrivacyCategory::Path,
-                        code,
-                        redacted: redacted.to_string(),
-                    });
-                    i = end;
-                    continue;
-                }
+                out.push(LineMatch {
+                    start: i,
+                    end,
+                    category: PrivacyCategory::Path,
+                    code,
+                    redacted: redacted.to_string(),
+                });
+                i = end;
+                continue;
             }
         } else if bytes[i].is_ascii_alphabetic()
             && bytes.get(i + 1) == Some(&b':')
             && (i == 0 || !is_path_left_neighbor(bytes[i - 1]))
         {
             if let Some(end) = match_windows_home(line, i) {
-                if !overlaps_any(out, i, end) {
-                    out.push(LineMatch {
-                        start: i,
-                        end,
-                        category: PrivacyCategory::Path,
-                        code: "windows-home-path",
-                        redacted: "<drive>:\\Users\\[REDACTED]\\".to_string(),
-                    });
-                    i = end;
-                    continue;
-                }
+                out.push(LineMatch {
+                    start: i,
+                    end,
+                    category: PrivacyCategory::Path,
+                    code: "windows-home-path",
+                    redacted: "<drive>:\\Users\\[REDACTED]\\".to_string(),
+                });
+                i = end;
+                continue;
             }
         }
         i += 1;
     }
+    out
 }
 
 fn is_path_left_neighbor(b: u8) -> bool {
@@ -931,96 +1357,123 @@ fn is_path_terminator(c: char) -> bool {
 // Email addresses
 // ---------------------------------------------------------------------------
 
-fn scan_emails(line: &str, allow_emails: &[&Glob], out: &mut Vec<LineMatch>) {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            if let Some((start, end)) = match_email_around(bytes, i) {
-                let candidate = &line[start..end];
-                let lower = candidate.to_ascii_lowercase();
-                let domain = &lower[i - start + 1..];
-                // Skip Tailscale hosts (`ssh user@box.ts.net`, already reported
-                // as `network/tailscale-host`) and retina asset filenames
-                // (`icon@2x.png`).
-                if !domain.ends_with(".ts.net")
-                    && !is_retina_asset(domain)
-                    && !overlaps_any(out, start, end)
-                    && !allow_emails.iter().any(|g| g.is_match(&lower))
-                {
-                    out.push(LineMatch {
-                        start,
-                        end,
-                        category: PrivacyCategory::Email,
-                        code: "email-address",
-                        redacted: "[REDACTED]@[REDACTED]".to_string(),
-                    });
-                    i = end;
-                    continue;
-                }
-            }
+/// Finds each address as a whole, so that a shorter one that is allowed does
+/// not let it pass, and no part of it is left in a message.
+fn scan_emails(line: &str, words: Words) -> Vec<LineMatch> {
+    let mut out: Vec<LineMatch> = Vec::new();
+    for (at, _) in line.match_indices('@') {
+        let last_end = out.last().map_or(0, |last| last.end);
+        let Some(start) = email_start(line, at, last_end) else {
+            continue;
+        };
+        let Some(end) = email_end(line.as_bytes(), at + 1, words) else {
+            continue;
+        };
+        let domain = line[at + 1..end].to_ascii_lowercase();
+        // Skip Tailscale hosts (`ssh user@box.ts.net`, already reported as
+        // `network/tailscale-host`), retina asset filenames (`icon@2x.png`) and
+        // units of systemd (`user@1000.service`).
+        if domain.ends_with(".ts.net") || is_retina_asset(&domain) || is_systemd_unit(&domain) {
+            continue;
         }
-        i += 1;
+        match out.last_mut() {
+            // `jo@corp.test@example.com`
+            Some(last) if start < last.end => last.end = end,
+            _ => out.push(LineMatch {
+                start,
+                end,
+                category: PrivacyCategory::Email,
+                code: "email-address",
+                redacted: "[REDACTED]@[REDACTED]".to_string(),
+            }),
+        }
     }
+    out
 }
 
-fn match_email_around(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
-    // Local part to the left of `@`.
+/// Where the address begins whose `@` stands at `at`. The address before it
+/// ends at `last_end`.
+fn email_start(line: &str, at: usize, last_end: usize) -> Option<usize> {
     let mut start = at;
-    while start > 0 && is_email_local_char(bytes[start - 1]) {
-        start -= 1;
+    let mut before = line[..at].char_indices().rev().peekable();
+    while let Some((i, c)) = before.next() {
+        // A quote or another sign belongs to it only between two letters, as in
+        // `o'neil@example.com`. Else it stands around the address.
+        let is_inside = matches!(c, '\'' | '!' | '#' | '$' | '&' | '^' | '~')
+            && start < at
+            && i != last_end
+            && before.peek().is_some_and(|&(_, c)| is_email_local_char(c));
+        if !is_email_local_char(c) && !is_inside {
+            break;
+        }
+        start = i;
     }
-    let local = &bytes[start..at];
-    if local.is_empty()
-        || local.len() > 64
-        || local[0] == b'.'
-        || local[local.len() - 1] == b'.'
-        || local.windows(2).any(|w| w == b"..")
-    {
-        return None;
-    }
+    // Points before an address belong to the sentence.
+    start += line[start..at].bytes().take_while(|&b| b == b'.').count();
+    (start < at).then_some(start)
+}
 
-    // Domain part to the right of `@`.
-    let mut end = at + 1;
-    while end < bytes.len() && (is_dns_char(bytes[end]) || bytes[end] == b'.') {
-        end += 1;
-    }
+/// Where the address ends whose domain begins at `from`. Among joined words
+/// the longest domain counts, as in `jo@corp.test_old` or `jo@corp.test.2024`.
+fn email_end(bytes: &[u8], from: usize, words: Words) -> Option<usize> {
+    let mut end = scan_while(bytes, from, |b| is_dns_char(b) || b == b'.');
     // Trim trailing sentence punctuation `.` (e.g. `Mail a@example.com.`).
-    while end > at + 1 && bytes[end - 1] == b'.' {
+    while end > from && bytes[end - 1] == b'.' {
         end -= 1;
     }
-    let domain = &bytes[at + 1..end];
-    if domain.is_empty() || domain.len() > 253 {
-        return None;
-    }
-    let labels: Vec<&[u8]> = domain.split(|&b| b == b'.').collect();
-    if labels.len() < 2 {
-        return None;
-    }
-    for label in &labels {
-        if label.is_empty() || label.len() > 63 {
-            return None;
+    let is_last =
+        |label: &[u8]| (2..=24).contains(&label.len()) && label.iter().all(u8::is_ascii_alphabetic);
+    let mut longest = None;
+    let mut start = from;
+    for label in bytes[from..end].split(|&b| b == b'.') {
+        let label_end = start + label.len();
+        if start > from {
+            // `jo@corp.test-old`
+            let word = label.split(|&b| b == b'-').next().unwrap_or_default();
+            if words == Words::Joined && is_last(word) {
+                longest = Some(start + word.len());
+            }
         }
-        if label[0] == b'-' || label[label.len() - 1] == b'-' {
-            return None;
+        let is_label = (1..=63).contains(&label.len())
+            && !label.starts_with(b"-")
+            && !label.ends_with(b"-")
+            && label_end - from <= 253;
+        if !is_label {
+            break;
         }
+        if start > from && is_last(label) {
+            longest = Some(label_end);
+        }
+        start = label_end + 1;
     }
-    let tld = labels[labels.len() - 1];
-    if tld.len() < 2 || tld.len() > 24 || !tld.iter().all(u8::is_ascii_alphabetic) {
-        return None;
+    match words {
+        Words::Joined => longest,
+        // Not `a@example.com_x`.
+        Words::Apart => longest.filter(|&l| l == end && bytes.get(end) != Some(&b'_')),
     }
-    // Reject if followed immediately by an identifier character (e.g. `a@example.com_x`).
-    if bytes
-        .get(end)
-        .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
-    {
-        return None;
-    }
-    Some((start, end))
 }
 
-fn is_email_local_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-')
+fn is_email_local_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
+    }
+    // Outside ASCII letters, digits and the marks on them, but no sign such as
+    // an arrow or an emoji. Some signs count as letters or numbers, such as a
+    // letter in a circle.
+    let is_sign = matches!(c,
+        '\u{80}'..='\u{bf}'
+        | '\u{2000}'..='\u{2bff}'
+        | '\u{3200}'..='\u{33ff}'
+        | '\u{1f000}'..='\u{1faff}');
+    // The standard library does not tell marks from signs.
+    let is_mark = matches!(c,
+        '\u{300}'..='\u{36f}'
+        | '\u{591}'..='\u{5c7}'
+        | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{6d6}'..='\u{6ed}'
+        | '\u{900}'..='\u{963}' | '\u{966}'..='\u{109f}' // scripts of India and its neighbours
+        | '\u{1780}'..='\u{17d3}'
+        | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{fe20}'..='\u{fe2f}');
+    !is_sign && (c.is_alphanumeric() || is_mark)
 }
 
 fn is_retina_asset(domain_lower: &str) -> bool {
@@ -1034,6 +1487,28 @@ fn is_retina_asset(domain_lower: &str) -> bool {
         return false;
     }
     matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico")
+}
+
+/// Whether the part after `@` ends in a kind of systemd unit, as in
+/// `getty@tty1.service`. None of these kinds is a top-level domain.
+fn is_systemd_unit(domain_lower: &str) -> bool {
+    let Some((_, kind)) = domain_lower.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        kind,
+        "service"
+            | "socket"
+            | "device"
+            | "mount"
+            | "automount"
+            | "swap"
+            | "target"
+            | "path"
+            | "timer"
+            | "slice"
+            | "scope"
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,33 +1564,106 @@ pub fn show_value(paths: Paths, value: &str) -> String {
 /// Whether a word that should be a plain name, such as a config key or an
 /// option, is a path or holds a private value.
 pub fn may_be_private(word: &str) -> bool {
-    word.contains(['/', '\\']) || holds_private_value(word)
+    word.contains(['/', '\\']) || private_kind(word).is_some()
 }
 
-/// A revealed path still hides the user name of a home path, and each file or
-/// folder name that holds a private value.
+/// A path as an error shows it: whatever the settings say, each name with a
+/// private value and the user name of a home path stay hidden.
 fn show_path(paths: Paths, path: &TreePath) -> String {
+    show_names(paths, path, &[], true)
+}
+
+/// How `path` is shown, with each file or folder name hidden that holds a
+/// private value of a kind that is not in `off`. With `homes` also the name
+/// behind `Users` or `home`, which in a tree may be an ordinary folder.
+pub(crate) fn show_names(paths: Paths, path: &TreePath, off: &[String], homes: bool) -> String {
     if paths == Paths::Redacted {
         return redact_bytes(path.as_bytes());
     }
-    let names: Vec<&[u8]> = path.as_bytes().split(|&b| b == b'/').collect();
-    let mut shown = Vec::with_capacity(names.len());
-    for (i, &name) in names.iter().enumerate() {
-        let text = TreePath::from_bytes(name.to_vec()).display().into_owned();
-        // A Windows path may mix both separators, so its user name may stand
-        // in this name and its drive in an earlier one.
-        let so_far = String::from_utf8_lossy(&names[..=i].join(&b'\\')).into_owned();
-        let mut homes = Vec::new();
-        scan_home_paths(&so_far, &mut homes);
-        let start = so_far.len() - String::from_utf8_lossy(name).len();
-        let ends_here = homes.iter().any(|home| home.end > start);
-        if ends_here || is_home_user(&names[..i], name) || holds_private_value(&text) {
-            shown.push(redact_bytes(name));
-        } else {
-            shown.push(text);
-        }
-    }
+    let is_on = |code: &str| !off.iter().any(|off| off == code);
+    let hides_homes = homes && HOME_KINDS.into_iter().any(is_on);
+    let shown: Vec<String> = private_names(path)
+        .into_iter()
+        .map(|name| {
+            let is_private = name.found.iter().any(|found| is_on(found.code));
+            if !(is_private || hides_homes && name.is_home_user) {
+                name.shown
+            } else if name.is_markdown {
+                format!("{HIDDEN}.md")
+            } else {
+                HIDDEN.to_string()
+            }
+        })
+        .collect();
     shown.join("/")
+}
+
+/// The kinds of a home path.
+const HOME_KINDS: [&str; 3] = ["macos-home-path", "linux-home-path", "windows-home-path"];
+
+/// One name of a path.
+struct Name {
+    shown: String,
+    /// The private values that the name holds.
+    found: Vec<NameMatch>,
+    /// Whether it stands where a home path has its user name.
+    is_home_user: bool,
+    is_markdown: bool,
+}
+
+/// A private value in a name.
+struct NameMatch {
+    category: PrivacyCategory,
+    code: &'static str,
+    value: String,
+}
+
+/// The names of `path`, with the private values in each.
+fn private_names(path: &TreePath) -> Vec<Name> {
+    let names: Vec<&[u8]> = path.as_bytes().split(|&b| b == b'/').collect();
+    // A Windows path may mix both separators, so its user name may stand in one
+    // name and its drive in an earlier one.
+    let whole: Vec<Cow<str>> = names.iter().map(|n| String::from_utf8_lossy(n)).collect();
+    let whole = whole.join("\\");
+    let mut homes = scan_home_paths(&whole).into_iter().peekable();
+    let mut end = 0;
+
+    let mut out = Vec::with_capacity(names.len());
+    for (i, &name) in names.iter().enumerate() {
+        let name_path = TreePath::from_bytes(name.to_vec());
+        let shown = name_path.display().into_owned();
+        // In a file name the ending is no part of a value: `jo@v2.md` holds
+        // no address.
+        let is_markdown = i + 1 == names.len() && is_markdown_path(&name_path);
+        let stem = match shown.rfind('.') {
+            Some(dot) if is_markdown => &shown[..dot],
+            _ => shown.as_str(),
+        };
+        let found_in = |text: &str, m: LineMatch| NameMatch {
+            category: m.category,
+            code: m.code,
+            value: text[m.start..m.end].to_string(),
+        };
+        let mut found: Vec<NameMatch> = candidates(stem, Words::Joined)
+            .into_iter()
+            .flatten()
+            .filter(|m| m.category != PrivacyCategory::Path)
+            .map(|m| found_in(stem, m))
+            .collect();
+        // The user name decides to which name a home path belongs. A separator
+        // may stand behind it.
+        end += String::from_utf8_lossy(name).len() + 1;
+        while let Some(home) = homes.next_if(|home| home.end <= end) {
+            found.push(found_in(&whole, home));
+        }
+        out.push(Name {
+            is_home_user: !is_markdown && is_home_user(&names[..i], name),
+            shown,
+            found,
+            is_markdown,
+        });
+    }
+    out
 }
 
 /// Whether `name` is the user folder of a home path, given the names before
@@ -1132,50 +1680,6 @@ fn is_home_user(before: &[&[u8]], name: &[u8]) -> bool {
     is_name && starts_a_path && (homes == b"Users" || homes == b"home" || on_a_drive)
 }
 
-/// Whether a file or folder name holds a value the scan looks for. Names join
-/// words with `_`, `-` and `.`, so a value may start or end at any of them,
-/// where running text would not count it.
-fn holds_private_value(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    // `_` is one byte, as is the space, so offsets stay the same.
-    let spaced = name.replace('_', " ");
-    let lower = spaced.to_ascii_lowercase();
-    let mut found = Vec::new();
-    scan_home_paths(name, &mut found);
-    scan_emails(name, &[], &mut found);
-    scan_emails(&spaced, &[], &mut found);
-    !found.is_empty()
-        || holds_joined_address(name, &spaced)
-        || lower.match_indices(".ts.net").any(|(i, host)| {
-            let next = lower.as_bytes().get(i + host.len());
-            i > 0 && is_dns_char(lower.as_bytes()[i - 1]) && !next.is_some_and(|&b| is_dns_char(b))
-        })
-        || (0..bytes.len())
-            .filter(|&i| i == 0 || matches!(bytes[i - 1], b'_' | b'-' | b'.' | b' '))
-            .any(|i| {
-                scan_secrets(&name[i..], &mut found);
-                let ip = parse_ipv4_at(bytes, i);
-                !found.is_empty() || ip.is_some_and(|(ip, _)| classify_private_ip(ip).is_some())
-            })
-}
-
-/// Finds an address that running text would not count: its first part ends in
-/// `_` or starts with `.`, or its domain goes on as `_old` or `.2024`.
-/// `spaced` is `name` with each `_` as a space.
-fn holds_joined_address(name: &str, spaced: &str) -> bool {
-    name.match_indices('@').any(|(at, _)| {
-        let before = at.checked_sub(1).map(|i| name.as_bytes()[i]);
-        let domain = &spaced[at..];
-        let ends = domain.match_indices('.').map(|(end, _)| end);
-        before.is_some_and(|b| is_email_local_char(b) || !b.is_ascii())
-            && ends.chain([domain.len()]).any(|end| {
-                let mut found = Vec::new();
-                scan_emails(&format!("x{}", &domain[..end]), &[], &mut found);
-                !found.is_empty()
-            })
-    })
-}
-
 fn plural(n: usize) -> &'static str {
     if n == 1 {
         ""
@@ -1189,27 +1693,262 @@ mod tests {
     use super::*;
 
     fn scan_single(text: &str, allow_emails: &[&str], allow_ips: &[&str]) -> Vec<PrivacyFinding> {
-        let email_globs: Vec<Glob> = allow_emails
-            .iter()
-            .map(|p| PrivacyOptions::parse_email_pattern(p).unwrap())
-            .collect();
-        let email_refs: Vec<&Glob> = email_globs.iter().collect();
-        let ip_rules: Vec<IpAllowRule> = allow_ips
-            .iter()
-            .map(|p| PrivacyOptions::parse_ip_rule(p).unwrap())
-            .collect();
-        let ip_refs: Vec<&IpAllowRule> = ip_rules.iter().collect();
+        let options = PrivacyOptions {
+            allow_emails: allow_emails
+                .iter()
+                .map(|p| PrivacyOptions::parse_email_pattern(p).unwrap())
+                .collect(),
+            allow_private_ips: allow_ips
+                .iter()
+                .map(|p| PrivacyOptions::parse_ip_rule(p).unwrap())
+                .collect(),
+            allow_paths: Vec::new(),
+        };
+        let mut rules = rules(None, &options);
+        rules.judge_text(&TreePath::from("doc.md"), "doc.md", text);
+        rules.findings.sort();
+        rules.findings
+    }
 
-        let mut findings = Vec::new();
-        scan_text(
-            &TreePath::from("doc.md"),
-            text,
-            &email_refs,
-            &ip_refs,
-            &mut findings,
+    fn rules<'a>(settings: Option<&'a Config>, options: &'a PrivacyOptions) -> Rules<'a> {
+        Rules {
+            settings,
+            options,
+            findings: Vec::new(),
+            allowed: 0,
+            allowed_by_options: 0,
+            per_file: true,
+        }
+    }
+
+    /// The kinds found in the names of `path`, with their places.
+    fn in_names(settings: Option<&Config>, path: &str) -> Vec<(&'static str, Place)> {
+        let options = PrivacyOptions::default();
+        let mut rules = rules(settings, &options);
+        rules.judge_names(&TreePath::from(path), path);
+        rules.findings.iter().map(|f| (f.code, f.place)).collect()
+    }
+
+    #[test]
+    fn privacy_11_private_values_in_names_are_found_with_their_kind() {
+        let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2");
+        for (path, code, place) in [
+            ("a/jo@corp.test.md", "email-address", Place::FileName),
+            (
+                "a/mail_jo@corp.test_old.md",
+                "email-address",
+                Place::FileName,
+            ),
+            ("jo@corp.test/a.md", "email-address", Place::FolderName),
+            ("server_10.1.2.3_notes.md", "rfc1918-ip", Place::FileName),
+            ("100.64.1.2/a.md", "cgnat-ip", Place::FolderName),
+            ("box.tail0test.ts.net.md", "tailscale-host", Place::FileName),
+            (&format!("old_{token}.md"), "github-token", Place::FileName),
+        ] {
+            assert_eq!(in_names(None, path), [(code, place)], "{path}");
+        }
+        for path in [
+            "guides/setup.md",
+            "guides/release-10.2.md",
+            "notes/crate@v2.md",
+            "home/garden/a.md",
+            "Users/guide/a.md",
+        ] {
+            assert_eq!(in_names(None, path), [], "{path}");
+        }
+    }
+
+    #[test]
+    fn an_allowed_address_in_a_name_allows_no_longer_one() {
+        let text = "types: {doc: {}}\nprivacy: {allow_emails: ['*@example.com']}\n";
+        let settings = Config::parse(text).unwrap();
+        for path in ["docs@example.com.md", "to_docs@example.com_old.md"] {
+            assert_eq!(in_names(Some(&settings), path), [], "{path}");
+        }
+        let longer = "docs@example.com.corp.test.md";
+        assert_eq!(
+            in_names(Some(&settings), longer),
+            [("email-address", Place::FileName)]
         );
-        findings.sort();
-        findings
+    }
+
+    #[test]
+    fn an_entry_allows_only_the_whole_address() {
+        let text = "types: {doc: {}}\nprivacy: {allow_emails: [bob@example.com]}\n";
+        let settings = Config::parse(text).unwrap();
+        for path in ["bob@example.com.md", "bob@example.com_old.md"] {
+            assert_eq!(in_names(Some(&settings), path), [], "{path}");
+        }
+        for path in [
+            "alice_bob@example.com.md",
+            "o'bob@example.com.md",
+            "zo\u{eb}bob@example.com.md",
+            "bob@example.com.test.md",
+        ] {
+            let found = in_names(Some(&settings), path);
+            assert_eq!(found, [("email-address", Place::FileName)], "{path}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_found_as_a_whole() {
+        let allowed = ["neil@example.com", "bob@example.com", "b@example.com"];
+        let long = format!("{}bob@example.com", "x".repeat(70));
+        for (address, column) in [
+            ("o'neil@example.com", 5),
+            ("o#neil@example.com", 5),
+            ("zo\u{eb}bob@example.com", 5),
+            (".o'neil@example.com", 6),
+            ("a@corp.test@example.com", 5),
+            (&long, 5),
+        ] {
+            let found = scan_single(&format!("ask {address}, please"), &allowed, &[]);
+            let columns: Vec<_> = found.iter().map(|f| f.column).collect();
+            assert_eq!(columns, [Some(column)], "{address}");
+            let shown = conceal(&format!("ask {address}, please"), &[]);
+            let point = if address.starts_with('.') { "." } else { "" };
+            assert_eq!(shown, format!("ask {point}[hidden], please"));
+        }
+        // Quotes and signs around an address are no part of it.
+        for text in [
+            "'neil@example.com'",
+            "a='neil@example.com'",
+            "['neil@example.com','bob@example.com']",
+            "neil@example.com&bob@example.com",
+            "#bob@example.com",
+            "...bob@example.com",
+            "\u{1f600}bob@example.com",
+            "\u{2709}\u{fe0f}bob@example.com",
+            "\u{1f170}bob@example.com",
+            "\u{2460}bob@example.com",
+            "\u{2192}bob@example.com",
+            "\u{a9}bob@example.com",
+        ] {
+            assert_eq!(scan_single(text, &allowed, &[]), [], "{text}");
+        }
+        // Letters of any script, with their marks, are.
+        for before in ["zoe\u{308}", "\u{915}\u{94d}", "\u{6e2c}"] {
+            let found = scan_single(&format!("{before}bob@example.com"), &allowed, &[]);
+            assert_eq!(found.len(), 1, "{before}");
+            assert_eq!(found[0].column, Some(1), "{before}");
+        }
+    }
+
+    #[test]
+    fn what_is_switched_off_or_allowed_hides_no_other_finding() {
+        let text = "see /home/10.1.2.3/notes";
+        let kinds = |privacy: &str| {
+            let text_of = format!("types: {{doc: {{}}}}\nprivacy: {privacy}\n");
+            let settings = Config::parse(&text_of).unwrap();
+            let options = PrivacyOptions::default();
+            let mut rules = rules(Some(&settings), &options);
+            rules.judge_text(&TreePath::from("a.md"), "a.md", text);
+            let codes: Vec<_> = rules.findings.iter().map(|f| f.code).collect();
+            codes
+        };
+        assert_eq!(kinds("{}"), ["rfc1918-ip"]);
+        for privacy in [
+            "{off: [rfc1918-ip]}",
+            "{allow_private_ips: [10.1.2.3]}",
+            "{allow: [{file: a.md, kind: rfc1918-ip}]}",
+        ] {
+            assert_eq!(kinds(privacy), ["linux-home-path"], "{privacy}");
+        }
+        let off = ["rfc1918-ip".to_string()];
+        assert_eq!(conceal(text, &off), "see [hidden]notes");
+    }
+
+    #[test]
+    fn no_entry_for_one_file_lets_a_value_into_a_written_file() {
+        let text = "# Plans\n\nserver 10.1.2.3\n";
+        for file in ["'*'", "'**'", "'*.md'", "''"] {
+            let settings = format!(
+                "types: {{doc: {{}}}}\nprivacy: {{allow: [{{file: {file}, kind: rfc1918-ip}}]}}\n"
+            );
+            let Ok(settings) = Config::parse(&settings) else {
+                continue;
+            };
+            let found = first_private_line(text, &settings);
+            assert_eq!(found.map(|(line, _)| line), Some(3), "{file}");
+        }
+        let off = Config::parse("types: {doc: {}}\nprivacy: {off: [rfc1918-ip]}\n").unwrap();
+        assert_eq!(first_private_line(text, &off), None);
+    }
+
+    #[test]
+    fn a_long_line_with_many_addresses_takes_no_long_time() {
+        const COUNT: usize = 20_000;
+        let started = std::time::Instant::now();
+        let is_in_time = |what: &str| {
+            let elapsed = started.elapsed();
+            assert!(elapsed.as_secs() < 5, "{what}: {elapsed:?}");
+        };
+        let findings = scan_single(&"\u{e4} jo@corp.test ".repeat(4 * COUNT), &[], &[]);
+        let columns = findings.iter().map(|f| f.column.unwrap());
+        assert!(columns.eq((0..4 * COUNT).map(|i| i * 15 + 3)));
+        is_in_time("addresses");
+        for part in ["sk-", ".ts.net.", "a@1.", "jo@corp.test/"] {
+            conceal(&part.repeat(COUNT), &[]);
+            is_in_time(part);
+            show_value(Paths::Revealed, &part.repeat(COUNT));
+            is_in_time(part);
+        }
+    }
+
+    #[test]
+    fn a_value_is_hidden_in_a_message_where_a_name_would_hide_it() {
+        let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2");
+        for (text, shown) in [
+            ("owner@corp.test_old", "[hidden]_old"),
+            ("owner@corp.test-old", "[hidden]-old"),
+            ("host_10.1.2.3_old", "host_[hidden]_old"),
+            ("box.tail0test.ts.net_old", "[hidden]_old"),
+            (&format!("old_{token}"), "old_[hidden]"),
+        ] {
+            let said = format!("{text} stands twice");
+            assert_eq!(conceal(&said, &[]), format!("{shown} stands twice"));
+            assert!(!in_names(None, &format!("{text}.md")).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_private_value_in_a_message_is_replaced() {
+        let off = |kinds: &[&str]| {
+            kinds
+                .iter()
+                .map(|kind| kind.to_string())
+                .collect::<Vec<_>>()
+        };
+        let text = "ask jo@corp.test on 10.1.2.3, not here";
+        assert_eq!(conceal(text, &[]), "ask [hidden] on [hidden], not here");
+        assert_eq!(
+            conceal(text, &off(&["email-address"])),
+            "ask jo@corp.test on [hidden], not here"
+        );
+        let plain = "guides/a.md not found";
+        assert_eq!(conceal(plain, &[]), plain);
+    }
+
+    #[test]
+    fn g35_the_kind_of_a_private_value_in_one_line() {
+        let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2");
+        for (text, kind) in [
+            (token.clone(), Some(PrivacyCategory::Secret)),
+            (
+                format!("jo.test@corp.test {token}"),
+                Some(PrivacyCategory::Secret),
+            ),
+            (
+                "ask jo.test@corp.test".to_string(),
+                Some(PrivacyCategory::Email),
+            ),
+            ("on 10.1.2.3".to_string(), Some(PrivacyCategory::Network)),
+            ("/Users/jo/a.pdf".to_string(), Some(PrivacyCategory::Path)),
+            ("the battery, 2026-06-01".to_string(), None),
+            (String::new(), None),
+        ] {
+            assert_eq!(private_kind(&text), kind, "{text}");
+        }
     }
 
     #[test]
@@ -1271,7 +2010,7 @@ Web URL: https://example.com/Users/notlocal/ and https://example.com/home/page/
         let findings = scan_single(text, &[], &[]);
         let codes: Vec<(usize, &str, Option<&str>)> = findings
             .iter()
-            .map(|f| (f.line.unwrap(), f.code, f.redacted.as_deref()))
+            .map(|f| (f.line, f.code, f.redacted.as_deref()))
             .collect();
         assert_eq!(
             codes,
@@ -1312,7 +2051,7 @@ Placeholder: C:\\Users/<name>/docs
         let findings = scan_single(text, &[], &[]);
         let found: Vec<(usize, &str, Option<&str>)> = findings
             .iter()
-            .map(|f| (f.line.unwrap(), f.code, f.redacted.as_deref()))
+            .map(|f| (f.line, f.code, f.redacted.as_deref()))
             .collect();
         let shown = Some("<drive>:\\Users\\[REDACTED]\\");
         assert_eq!(
@@ -1334,8 +2073,7 @@ C:\\Users\\zo\u{eb}test\\Documents
 Placeholders: /Users/\u{2026}/ and /home/\u{ab}name\u{bb}/
 ";
         let findings = scan_single(text, &[], &[]);
-        let codes: Vec<(usize, &str)> =
-            findings.iter().map(|f| (f.line.unwrap(), f.code)).collect();
+        let codes: Vec<(usize, &str)> = findings.iter().map(|f| (f.line, f.code)).collect();
         assert_eq!(
             codes,
             vec![
@@ -1378,14 +2116,7 @@ safe slug: {safe_slug}
         let findings = scan_single(&text, &[], &[]);
         let summary: Vec<(usize, &str, &str, Option<&str>)> = findings
             .iter()
-            .map(|f| {
-                (
-                    f.line.unwrap(),
-                    f.category.as_str(),
-                    f.code,
-                    f.redacted.as_deref(),
-                )
-            })
+            .map(|f| (f.line, f.category.as_str(), f.code, f.redacted.as_deref()))
             .collect();
         assert_eq!(
             summary,
@@ -1405,7 +2136,11 @@ safe slug: {safe_slug}
             ]
         );
 
-        let report = PrivacyReport { files: 1, findings };
+        let report = PrivacyReport {
+            documents: 1,
+            findings,
+            ..PrivacyReport::default()
+        };
         for rendered in [
             report.to_text(Paths::Redacted),
             report.to_text(Paths::Revealed),
@@ -1436,11 +2171,24 @@ Package version: crate@1.2.3
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].category, PrivacyCategory::Email);
         assert_eq!(findings[0].code, "email-address");
-        assert_eq!(findings[0].line, Some(1));
+        assert_eq!(findings[0].line, 1);
         assert_eq!(
             findings[0].redacted.as_deref(),
             Some("[REDACTED]@[REDACTED]")
         );
+    }
+
+    /// A unit of systemd made from a template, such as `user@1000.service`, is
+    /// the name of a file. Only the last part of the name decides.
+    #[test]
+    fn a_systemd_unit_is_no_email_address() {
+        let text = "\
+Restart user@1000.service and getty@tty1.service.
+Owner: ops@example.service.test
+";
+        let findings = scan_single(text, &[], &[]);
+        let lines: Vec<(usize, &str)> = findings.iter().map(|f| (f.line, f.code)).collect();
+        assert_eq!(lines, [(2, "email-address")]);
     }
 
     #[test]
@@ -1459,12 +2207,11 @@ Package version: crate@1.2.3
             format!("backup_{token}.md"),
         ];
         for name in &private {
-            let hidden = redact_bytes(name.as_bytes());
             let shown = show_path(
                 Paths::Revealed,
                 &TreePath::from(format!("docs/{name}/a.md").as_str()),
             );
-            assert_eq!(shown, format!("docs/{hidden}/a.md"));
+            assert_eq!(shown, "docs/[hidden]/a.md");
         }
         for name in [
             "docs/release-10.2.md",
@@ -1474,22 +2221,26 @@ Package version: crate@1.2.3
             "docs/home/guide/intro.md",
             "docs/@types/node.md",
             "/srv/docs",
+            // A page beside the user folders is no user.
+            "home/insurance.md",
         ] {
             assert_eq!(show_path(Paths::Revealed, &TreePath::from(name)), name);
         }
 
         let report = PrivacyReport {
-            files: 1,
-            findings: vec![PrivacyFinding::input(
-                "not-utf8",
-                TreePath::from("docs/jo.test@corp.test.md"),
-            )],
+            not_read: vec![Unread {
+                path: TreePath::from("docs/jo.test@corp.test.md"),
+                line: None,
+                cause: Cause::NotUtf8,
+                reason: "not UTF-8, not searched.".to_string(),
+            }],
+            ..PrivacyReport::default()
         };
         for text in [
             report.to_text(Paths::Revealed),
             report.to_json(Paths::Revealed),
         ] {
-            assert!(text.contains("docs/path#"), "{text}");
+            assert!(text.contains("docs/[hidden].md"), "{text}");
             assert!(!text.contains("corp.test"), "{text}");
         }
     }
@@ -1514,8 +2265,8 @@ Package version: crate@1.2.3
         ] {
             let path = TreePath::from(format!("{before}{name}{after}").as_str());
             let shown = show_path(Paths::Revealed, &path);
-            let hidden = redact_bytes(name.as_bytes());
-            if shown != format!("{before}{hidden}{after}") {
+            let end = if after.is_empty() { ".md" } else { after };
+            if shown != format!("{before}[hidden]{end}") {
                 leaks.push(shown);
             }
         }
@@ -1523,9 +2274,33 @@ Package version: crate@1.2.3
     }
 
     #[test]
-    fn json_and_text_reports_are_canonical_and_redact_paths_by_default() {
+    fn an_address_after_a_plus_or_another_sign_is_hidden() {
+        let mut leaks = Vec::new();
+        for name in [
+            "backup+10.0.0.5",
+            "backup+192.168.1.20",
+            "x+jo@corp.test",
+            "x+box.tail1.ts.net",
+            "a=10.0.0.5",
+            "(172.16.0.9)",
+        ] {
+            for path in [format!("docs/{name}/a.md"), format!("docs/{name}.md")] {
+                let shown = show_path(Paths::Revealed, &TreePath::from(path.as_str()));
+                if shown.contains(name) {
+                    leaks.push(shown);
+                }
+            }
+            if private_kind(name).is_none() {
+                leaks.push(name.to_string());
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
+
+    #[test]
+    fn json_and_text_reports_are_canonical_and_hide_paths_when_asked() {
         let report = PrivacyReport {
-            files: 2,
+            documents: 2,
             findings: vec![PrivacyFinding::content(
                 TreePath::from("docs/secret.md"),
                 4,
@@ -1534,6 +2309,8 @@ Package version: crate@1.2.3
                 "aws-access-key",
                 "AKIA[REDACTED]",
             )],
+            settings: Some(CONFIG_FILE.to_string()),
+            ..PrivacyReport::default()
         };
         let raw = report.to_json(Paths::Redacted);
         let parsed: Value = serde_json::from_str(&raw).unwrap();
@@ -1541,8 +2318,8 @@ Package version: crate@1.2.3
         canonical.push('\n');
         assert_eq!(raw, canonical);
         assert_eq!(parsed["schema"], PRIVACY_SCHEMA);
-        assert_eq!(parsed["paths"], "redacted");
-        assert_eq!(parsed["summary"]["files"], 2);
+        assert_eq!(parsed["paths"], "hidden");
+        assert_eq!(parsed["summary"]["documents"], 2);
         assert_eq!(parsed["summary"]["findings"], 1);
         assert_eq!(parsed["summary"]["by_category"]["secret"], 1);
         assert!(!raw.contains("docs/secret.md"));
@@ -1557,7 +2334,10 @@ Package version: crate@1.2.3
         let text = report.to_text(Paths::Revealed);
         assert_eq!(
             text,
-            "lore privacy: 1 finding in 2 files\ninput 0, network 0, path 0, secret 1, email 0\ndocs/secret.md:4:9 secret/aws-access-key redacted=AKIA[REDACTED]\n"
+            "2 documents read, 1 finding. Not read: 0 files that are not Markdown.\n\
+             Only the files as they are now were read. Older versions in Git were not searched.\n\
+             stops   docs/secret.md:4: secret (aws-access-key), value hidden. Remove it, or \
+             allow it under privacy in lore.yaml.\n"
         );
     }
 }

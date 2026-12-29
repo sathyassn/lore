@@ -41,8 +41,8 @@ fn doc_path(i: usize) -> String {
 /// Writes the synthetic tree for `seed` under `root`.
 pub fn generate(root: &Path, seed: u64) {
     let mut rng = Rng(seed);
-    write(root, "lore.json", CONFIG);
-    let mut readme = String::from("---\nowner: bench\nstatus: active\nsource: generator\nlast_reviewed: 2026-06-01\n---\n\n# Bench\n\n");
+    write(root, "lore.yaml", CONFIG);
+    let mut readme = String::from("---\ntype: doc\ntitle: Bench\ndate: 2026-01-01\nowner: bench\nstatus: active\nsource: generator\nlast_reviewed: 2026-06-01\n---\n\n# Bench\n\n");
     for area in 0..AREAS {
         let _ = writeln!(readme, "- [area {area}](area-{area:02}/doc-{area:04}.md)");
     }
@@ -51,7 +51,7 @@ pub fn generate(root: &Path, seed: u64) {
         let day = 1 + rng.below(28);
         let month = 1 + rng.below(6);
         let mut text = format!(
-            "---\nowner: team-{}\nstatus: active\nsource: generator\nlast_reviewed: 2026-{month:02}-{day:02}\n---\n\n# Document {i}\n\n",
+            "---\ntype: doc\ntitle: Document {i}\ndate: 2026-01-01\nowner: team-{}\nstatus: active\nsource: generator\nlast_reviewed: 2026-{month:02}-{day:02}\n---\n\n# Document {i}\n\n",
             rng.below(7)
         );
         for section in 0..3 {
@@ -110,7 +110,7 @@ fn reports_are_byte_identical_across_runs() {
     for root in &trees {
         for extra in [
             &["--format", "json"][..],
-            &["--format", "json", "--reveal-paths"][..],
+            &["--format", "json", "--hide-paths"][..],
             &[][..],
         ] {
             let a = check(root, extra);

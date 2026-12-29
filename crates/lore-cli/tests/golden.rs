@@ -2,7 +2,7 @@
 //! must produce exactly its findings and a `pass` tree, the same tree with
 //! the findings fixed, that must be clean.
 //!
-//! The redacted JSON report of every tree is compared byte for byte with
+//! The JSON report of every tree is compared byte for byte with
 //! `fixtures/check/<check>/<fail|pass>.expected.json`. Set `LORE_BLESS=1` to
 //! rewrite those files after an intended change, then review the diff.
 
@@ -49,13 +49,18 @@ fn golden(case: &str, expected_fail: &[(&str, &str)]) {
             json.stdout
         );
 
-        let revealed = check(&root, &["--format", "json", "--reveal-paths"]);
         let want = if variant == "fail" {
             pairs(expected_fail)
         } else {
             Vec::new()
         };
-        assert_eq!(codes(&revealed.stdout), want, "{case}/{variant}");
+        assert_eq!(codes(&json.stdout), want, "{case}/{variant}");
+
+        // Hidden, the report names no document and has the same findings.
+        let hidden = check(&root, &["--format", "json", "--hide-paths"]);
+        assert!(!hidden.stdout.contains(".md"), "{}", hidden.stdout);
+        assert_eq!(hidden.code, want_code);
+        assert_eq!(codes(&hidden.stdout).len(), want.len());
     }
 }
 
@@ -77,13 +82,13 @@ fn provenance_golden() {
     golden(
         "provenance",
         &[
-            ("a.md", "provenance/missing-field"),
-            ("a.md", "provenance/missing-field"),
-            ("b.md", "provenance/invalid-date"),
-            ("c.md", "provenance/invalid-date"),
-            ("d.md", "provenance/invalid-date"),
-            ("e.md", "provenance/missing-field"),
-            ("e.md", "provenance/missing-field"),
+            ("a.md", "labels/missing-label"),
+            ("a.md", "labels/missing-label"),
+            ("b.md", "labels/not-a-date"),
+            ("c.md", "labels/not-a-date"),
+            ("d.md", "labels/not-a-date"),
+            ("e.md", "labels/missing-label"),
+            ("e.md", "labels/missing-label"),
         ],
     );
 }
@@ -121,7 +126,7 @@ fn links_golden() {
 #[test]
 fn orphans_golden() {
     // index.md is an entry point; drafts/ is excluded, so its link to
-    // from-draft.md does not count; notes.txt is out of scope and not read.
+    // from-draft.md does not count; notes.txt is no document and not read.
     golden(
         "orphans",
         &[

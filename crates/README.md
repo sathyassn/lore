@@ -2,8 +2,11 @@
 
 The Rust workspace for Lore lives here:
 
-- `lore-core`: config, tree walk, the five checks, `lore-report/v1`, Markdown index, `lore-manifest/v1`, drift checks, privacy scanner and `lore-privacy/v1`.
-- `lore-cli`: the `lore check`, `lore index` and `lore privacy` commands (binary `lore`).
+- `lore-core`: reads a collection, checks it, answers questions and makes the text
+  of the index. It never writes.
+- `lore-edit`: the only crate that creates, changes or removes files.
+- `lore-cli`: the binary `lore`, with one file for each command.
 
+[`docs/architecture.md`](../docs/architecture.md) names the files of each crate.
 `crates/lore-cli/tests/standalone.rs` keeps every crate free of other
 projects' crates and holds the reviewed dependency list (ADR-0003).

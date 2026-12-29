@@ -1,0 +1,63 @@
+# Five questions for the example documents of this set, with the full answers.
+# Paths start in the folder examples/. The order of an answer does not matter.
+# An answer is right only if it names every document listed and no other.
+
+set: codeflow
+as_of: 2026-12-24
+
+questions:
+  - id: codeflow-1
+    question: Which decisions hold?
+    means: Type decision, status accepted. The folder gives the type.
+    answer:
+      - document: docs/decisions/ADR-0002-send-readings-every-ten-minutes.md
+        because: status accepted
+    wrong:
+      - document: docs/decisions/ADR-0001-send-readings-every-minute.md
+        because: It is superseded.
+      - document: docs/decisions/ADR-0003-show-readings-on-a-page.md
+        because: It is only proposed.
+
+  - id: codeflow-2
+    question: Which decision has taken the place of ADR-0001?
+    means: Follow superseded_by of that decision to the decision with this id.
+    answer:
+      - document: docs/decisions/ADR-0002-send-readings-every-ten-minutes.md
+        because: Its id is ADR-0002, which superseded_by names.
+    wrong:
+      - document: docs/decisions/ADR-0001-send-readings-every-minute.md
+        because: It is the old decision itself.
+
+  - id: codeflow-3
+    question: Which tasks are not finished?
+    means: Type task, status todo, blocked or in_progress.
+    answer:
+      - document: project-management/tasks/TSK-012.md
+        because: status todo
+    wrong:
+      - document: project-management/tasks/TSK-011.md
+        because: It is complete.
+
+  - id: codeflow-4
+    question: What do we have about the battery?
+    means: Any type, the word battery in the title.
+    answer:
+      - document: docs/guides/replace-the-battery.md
+        because: The title is Replace the battery.
+      - document: docs/reports/2026-11-02-battery-life.md
+        because: The title is Battery life after one summer.
+      - document: docs/research/batteries-in-the-cold.md
+        because: The title is Batteries in the cold.
+      - document: project-management/tasks/TSK-012.md
+        because: The title is Replace the battery guide.
+      - document: project-management/feedback/FB-001.md
+        because: The title is The battery guide has no picture.
+      - document: project-management/epics/EPC-001.md
+        because: The title is A battery that lasts a year.
+
+  - id: codeflow-5
+    question: Which plans still run?
+    means: Type plan, progress open or active.
+    answer:
+      - document: docs/plans/second-station.md
+        because: progress active

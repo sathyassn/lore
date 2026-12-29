@@ -19,53 +19,47 @@ fn index(root: &Path, extra: &[&str]) -> Output {
 
 fn tree(name: &str) -> PathBuf {
     let root = scratch(name);
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     write(&root, "README.md", doc("# Home\n\n[Guide](guide.md)\n"));
     write(&root, "guide.md", doc("# Guide\n"));
     root
 }
 
 fn problems(root: &Path) -> Vec<(String, String)> {
-    codes(&check(root, &["--format", "json", "--reveal-paths"]).stdout)
+    codes(&check(root, &["--format", "json"]).stdout)
 }
 
 #[test]
 fn an_index_in_the_tree_passes_every_later_check() {
-    // The second config also covers the manifest.
-    for (n, config) in [
-        CONFIG.to_string(),
-        CONFIG.replace("**/*.md\"]", "**/*.md\", \"site/**\"]"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let root = tree(&format!("generated-journey-{n}"));
-        write(&root, "lore.json", config);
-        let site = root.join("site");
-        let site = site.to_str().unwrap();
-        let before = check(&root, &[]);
-        assert_eq!(before.code, 0, "{}", before.stdout);
+    let root = tree("generated-journey");
+    let site = root.join("site");
+    let site = site.to_str().unwrap();
+    let before = check(&root, &[]);
+    assert_eq!(before.code, 0, "{}", before.stdout);
 
-        let made = index(&root, &["--output", site]);
-        assert_eq!(made.code, 0, "{}", made.stderr);
-        let same = index(&root, &["--output", site, "--check"]);
-        assert_eq!(same.code, 0, "{}{}", same.stdout, same.stderr);
-        let after = check(&root, &[]);
-        assert_eq!((after.code, after.stdout), (0, before.stdout), "config {n}");
-        // Without --output, the index in the tree is not a document either.
-        let printed = index(&root, &["--format", "json"]);
-        assert_eq!(printed.code, 0, "{}", printed.stderr);
-        let manifest = fs::read_to_string(root.join("site/manifest.json")).unwrap();
-        assert_eq!(printed.stdout, manifest);
+    let made = index(&root, &["--output", site]);
+    assert_eq!(made.code, 0, "{}", made.stderr);
+    let same = index(&root, &["--output", site, "--check"]);
+    assert_eq!(same.code, 0, "{}{}", same.stdout, same.stderr);
+    let after = check(&root, &[]);
+    assert_eq!((after.code, after.stdout), (0, before.stdout));
+    // Without --output, the index in the tree is not a document either.
+    let printed = index(&root, &["--format", "json"]);
+    assert_eq!(printed.code, 0, "{}", printed.stderr);
+    let manifest = fs::read_to_string(root.join("site/manifest.json")).unwrap();
+    assert_eq!(printed.stdout, manifest);
+    // Nor is a manifest that somebody stored under the name of a document.
+    write(&root, "site/manifest.md", &manifest);
+    assert_eq!(problems(&root), []);
+    fs::remove_file(root.join("site/manifest.md")).unwrap();
 
-        // An index that is out of date is drift, not a problem of the tree.
-        write(&root, "guide.md", doc("# Handbook\n"));
-        assert_eq!(index(&root, &["--output", site, "--check"]).code, 1);
-        let stale = check(&root, &[]);
-        assert_eq!(stale.code, 0, "{}", stale.stdout);
-        assert_eq!(index(&root, &["--output", site]).code, 0);
-        assert_eq!(check(&root, &[]).code, 0);
-    }
+    // An index that is out of date is drift, not a problem of the tree.
+    write(&root, "guide.md", doc("# Handbook\n"));
+    assert_eq!(index(&root, &["--output", site, "--check"]).code, 1);
+    let stale = check(&root, &[]);
+    assert_eq!(stale.code, 0, "{}", stale.stdout);
+    assert_eq!(index(&root, &["--output", site]).code, 0);
+    assert_eq!(check(&root, &[]).code, 0);
 }
 
 #[test]
@@ -94,7 +88,7 @@ fn documents_may_link_to_the_index_before_it_exists() {
         let missing = index(&root, &["--output", site, "--check"]);
         assert_eq!(missing.code, 1);
         assert!(
-            missing.stdout.contains("2 missing"),
+            missing.stdout.matches(" is missing. ").count() == 2,
             "link={with_link}: {}{}",
             missing.stdout,
             missing.stderr
@@ -112,17 +106,27 @@ fn only_the_exact_output_may_be_missing() {
     let root = tree("generated-wrong-links");
     write(&root, "area/index.md", doc("# Area\n"));
     let site = root.join("site");
-    for (link, code) in [
-        ("[x](site/other.md)", "links/broken-link"),
-        ("[x](SITE/index.md)", "links/broken-link"),
-        ("[x](gone/../site/index.md)", "links/broken-link"),
-        ("[[index]]", "links/wikilink-ambiguous"),
+    for (link, fault) in [
+        (
+            "[x](site/other.md)",
+            " not found. Correct the address, or remove the link.\n",
+        ),
+        (
+            "[x](SITE/index.md)",
+            " not found. Correct the address, or remove the link.\n",
+        ),
+        (
+            "[x](gone/../site/index.md)",
+            " not found. Correct the address, or remove the link.\n",
+        ),
+        ("[[index]]", " fits "),
     ] {
         let text = format!("# Home\n\n[Guide](guide.md) [Area](area/index.md) {link}\n");
         write(&root, "README.md", doc(&text));
-        let out = index(&root, &["--output", site.to_str().unwrap()]);
+        // The index would be written in spite of the fault, and then exist.
+        let out = index(&root, &["--output", site.to_str().unwrap(), "--check"]);
         assert_eq!(out.code, 1, "{link}: {}{}", out.stdout, out.stderr);
-        assert!(out.stderr.contains(code), "{link}: {}", out.stderr);
+        assert!(out.stderr.contains(fault), "{link}: {}", out.stderr);
         assert!(!site.exists(), "{link}");
     }
 }
@@ -136,7 +140,7 @@ fn a_copied_first_line_hides_no_document() {
         doc("[Guide](guide.md) [Copy](site/copy.md)\n"),
     );
     let site = root.join("site");
-    assert_eq!(index(&root, &["--output", site.to_str().unwrap()]).code, 1);
+    assert_eq!(index(&root, &["--output", site.to_str().unwrap()]).code, 0);
     write(&root, "site/copy.md", doc("# Copy\n"));
     assert_eq!(index(&root, &["--output", site.to_str().unwrap()]).code, 0);
     let generated = fs::read_to_string(site.join("index.md")).unwrap();
@@ -144,7 +148,11 @@ fn a_copied_first_line_hides_no_document() {
         format!("{FIRST_LINE}\n"),
         format!("{FIRST_LINE}\n\n# My notes\n\nWritten by hand.\n"),
         format!("{generated}\nA line added by hand.\n"),
-        generated.replace("# Documentation Index", "# Another title"),
+        generated.replace("# Index", "# Another title"),
+        format!(
+            "{}\n\n# My notes\n\nWritten by hand.\n",
+            generated.lines().next().unwrap()
+        ),
     ] {
         write(&root, "site/copy.md", &text);
         assert_eq!(
@@ -199,40 +207,37 @@ fn a_section_added_to_an_empty_index_is_checked() {
 }
 
 #[test]
-fn a_json_file_with_the_schema_field_and_other_content_is_checked() {
+fn a_document_with_the_schema_field_and_other_content_is_checked() {
     let root = tree("generated-json");
     write(
         &root,
-        "lore.json",
-        CONFIG.replace("**/*.md\"]", "**/*.md\", \"data/**\"]"),
-    );
-    write(
-        &root,
         "README.md",
-        doc("[Guide](guide.md) [Data](data/own.json)\n"),
+        doc("[Guide](guide.md) [Data](data/own.md)\n"),
     );
     write(
         &root,
-        "data/own.json",
+        "data/own.md",
         "{\n  \"notes\": \"mine\",\n  \"schema\": \"lore-manifest/v1\"\n}\n",
     );
     assert_eq!(
         problems(&root),
         [(
-            "data/own.json".to_string(),
+            "data/own.md".to_string(),
             "frontmatter/missing-frontmatter".to_string()
         )]
     );
-    assert_eq!(index(&root, &[]).code, 1);
+    let out = index(&root, &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("stops   data/own.md"), "{}", out.stderr);
 }
 
 #[test]
 fn a_drift_check_against_a_document_hides_no_finding() {
     let root = scratch("generated-check-document");
     common::copy_tree(&common::fixtures().join("journey/before"), &root);
-    let all = index(&root, &[]);
-    assert_eq!(all.code, 1);
-    assert!(all.stderr.contains("5 findings"), "{}", all.stderr);
+    let all = index(&root, &["--format", "markdown"]);
+    assert_eq!(all.code, 0);
+    assert!(all.stderr.contains("4 stop, 1 listed"), "{}", all.stderr);
     for option in ["--output", "--manifest"] {
         for name in ["setup.md", "guide.md"] {
             let target = root.join(name);
@@ -246,13 +251,14 @@ fn a_drift_check_against_a_document_hides_no_finding() {
     let guide = root.join("guide.md");
     let out = index(&root, &["--output", guide.to_str().unwrap(), "--check"]);
     assert_eq!(out.code, 1, "{}", out.stderr);
-    assert!(out.stdout.contains("1 stale"), "{}", out.stdout);
+    assert!(out.stdout.contains(" is not the index: "), "{}", out.stdout);
     // What an interrupted run left is an output, not a document.
     write(&root, "index.md", "");
     let left = root.join("index.md");
     let out = index(&root, &["--output", left.to_str().unwrap(), "--check"]);
     assert!(
-        out.stdout.contains("1 stale"),
+        out.stdout
+            .contains("/index.md is out of date.\nlore check finds 0 faults. "),
         "{}{}",
         out.stdout,
         out.stderr
@@ -311,10 +317,12 @@ fn a_linked_folder_that_leads_elsewhere_reaches_no_output() {
             "README.md",
             doc(&format!("[Guide](guide.md) [x]({link})\n")),
         );
-        let out = index(&root, &["--output", site.to_str().unwrap()]);
+        // The index would be written in spite of the fault, and then exist.
+        let out = index(&root, &["--output", site.to_str().unwrap(), "--check"]);
         assert_eq!(out.code, 1, "{link}: {}{}", out.stdout, out.stderr);
         assert!(
-            out.stderr.contains("links/broken-link"),
+            out.stderr
+                .contains(" not found. Correct the address, or remove the link.\n"),
             "{link}: {}",
             out.stderr
         );
@@ -343,15 +351,19 @@ fn an_index_of_the_first_writer_is_recognised_and_replaced() {
 
     let outside = scratch("generated-first-writer-out");
     write(&outside, "index.md", FIRST_WRITER);
-    for target in [root.join("index.md"), outside.join("index.md")] {
+    for (target, to_root) in [
+        (root.join("index.md"), ""),
+        (outside.join("index.md"), "../generated-first-writer/"),
+    ] {
         let path = target.to_str().unwrap();
         let old = index(&root, &["--output", path, "--check"]);
         assert_eq!(old.code, 1, "{}", old.stderr);
-        assert!(old.stdout.contains("1 stale"), "{}", old.stdout);
+        assert!(old.stdout.contains(" is out of date: "), "{}", old.stdout);
         let out = index(&root, &["--output", path]);
         assert_eq!(out.code, 0, "{}", out.stderr);
         let text = fs::read_to_string(&target).unwrap();
-        assert!(text.contains("(notes/caf%C3%A9.md)"), "{text}");
+        let link = format!("({to_root}notes/caf%C3%A9.md)");
+        assert!(text.contains(&link), "{text}");
     }
 }
 
@@ -390,8 +402,11 @@ fn a_link_to_an_output_with_a_closing_slash_stays_broken() {
                 format!("[Guide](guide.md) [x]({link}) [y](alias/index.md) [z](site/index.md)\n"),
             ] {
                 let out = run(&body);
-                let broken = out.stderr.matches("links/broken-link").count();
-                if (out.code, broken) != (1, 1) {
+                let broken = out
+                    .stderr
+                    .matches(" not found. Correct the address, or remove the link.\n")
+                    .count();
+                if (out.code, broken) != (0, 1) {
                     wrong.push(format!("present={present} {}: {body}", out.code));
                 }
                 let later = ("README.md".to_string(), "links/broken-link".to_string());
@@ -426,7 +441,7 @@ fn a_file_with_an_escape_no_writer_made_keeps_every_byte() {
             write(&outside, "index.md", &text);
             let out = index(&root, &["--output", path]);
             let kept = fs::read_to_string(&target).unwrap() == text;
-            if out.code != 2 || !out.stderr.contains("refusing to overwrite") || !kept {
+            if out.code != 2 || !out.stderr.contains(" was changed by hand. ") || !kept {
                 wrong.push(format!("kept={kept} {} {link}", out.code));
             }
         }

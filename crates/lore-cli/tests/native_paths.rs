@@ -33,8 +33,8 @@ fn assert_bad_input(out: &common::Output, needle: &str) {
 #[test]
 fn non_utf8_path_arguments_are_bad_input_not_a_panic() {
     let base = scratch("non-utf8-args");
-    write(&base, "lore.json", CONFIG);
-    let config: OsString = base.join("lore.json").into();
+    write(&base, "lore.yaml", CONFIG);
+    let config: OsString = base.join("lore.yaml").into();
 
     // A tree path that does not exist.
     let tree = joined(&base, b"tree-\xff");
@@ -56,11 +56,11 @@ fn non_utf8_path_arguments_are_bad_input_not_a_panic() {
         "--config".into(),
         missing.clone(),
     ]);
-    assert_bad_input(&out, "cannot read config");
+    assert_bad_input(&out, "lore: cannot read /");
     let mut inline = OsString::from("--config=");
     inline.push(&missing);
     let out = lore([OsString::from("check"), base.clone().into(), inline]);
-    assert_bad_input(&out, "cannot read config");
+    assert_bad_input(&out, "lore: cannot read /");
 
     // Values and flags that must be text are refused with the usage.
     for args in [
@@ -98,15 +98,13 @@ fn a_non_utf8_tree_and_config_path_are_checked() {
         config.into(),
     ]);
     assert_eq!(out.code, 0, "stdout: {} stderr: {}", out.stdout, out.stderr);
-    assert!(out
-        .stdout
-        .starts_with("lore check: 0 findings in 1 document"));
+    assert_eq!(out.stdout, "1 document checked, 0 stop, 0 listed\n");
 }
 
 #[test]
 fn distinct_non_utf8_names_keep_distinct_identities() {
     let root = scratch("non-utf8-names");
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     write(&root, "README.md", doc("# Home\n"));
     // Both names display as `a\u{FFFD}.md` when decoded lossily.
     let good = joined(&root, b"a\xff.md");
@@ -118,21 +116,23 @@ fn distinct_non_utf8_names_keep_distinct_identities() {
 
     // Each file is read from its own name: one has frontmatter, one has not,
     // and neither is reported unreadable.
-    let out = common::check(&root, &["--format", "json", "--reveal-paths"]);
+    let out = common::check(&root, &["--format", "json"]);
     assert_eq!(out.code, 1, "{}", out.stderr);
     let found = common::codes(&out.stdout);
+    // By path bytes, then line: a finding about the whole file has none and
+    // comes before one at line 1.
     assert_eq!(
         found,
         [
-            ("a\\xfe.md", "frontmatter/missing-frontmatter"),
             ("a\\xfe.md", "orphans/orphan"),
+            ("a\\xfe.md", "frontmatter/missing-frontmatter"),
             ("a\\xff.md", "orphans/orphan"),
         ]
         .map(|(p, c)| (p.to_string(), c.to_string()))
     );
 
-    // Redacted, the two names hash to different identities.
-    let out = common::check(&root, &["--format", "json"]);
+    // Hidden, the two names hash to different identities.
+    let out = common::check(&root, &["--format", "json", "--hide-paths"]);
     let report: serde_json::Value = serde_json::from_str(&out.stdout).expect("json");
     let mut orphans: Vec<&str> = report["findings"]
         .as_array()

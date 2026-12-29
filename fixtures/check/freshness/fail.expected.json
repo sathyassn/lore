@@ -1,14 +1,16 @@
 {
   "as_of": "2026-06-30",
+  "enforce": "block",
   "findings": [
     {
       "age_days": -1,
       "check": "freshness",
       "code": "future-date",
       "last_reviewed": "2026-07-01",
-      "line": 5,
-      "max_age_days": 30,
-      "path": "path#f5b350b03809",
+      "level": "fault",
+      "line": 8,
+      "message": "last_reviewed \"2026-07-01\" lies in the future. Write the day of the last review.",
+      "path": "notes/future.md",
       "type": "note"
     },
     {
@@ -16,9 +18,11 @@
       "check": "freshness",
       "code": "stale",
       "last_reviewed": "2026-05-30",
-      "line": 5,
+      "level": "hint",
+      "line": 8,
       "max_age_days": 30,
-      "path": "path#6fac8975f535",
+      "message": "last reviewed 31 days ago, a note at most 30. Review it, then set last_reviewed.",
+      "path": "notes/stale.md",
       "type": "note"
     },
     {
@@ -26,24 +30,32 @@
       "check": "freshness",
       "code": "stale",
       "last_reviewed": "2025-06-29",
-      "line": 5,
+      "level": "hint",
+      "line": 8,
       "max_age_days": 365,
-      "path": "path#9fe09c608da8",
+      "message": "last reviewed 366 days ago, a doc at most 365. Review it, then set last_reviewed.",
+      "path": "old.md",
       "type": "doc"
     }
   ],
-  "paths": "redacted",
-  "schema": "lore-report/v1",
+  "not_labelled": [],
+  "not_read": [],
+  "paths": "shown",
+  "schema": "lore-report/v2",
   "summary": {
     "by_check": {
+      "files": 0,
       "freshness": 3,
       "frontmatter": 0,
-      "input": 0,
+      "labels": 0,
       "links": 0,
-      "orphans": 0,
-      "provenance": 0
+      "orphans": 0
     },
     "documents": 7,
-    "findings": 3
+    "listed": 2,
+    "not_labelled": 0,
+    "not_read": 0,
+    "stop": 1,
+    "would_stop": 0
   }
 }

@@ -1,0 +1,45 @@
+# Settings of Lore for its own documents. The types and labels come from the ready
+# set codeflow. The folders are named anew, because the set counts them from the top
+# of a project and this file lies in docs/.
+extends: codeflow
+
+# A fault stops lore check here, also a missing section.
+enforce: block
+checks:
+  style: stop
+
+# CodeFlow keeps these pages without labels. Lore checks their links and looks for
+# private data in them.
+without_labels:
+  - product.md
+  - architecture.md
+  - capabilities.md
+  - decisions/template.md
+  # A count made once, kept as it was written.
+  - count-of-reports.md
+
+privacy:
+  # The address block 100.64.0.0/10 is public (RFC 6598). capabilities.md names it.
+  # Any other private address stops.
+  allow_private_ips: ["100.64.0.0"]
+
+types:
+  decision:
+    folder: decisions
+  guide:
+    folder: guides
+    also_in: []
+  plan:
+    folder: plans
+  reference:
+    folder: references
+    also_in: [cases]
+  report:
+    folder: reports
+  research:
+    folder: research
+  # The records of CodeFlow lie outside docs/.
+  task:
+  epic:
+  spec:
+  feedback:

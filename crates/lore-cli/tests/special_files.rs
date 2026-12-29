@@ -14,7 +14,7 @@ use common::{doc, scratch, write, CONFIG};
 
 fn tree(name: &str) -> PathBuf {
     let root = scratch(name);
-    write(&root, "lore.json", CONFIG);
+    write(&root, "lore.yaml", CONFIG);
     write(&root, "README.md", doc("# Home\n"));
     root
 }
@@ -54,8 +54,8 @@ fn a_config_that_is_not_a_regular_file_is_refused() {
     let root = tree("special-config");
     let base = scratch("special-config-files");
     let piped = tree("special-config-default");
-    std::fs::remove_file(piped.join("lore.json")).unwrap();
-    make_pipe(&piped.join("lore.json"));
+    std::fs::remove_file(piped.join("lore.yaml")).unwrap();
+    make_pipe(&piped.join("lore.yaml"));
     make_pipe(&base.join("pipe.json"));
     symlink(base.join("pipe.json"), base.join("link.json")).unwrap();
 
@@ -83,7 +83,7 @@ fn a_config_that_is_not_a_regular_file_is_refused() {
 fn a_config_behind_a_symbolic_link_is_still_read() {
     let root = tree("special-config-link");
     let base = scratch("special-config-link-files");
-    symlink(root.join("lore.json"), base.join("link.json")).unwrap();
+    symlink(root.join("lore.yaml"), base.join("link.json")).unwrap();
     let link = base.join("link.json");
     let link = link.to_str().unwrap();
     for command in ["index", "privacy"] {

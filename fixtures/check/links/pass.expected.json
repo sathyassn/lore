@@ -1,18 +1,25 @@
 {
   "as_of": "2026-06-30",
+  "enforce": "block",
   "findings": [],
-  "paths": "redacted",
-  "schema": "lore-report/v1",
+  "not_labelled": [],
+  "not_read": [],
+  "paths": "shown",
+  "schema": "lore-report/v2",
   "summary": {
     "by_check": {
+      "files": 0,
       "freshness": 0,
       "frontmatter": 0,
-      "input": 0,
+      "labels": 0,
       "links": 0,
-      "orphans": 0,
-      "provenance": 0
+      "orphans": 0
     },
     "documents": 4,
-    "findings": 0
+    "listed": 0,
+    "not_labelled": 0,
+    "not_read": 0,
+    "stop": 0,
+    "would_stop": 0
   }
 }

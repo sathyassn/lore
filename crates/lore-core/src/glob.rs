@@ -70,6 +70,9 @@ impl fmt::Display for GlobError {
 impl std::error::Error for GlobError {}
 
 const MAX_ALTERNATIVES: usize = 256;
+/// Each group costs a copy of the pattern for each of its alternatives, so
+/// their number is bounded too.
+const MAX_GROUPS: usize = 256;
 
 impl Glob {
     /// Compiles `pattern`.
@@ -109,8 +112,52 @@ impl Glob {
     }
 }
 
+/// Every alternative of a pattern with `{}` groups, in the order they are
+/// written. A list of patterns still to expand stands in for recursion, so
+/// many groups in a row cannot exhaust the stack.
 fn expand_braces(chars: &[char]) -> Result<Vec<Vec<char>>, &'static str> {
-    // Find the first top-level `{` that is not escaped or inside a class.
+    expand_counted(chars, &mut 0)
+}
+
+/// [`expand_braces`], counting in `copies` each copy of the pattern it makes.
+fn expand_counted(chars: &[char], copies: &mut usize) -> Result<Vec<Vec<char>>, &'static str> {
+    if count_groups(chars) > MAX_GROUPS {
+        return Err("too many `{}` groups");
+    }
+    let mut out = Vec::new();
+    // Taken from the end, so the first alternative stands last.
+    let mut pending = vec![chars.to_vec()];
+    while let Some(pattern) = pending.pop() {
+        match first_brace(&pattern)? {
+            None => {
+                out.push(pattern);
+                if out.len() > MAX_ALTERNATIVES {
+                    return Err("too many `{}` alternatives");
+                }
+            }
+            Some(open) => {
+                let (end, parts) = split_brace(&pattern, open)?;
+                // Each pattern still to expand gives at least one alternative,
+                // so the limit is known before a choice is copied.
+                if out.len() + pending.len() + parts.len() > MAX_ALTERNATIVES {
+                    return Err("too many `{}` alternatives");
+                }
+                *copies += parts.len();
+                for part in parts.iter().rev() {
+                    let mut candidate = pattern[..open].to_vec();
+                    candidate.extend_from_slice(part);
+                    candidate.extend_from_slice(&pattern[end + 1..]);
+                    pending.push(candidate);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The number of `{` that open a group: not escaped and not inside a class.
+fn count_groups(chars: &[char]) -> usize {
+    let mut count = 0;
     let mut i = 0;
     let mut in_class = false;
     while i < chars.len() {
@@ -118,28 +165,30 @@ fn expand_braces(chars: &[char]) -> Result<Vec<Vec<char>>, &'static str> {
             '\\' => i += 1,
             '[' if !in_class => in_class = true,
             ']' if in_class => in_class = false,
-            '{' if !in_class => {
-                let (end, parts) = split_brace(chars, i)?;
-                let mut out = Vec::new();
-                for part in parts {
-                    let mut candidate = chars[..i].to_vec();
-                    candidate.extend_from_slice(&part);
-                    candidate.extend_from_slice(&chars[end + 1..]);
-                    for expanded in expand_braces(&candidate)? {
-                        out.push(expanded);
-                        if out.len() > MAX_ALTERNATIVES {
-                            return Err("too many `{}` alternatives");
-                        }
-                    }
-                }
-                return Ok(out);
-            }
+            '{' if !in_class => count += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    count
+}
+
+/// The first `{` that is not escaped or inside a class.
+fn first_brace(chars: &[char]) -> Result<Option<usize>, &'static str> {
+    let mut i = 0;
+    let mut in_class = false;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 1,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '{' if !in_class => return Ok(Some(i)),
             '}' if !in_class => return Err("unmatched `}`"),
             _ => {}
         }
         i += 1;
     }
-    Ok(vec![chars.to_vec()])
+    Ok(None)
 }
 
 /// Splits the brace group opening at `open`; returns its closing index and parts.
@@ -366,7 +415,7 @@ fn match_one(token: &Token, c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Glob;
+    use super::{expand_braces, expand_counted, Glob, MAX_ALTERNATIVES, MAX_GROUPS};
 
     fn m(pattern: &str, path: &str) -> bool {
         Glob::new(pattern).unwrap().is_match(path)
@@ -408,6 +457,44 @@ mod tests {
         assert!(!m(&format!("{}a.md", "**/".repeat(200_000)), "x/b.md"));
         let long = "a".repeat(200_000);
         assert!(m(&long, &long));
+    }
+
+    #[test]
+    fn many_groups_of_one_choice_end_in_an_error_not_a_crash() {
+        // Each group has one alternative, so their count never grows.
+        let error = Glob::new(&format!("{}.md", "{a}".repeat(200_000))).unwrap_err();
+        assert!(
+            error.to_string().contains("too many `{}` groups"),
+            "{error}"
+        );
+        let most = format!("{}.md", "{a}".repeat(MAX_GROUPS));
+        assert!(m(&most, &format!("{}.md", "a".repeat(MAX_GROUPS))));
+        assert!(m("{a,b}{c,d}", "bc"));
+        assert_eq!(Glob::new("{x,{y,z}}{1,2}").unwrap().alternatives.len(), 6);
+        assert!(m("{x,{y,z}}{1,2}", "z2"));
+    }
+
+    #[test]
+    fn one_group_with_very_many_choices_is_refused_before_it_is_copied() {
+        let choices = vec!["a"; 100_000].join(",");
+        let pattern: Vec<char> = format!("{{{choices}}}{}", "x".repeat(1_000))
+            .chars()
+            .collect();
+        let mut copies = 0;
+        let refused = expand_counted(&pattern, &mut copies);
+        assert_eq!(refused, Err("too many `{}` alternatives"));
+        assert_eq!(copies, 0);
+        // As many alternatives as allowed are still made.
+        let most: Vec<char> = "{a,b}".repeat(8).chars().collect();
+        assert_eq!(expand_braces(&most).unwrap().len(), MAX_ALTERNATIVES);
+    }
+
+    #[test]
+    fn escaped_braces_and_braces_in_a_class_are_no_groups() {
+        let escaped = format!("{}.md", "\\{".repeat(MAX_GROUPS + 1));
+        assert!(m(&escaped, &format!("{}.md", "{".repeat(MAX_GROUPS + 1))));
+        let in_class = format!("{}.md", "[{]".repeat(MAX_GROUPS + 1));
+        assert!(m(&in_class, &format!("{}.md", "{".repeat(MAX_GROUPS + 1))));
     }
 
     #[test]

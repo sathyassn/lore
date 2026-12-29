@@ -23,7 +23,8 @@ cf-acct or agent-ops) and must make no network or model calls.
 
 Lore is a Rust workspace with two crates: `lore-core` (config, tree walk, the
 checks and the report) and `lore-cli` (the `lore` binary, argument parsing and
-exit codes). `lore-core` takes four direct dependencies, chosen because each
+exit codes). ADR-0004 replaces this count of two with three: the crate
+`lore-edit` is the only one that creates, changes or removes files. `lore-core` takes four direct dependencies, chosen because each
 replaces a parser that is easy to get subtly wrong: `pulldown-cmark` 0.13
 (CommonMark, reference definitions, wikilinks, source offsets),
 `yaml-rust2` 0.13 (its event parser reports duplicate keys and line numbers),

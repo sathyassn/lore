@@ -1,0 +1,273 @@
+# Document types for a project that CodeFlow manages.
+# A project does not copy this file. Its own lore.yaml names it:
+#
+#   extends: codeflow
+#
+# README.md shows how a project changes something here for itself.
+#
+# by_folder: true means that a document in the folder of the type has this type
+# without the label type. CodeFlow does not write that label.
+# owner: CodeFlow marks the records of CodeFlow: files in the folder of the type
+# that are named by their id, such as TSK-012.md. Lore finds them and checks
+# their links, their type and private data. It never changes them.
+
+set: codeflow
+
+# A fault is listed and does not stop a project that CodeFlow already checks.
+# Private data always stops.
+enforce: list
+
+# The rules, skills and templates that CodeFlow keeps up to date, and folders of
+# other programs.
+exclude:
+  - ".codeflow/**"
+  - ".claude/**"
+  - ".agents/**"
+  - ".codex/**"
+  - ".grok/**"
+  - ".worktrees/**"
+  - "docs/decisions/template.md"
+  - "project-management/templates/**"
+  - "**/node_modules/**"
+  - "**/target/**"
+
+# Pages of a project that carry no labels. Their links are checked.
+without_labels:
+  - README.md
+  - AGENTS.md
+  - CLAUDE.md
+  - CHANGELOG.md
+  - "docs/product.md"
+  - "docs/architecture.md"
+  - "docs/capabilities.md"
+  - ".github/**"
+
+# Files that need a note. Pictures are left out: in a code project they are
+# screenshots and figures that a page shows or a test made.
+note_for: [pdf, doc, docx, xls, xlsx, csv, odt, pptx]
+
+# Addresses of the domains kept for examples are no private data.
+privacy:
+  allow_emails: ["*@example.com", "*@example.org", "*@example.net", "*@example.invalid"]
+
+# Every label that a document of this set may carry.
+labels:
+  type:
+    form: word
+    meaning: What kind of document this is. One of the types below.
+  title:
+    form: text
+    meaning: The name a person would call the document by.
+  date:
+    form: date
+    meaning: The day the document was decided, written, bought, signed or issued.
+  id:
+    form: text
+    meaning: The short name that other documents use for this one, for example ADR-0007.
+  uid:
+    form: text
+    meaning: The long number that CodeFlow gives, which stays when the id changes.
+  created:
+    form: date
+    meaning: The day CodeFlow made the record.
+  status:
+    form: word
+    meaning: The life of the document itself. For a task or an epic, how far the work is.
+    words:
+      draft: Still being written or discussed. Do not rely on it yet.
+      stable: Finished and current. It holds or is in use.
+      deprecated: No longer current. It is kept only to look back.
+      proposed: A decision that is suggested and does not hold yet.
+      accepted: A decision that holds.
+      superseded: Another document has taken its place.
+      approved: A spec that the work may follow.
+      implemented: A spec that is carried out.
+      todo: A task that nobody has begun.
+      planning: An epic whose tasks are still being named.
+      in_progress: Somebody is working on it now.
+      blocked: It waits for something else.
+      complete: Finished.
+      cancelled: Given up.
+      archived: Finished and put away.
+      received: Feedback that nobody has looked at yet.
+      placed: Feedback that a task or another record has taken up.
+      closed: Feedback that is dealt with.
+      declined: Feedback that nobody will act on.
+  superseded_by:
+    form: text
+    meaning: The id of the document that has taken the place of this one.
+  supersedes:
+    form: list of words
+    meaning: The ids of the documents whose place this one has taken, as CodeFlow writes them, such as [ADR-0004].
+  architecture_impact:
+    form: text
+    meaning: What the decision changes in docs/architecture.md, in one line.
+  work_type:
+    form: word
+    meaning: What kind of work a task or an epic is.
+  epic_id:
+    form: text
+    meaning: The epic that a task belongs to.
+  source:
+    form: word
+    meaning: Where feedback came from.
+  progress:
+    form: word
+    meaning: How far the matter is that the document is about.
+    words:
+      open: Somebody still has to act, for example pay, decide, repair or begin.
+      active: Somebody is working on it now.
+      done: Finished, for example paid, handed in, repaired or carried out.
+      dropped: Given up or decided against.
+  kind:
+    form: word
+    meaning: A finer division within one type. The allowed words stand at the type.
+  tags:
+    form: list of words
+    meaning: What the document is about, across all types.
+  ends:
+    form: date
+    meaning: The last day of the current term, validity, guarantee or offer, or the day by which a plan should be finished.
+  last_reviewed:
+    form: date
+    meaning: The last day for which a check is recorded that the text is still right.
+  about:
+    form: path
+    meaning: The one other document that this one belongs to.
+  replaced_by:
+    form: path
+    meaning: The document that has taken the place of this one.
+  audience:
+    form: word
+    meaning: For whom the text is written.
+    words:
+      user: Uses the product.
+      operator: Keeps the product running.
+      developer: Changes the product.
+  version:
+    form: text
+    meaning: The version of the thing that the document describes. Write it in quotes.
+  resource:
+    form: path
+    meaning: The PDF, photo or other file that this note describes. It lies beside the note.
+
+# Every type may also carry these labels.
+always_optional: [tags, resource, replaced_by]
+
+types:
+  decision:
+    folder: docs/decisions
+    by_folder: true
+    file_name: id
+    sections: [Context, Decision, Consequences]
+    purpose: Records what was decided and why, so that nobody has to decide it again.
+    differs: A decision says what holds and why; a plan says what will be done and by when.
+    required: [type, title, date, id, status]
+    optional: [uid, supersedes, superseded_by, architecture_impact]
+    allowed:
+      status: [proposed, accepted, superseded]
+    successor:
+      label: superseded_by
+      form: id
+      closing_word: superseded
+
+  task:
+    folder: project-management/tasks
+    by_folder: true
+    owner: CodeFlow
+    file_name: id
+    purpose: One piece of work that ends in one pull request.
+    differs: A task is a record of CodeFlow; a plan is a text that people write.
+    required: [id, status]
+    optional: [uid, created, work_type, epic_id]
+    allowed:
+      status: [todo, blocked, in_progress, complete, cancelled]
+
+  epic:
+    folder: project-management/epics
+    by_folder: true
+    owner: CodeFlow
+    file_name: id
+    purpose: A larger piece of work that is divided into tasks.
+    differs: An epic holds several tasks; a task ends in one pull request.
+    required: [id, status]
+    optional: [uid, created, work_type]
+    allowed:
+      status: [draft, planning, in_progress, blocked, complete, cancelled, archived]
+
+  spec:
+    folder: project-management/specs
+    by_folder: true
+    owner: CodeFlow
+    file_name: id
+    purpose: Says exactly what a piece of work has to deliver.
+    differs: A spec says what will be built; a reference says what is there.
+    required: [id, status]
+    optional: [uid, created]
+    allowed:
+      status: [draft, approved, superseded, implemented]
+
+  feedback:
+    folder: project-management/feedback
+    by_folder: true
+    owner: CodeFlow
+    file_name: id
+    purpose: Keeps what somebody said about the product until it is dealt with.
+    differs: Feedback is what somebody said; a report is what was found out.
+    required: [id, status]
+    optional: [uid, created, source, supersedes, superseded_by]
+    allowed:
+      status: [received, placed, closed, declined, superseded]
+    successor:
+      label: superseded_by
+      form: id
+      closing_word: superseded
+
+  guide:
+    folder: docs/guides
+    also_in: [docs/runbooks]
+    file_name: plain
+    purpose: Leads a person step by step to a result.
+    differs: You follow a guide from top to bottom; you look one thing up in a reference.
+    required: [type, title, date, status]
+    optional: [last_reviewed, audience]
+    allowed:
+      status: [draft, stable, deprecated]
+
+  plan:
+    folder: docs/plans
+    file_name: plain
+    purpose: Says what will be done, in which steps and by when.
+    differs: A plan looks ahead and can still change; a report says what has happened.
+    required: [type, title, date, progress]
+    optional: [ends, about]
+    allowed:
+      progress: [open, active, done, dropped]
+
+  reference:
+    folder: docs/references
+    file_name: plain
+    purpose: Holds facts to look up, such as settings, fields or limits.
+    differs: A reference is kept up to date; a report stays as it was on its date.
+    required: [type, title, date, status]
+    optional: [version, last_reviewed]
+    allowed:
+      status: [draft, stable, deprecated]
+
+  report:
+    folder: docs/reports
+    file_name: day
+    purpose: Says what happened or what was measured, on one date.
+    differs: A report gives the findings; what follows from them is a decision or a plan.
+    required: [type, title, date, kind]
+    optional: [about]
+    allowed:
+      kind: [incident, measurement, review, test]
+
+  research:
+    folder: docs/research
+    file_name: plain
+    purpose: Collects what others know about a question, with the sources.
+    differs: Research looks at what others found; a report says what happened or was measured here.
+    required: [type, title, date]
+    optional: [about]
