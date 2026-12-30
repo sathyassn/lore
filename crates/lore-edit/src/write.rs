@@ -2378,9 +2378,32 @@ fn tree_path(inside: &Path) -> TreePath {
 }
 
 fn slashed(path: &Path) -> String {
-    let parts: Vec<_> = path.iter().map(OsStr::to_string_lossy).collect();
-    // The first part of a whole path is a slash itself.
-    parts.join("/").replacen("//", "/", 1)
+    let mut out = String::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(prefix) => out.push_str(&prefix.as_os_str().to_string_lossy()),
+            Component::RootDir => out.push('/'),
+            Component::CurDir => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push('.');
+            }
+            Component::ParentDir => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str("..");
+            }
+            Component::Normal(name) => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(&name.to_string_lossy());
+            }
+        }
+    }
+    out
 }
 
 /// A folder of the collection as the user reads it, as `guides/`. The root
@@ -4536,5 +4559,19 @@ mod tests {
             fs::read_to_string(&copy2_name).unwrap(),
             "changed before can_go"
         );
+    }
+
+    #[test]
+    fn slashed_formats_relative_and_absolute_paths_cleanly() {
+        assert_eq!(slashed(Path::new("bills/a.md")), "bills/a.md");
+        assert_eq!(slashed(Path::new("/b.md")), "/b.md");
+        assert_eq!(slashed(Path::new("../b.md")), "../b.md");
+        assert_eq!(slashed(Path::new("./guides/c.md")), "./guides/c.md");
+        assert_eq!(slashed(Path::new("")), "");
+        #[cfg(windows)]
+        {
+            assert_eq!(slashed(Path::new(r"C:\docs\a.md")), "C:/docs/a.md");
+            assert_eq!(slashed(Path::new(r"bills\a.md")), "bills/a.md");
+        }
     }
 }

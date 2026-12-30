@@ -536,3 +536,265 @@ fn g22_a_record_that_nobody_can_read_stops_too() {
     }
     assert!(before == snapshot(&top));
 }
+
+#[test]
+fn g36_paths_with_a_backslash_are_refused() {
+    let top = collection("g36-backslash");
+    let docs = top.join("docs");
+    write(&docs, "notes/other.md", NOTE);
+    write(&docs, "notes/car.pdf", "%PDF");
+    write(
+        &docs,
+        "notes/a.md",
+        "---\n\
+         type: note\n\
+         title: A\n\
+         date: 2026-06-01\n\
+         resource: 'notes\\car.pdf'\n\
+         ---\n\n\
+         # A\n\n\
+         [other](notes\\other.md)\n\
+         [[notes\\other]]\n",
+    );
+
+    let checked = lore_in(&docs, &["check"]);
+    assert_eq!(checked.code, 1, "{}{}", checked.stdout, checked.stderr);
+    assert!(
+        checked.stdout.contains(
+            "notes/a.md:5: resource notes\\car.pdf uses a backslash. Write paths with /."
+        ),
+        "{}",
+        checked.stdout
+    );
+    assert!(
+        checked
+            .stdout
+            .contains("notes/a.md:10: notes\\other.md uses a backslash. Write paths with /."),
+        "{}",
+        checked.stdout
+    );
+    assert!(
+        checked
+            .stdout
+            .contains("notes/a.md:11: notes\\other uses a backslash. Write paths with /."),
+        "{}",
+        checked.stdout
+    );
+
+    // `lore set` refuses a backslash in a path label before writing.
+    let before = fs::read_to_string(docs.join("notes/other.md")).unwrap();
+    let set_out = lore_in(&docs, &["set", "notes/other.md", "resource=notes\\car.pdf"]);
+    assert_eq!(set_out.code, 2, "{}{}", set_out.stdout, set_out.stderr);
+    assert!(
+        set_out
+            .stderr
+            .contains("uses a backslash. Write paths with /."),
+        "{}",
+        set_out.stderr
+    );
+    assert!(
+        set_out.stderr.contains("Nothing written."),
+        "{}",
+        set_out.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(docs.join("notes/other.md")).unwrap(),
+        before
+    );
+
+    // `lore new --name` refuses a backslash on every system.
+    let new_out = lore_in(&docs, &["new", "note", "Title", "--name", "sub\\doc"]);
+    assert_eq!(
+        (new_out.code, new_out.stdout.as_str()),
+        (2, ""),
+        "{}",
+        new_out.stderr
+    );
+    assert!(
+        new_out
+            .stderr
+            .contains("--name takes the name of a file, without a folder."),
+        "{}",
+        new_out.stderr
+    );
+
+    // `lore.yaml` refuses a backslash in `extends`, `inbox`, and `folder`.
+    let bad = outside("g36-bad-config");
+    for (name, yaml, expected) in [
+        (
+            "extends",
+            "extends: 'sub\\lore.yaml'\n",
+            "is not a file of the collection",
+        ),
+        (
+            "inbox",
+            "inbox: 'sub\\drop'\ntypes: {note: {}}\n",
+            "is not a folder of the collection",
+        ),
+        (
+            "folder",
+            "types: {note: {folder: 'sub\\drop'}}\n",
+            "is not a folder of the collection",
+        ),
+    ] {
+        write(&bad, &format!("{name}/lore.yaml"), yaml);
+        let cfg_out = lore_in(&bad.join(name), &["check"]);
+        assert_eq!(
+            cfg_out.code, 2,
+            "{name}: {}{}",
+            cfg_out.stdout, cfg_out.stderr
+        );
+        assert!(
+            cfg_out.stderr.contains(expected),
+            "{name}: {}",
+            cfg_out.stderr
+        );
+    }
+}
+
+/// On macOS and Linux, a real file whose name contains a backslash stays
+/// reachable by its exact name in links, `%5C` links, and path labels without
+/// stopping `lore check` or `lore set`.
+#[cfg(unix)]
+#[test]
+fn g36_real_file_with_backslash_stays_reachable_on_unix() {
+    let top = collection("g36-unix-backslash-file");
+    let docs = top.join("docs");
+    write(&docs, "notes/a\\b.md", NOTE);
+    write(&docs, "notes/a\\b.pdf", "%PDF");
+    write(&docs, "notes/other.md", NOTE);
+    write(
+        &docs,
+        "notes/a.md",
+        "---\n\
+         type: note\n\
+         title: A\n\
+         date: 2026-06-01\n\
+         resource: 'a\\b.pdf'\n\
+         ---\n\n\
+         # A\n\n\
+         [exact](a\\b.md)\n\
+         [encoded](a%5Cb.md)\n\
+         [[a\\b]]\n",
+    );
+
+    let checked = lore_in(&docs, &["check"]);
+    assert_eq!(checked.code, 0, "{}{}", checked.stdout, checked.stderr);
+    assert!(checked.stdout.contains(", 0 stop, "), "{}", checked.stdout);
+    assert!(
+        checked
+            .stdout
+            .contains("holds a backslash and does not work on Windows."),
+        "{}",
+        checked.stdout
+    );
+
+    // `lore set` accepts a path label naming a real file with a backslash.
+    let set_out = lore_in(&docs, &["set", "notes/other.md", "replaced_by=a\\b.md"]);
+    assert_eq!(set_out.code, 0, "{}{}", set_out.stdout, set_out.stderr);
+}
+
+#[test]
+fn g37_paths_with_a_drive_letter_are_refused() {
+    let top = collection("g37-drive-letter");
+    let docs = top.join("docs");
+    write(&docs, "notes/other.md", NOTE);
+    write(
+        &docs,
+        "notes/a.md",
+        "---\n\
+         type: note\n\
+         title: A\n\
+         date: 2026-06-01\n\
+         resource: 'C:/docs/car.pdf'\n\
+         replaced_by: 'C:\\docs\\next.md'\n\
+         ---\n\n\
+         # A\n\n\
+         [one](C:/docs/car.md)\n\
+         [two](C:\\docs\\car.md)\n\
+         [three](C:car.md)\n\
+         <a href=\"\\\\server\\share\\car.md\">unc</a>\n\
+         [[C:car.md]]\n\
+         [[\\\\server\\share\\car.md]]\n",
+    );
+
+    let checked = lore_in(&docs, &["check"]);
+    assert_eq!(checked.code, 1, "{}{}", checked.stdout, checked.stderr);
+    for expected in [
+        "notes/a.md:5: resource C:/docs/car.pdf lies outside the collection. Name a file inside \
+         it.",
+        "notes/a.md:6: replaced_by C:\\docs\\next.md lies outside the collection. Name a file \
+         inside it.",
+        "notes/a.md:11: C:/docs/car.md leaves the collection",
+        "notes/a.md:12: C:\\docs\\car.md leaves the collection",
+        "notes/a.md:13: C:car.md leaves the collection",
+        "notes/a.md:14: \\\\server\\share\\car.md leaves the collection",
+        "notes/a.md:15: C:car.md leaves the collection",
+        "notes/a.md:16: \\\\server\\share\\car.md leaves the collection",
+    ] {
+        assert!(
+            checked.stdout.contains(expected),
+            "missing `{expected}` in:\n{}",
+            checked.stdout
+        );
+    }
+
+    // `lore set` refuses a drive letter in a path label before writing.
+    for value in ["resource=C:/docs/car.pdf", "resource=C:\\docs\\car.pdf"] {
+        let set_out = lore_in(&docs, &["set", "notes/other.md", value]);
+        assert_eq!(
+            (set_out.code, set_out.stdout.as_str()),
+            (2, ""),
+            "{value}: {}",
+            set_out.stderr
+        );
+        assert!(
+            set_out.stderr.contains("lies outside the collection"),
+            "{value}: {}",
+            set_out.stderr
+        );
+    }
+
+    // `lore.yaml` refuses a drive letter in `extends`, `inbox`, and `folder`.
+    let bad = outside("g37-bad-config");
+    for (name, yaml, expected) in [
+        (
+            "extends",
+            "extends: 'C:/other/lore.yaml'\n",
+            "is not a file of the collection",
+        ),
+        (
+            "inbox-slash",
+            "inbox: 'C:/drop'\ntypes: {note: {}}\n",
+            "is not a folder of the collection",
+        ),
+        (
+            "inbox-rel",
+            "inbox: 'C:drop'\ntypes: {note: {}}\n",
+            "is not a folder of the collection",
+        ),
+        (
+            "folder-slash",
+            "types: {note: {folder: 'C:/drop'}}\n",
+            "is not a folder of the collection",
+        ),
+        (
+            "folder-rel",
+            "types: {note: {folder: 'C:drop'}}\n",
+            "is not a folder of the collection",
+        ),
+    ] {
+        write(&bad, &format!("{name}/lore.yaml"), yaml);
+        let cfg_out = lore_in(&bad.join(name), &["check"]);
+        assert_eq!(
+            cfg_out.code, 2,
+            "{name}: {}{}",
+            cfg_out.stdout, cfg_out.stderr
+        );
+        assert!(
+            cfg_out.stderr.contains(expected),
+            "{name}: {}",
+            cfg_out.stderr
+        );
+    }
+}

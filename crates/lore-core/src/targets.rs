@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use crate::addresses::{self, Mapped};
 use crate::frontmatter::{self, Fields, Split};
 use crate::labels::same_name;
-use crate::links::{files_in_labels, has_scheme, path_parts, split_address, wiki_parts, Names};
+use crate::links::{
+    files_in_labels, has_scheme, is_windows_drive_path, path_parts, split_address, wiki_parts,
+    Names,
+};
 use crate::markdown::{self, composed, Form, LinkKind};
 use crate::privacy::is_markdown_path;
 use crate::report::TreePath;
@@ -648,10 +651,10 @@ fn in_same_folder(old: &str, to: &Place, write: impl Fn(&str) -> String) -> Opti
 }
 
 /// `path` with `./` in front if `old` had it, or if it would be read as the
-/// address of a website without it.
+/// address of a website or a Windows drive path without it.
 fn with_dot(path: String, old: &str) -> String {
     let had = old.starts_with("./") && !path.starts_with('.') && !path.starts_with('/');
-    if had || has_scheme(&path) {
+    if had || has_scheme(&path) || is_windows_drive_path(&path) {
         format!("./{path}")
     } else {
         path

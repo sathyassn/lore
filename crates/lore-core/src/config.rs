@@ -13,6 +13,7 @@ use yaml_rust2::scanner::{Marker, TScalarStyle};
 use crate::folder::{cause, Folder, NotOpened};
 use crate::glob::{Glob, GlobError, Show};
 use crate::layers::{self, Base, Layer};
+use crate::links::{is_drive_path, is_unc_path};
 use crate::privacy::{may_be_private, IpAllowRule, PrivacyOptions};
 use crate::{is_special, InputError};
 
@@ -1252,7 +1253,12 @@ impl Reader<'_> {
         let outside = folder
             .split('/')
             .any(|part| matches!(part, "" | "." | ".."));
-        if outside || folder.contains('\\') {
+        if outside
+            || folder.contains('\\')
+            || is_drive_path(text)
+            || is_drive_path(folder)
+            || is_unc_path(text)
+        {
             return fault(
                 line,
                 format!(
@@ -2218,5 +2224,29 @@ types:
         assert_eq!(near("software"), None);
         assert_eq!(near("akku"), None);
         assert_eq!(near("xy"), None);
+    }
+
+    #[test]
+    fn g36_and_g37_folders_with_drive_letter_or_backslash_stop() {
+        for bad in [
+            "C:/drop",
+            "C:drop",
+            "C:\\drop",
+            "\\\\server\\share",
+            "sub\\drop",
+        ] {
+            for yaml in [
+                format!("inbox: '{bad}'\ntypes: {{note: {{}}}}\n"),
+                format!("types: {{note: {{folder: '{bad}'}}}}\n"),
+                format!("types: {{note: {{also_in: ['{bad}']}}}}\n"),
+                format!("matters: ['{bad}']\ntypes: {{note: {{}}}}\n"),
+            ] {
+                let error = Config::parse(&yaml).expect_err(&yaml);
+                assert!(
+                    error.message.contains("is not a folder of the collection"),
+                    "{yaml}: {error}"
+                );
+            }
+        }
     }
 }
