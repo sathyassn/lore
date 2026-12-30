@@ -19,14 +19,13 @@ struct Run {
 
 /// Runs `lore check` in `folder`, with `home` as the home folder.
 fn check_in(folder: &Path, home: &Path, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .arg("check")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.arg("check")
         .args(args)
         .args(["--as-of", AS_OF])
         .current_dir(folder)
-        .env("HOME", home)
-        .output()
-        .expect("lore runs");
+        .env("HOME", home);
+    let out = common::run_lore(&mut cmd);
     Run {
         code: out.status.code().expect("an exit code"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -165,12 +164,11 @@ fn init_3_the_old_settings_alone_are_refused_by_every_command() {
     write(&home, "docs/lore.json", "{\"types\": []}");
     write(&home, "docs/a.md", NOTE);
     for command in ["check", "index", "privacy"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args([command, "docs"])
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args([command, "docs"])
             .current_dir(&home)
-            .env("HOME", &home)
-            .output()
-            .unwrap();
+            .env("HOME", &home);
+        let out = common::run_lore(&mut cmd);
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{command}: {error}");
         assert!(out.stdout.is_empty(), "{command}");
@@ -216,12 +214,11 @@ fn init_4_both_settings_files_are_refused_by_every_command() {
     write(&home, "docs/lore.json", "{\"types\": []}");
     write(&home, "docs/lore.yaml", SETTINGS);
     for command in ["check", "index", "privacy"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args([command, "docs"])
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args([command, "docs"])
             .current_dir(&home)
-            .env("HOME", &home)
-            .output()
-            .unwrap();
+            .env("HOME", &home);
+        let out = common::run_lore(&mut cmd);
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{command}: {error}");
         assert!(

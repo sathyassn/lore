@@ -12,6 +12,13 @@ use std::path::{Component, Path, PathBuf};
 /// when no smaller `max_file_bytes` applies: 64 MiB.
 pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The largest settings file (`lore.yaml` or an extended file) that Lore
+/// reads: 4 MiB.
+pub const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The largest control or auxiliary file (preview, unfinished record,
+/// `.gitignore`, `AGENTS.md`, skill, or Git hook) that Lore reads: 16 MiB.
+pub const MAX_CONTROL_BYTES: u64 = 16 * 1024 * 1024;
 /// Why a bounded read of an open file stopped.
 #[derive(Debug)]
 pub enum ReadBounded {
@@ -94,7 +101,6 @@ pub fn read_bounded_into(file: &File, bytes: &mut Vec<u8>, limit: u64) -> Result
     }
     read_bounded_from_reader(file, bytes, meta.len(), limit)
 }
-
 /// Reads an open `file` from its current position, refusing if it exceeds
 /// `limit` bytes.
 pub fn read_bounded(file: &File, limit: u64) -> Result<Vec<u8>, ReadBounded> {
@@ -103,6 +109,33 @@ pub fn read_bounded(file: &File, limit: u64) -> Result<Vec<u8>, ReadBounded> {
     Ok(bytes)
 }
 
+/// Opens `path` read-only without blocking on a named pipe on Unix. Callers
+/// must still check `file.metadata()?.is_file()` before reading.
+pub fn open_regular_nonblock(path: &Path) -> io::Result<File> {
+    system::open_regular_nonblock(path)
+}
+
+/// Opens an existing directory at `path` read-only without blocking on Unix.
+pub fn open_dir_nonblock(path: &Path) -> io::Result<File> {
+    system::open_dir_nonblock(path)
+}
+
+/// Opens the regular file at `path` (non-blocking on Unix so a pipe race never
+/// hangs) and reads it with [`read_bounded`].
+pub fn read_path_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ReadBounded> {
+    let meta = path.metadata().map_err(ReadBounded::Io)?;
+    if !meta.is_file() {
+        return Err(ReadBounded::NotRegular);
+    }
+    if meta.len() > limit {
+        return Err(ReadBounded::TooLarge {
+            size: meta.len(),
+            limit,
+        });
+    }
+    let file = open_regular_nonblock(path).map_err(ReadBounded::Io)?;
+    read_bounded(&file, limit)
+}
 /// What a folder holds under a name. A link is not followed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -257,6 +290,18 @@ mod system {
         retry_on_intr(|| openat(above.as_fd(), name, flags, Mode::empty())).map_err(refused)
     }
 
+    pub fn open_regular_nonblock(path: &Path) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = retry_on_intr(|| openat(CWD, path.as_os_str(), flags, Mode::empty()))?;
+        Ok(File::from(fd))
+    }
+
+    pub fn open_dir_nonblock(path: &Path) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = retry_on_intr(|| openat(CWD, path.as_os_str(), flags, Mode::empty()))?;
+        Ok(File::from(fd))
+    }
+
     pub fn open(path: &Path) -> Result<Handle, NotOpened> {
         open_at(CWD, path.as_os_str(), OFlags::DIRECTORY)
     }
@@ -343,6 +388,14 @@ mod system {
     use std::{fs, io};
 
     pub type Handle = PathBuf;
+
+    pub fn open_regular_nonblock(path: &Path) -> io::Result<File> {
+        File::open(path)
+    }
+
+    pub fn open_dir_nonblock(path: &Path) -> io::Result<File> {
+        File::open(path)
+    }
 
     fn without_links(path: &Path) -> Result<(), NotOpened> {
         match fs::canonicalize(path) {

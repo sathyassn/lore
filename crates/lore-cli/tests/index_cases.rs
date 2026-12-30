@@ -566,12 +566,11 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
         write(&root, &format!("more/{n}.md"), more);
     }
     let before = snapshot(&root);
-    let out = std::process::Command::new("sh")
-        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
         .arg(env!("CARGO_BIN_EXE_lore"))
-        .args(["index", root.to_str().unwrap(), "--as-of", DAY])
-        .output()
-        .unwrap();
+        .args(["index", root.to_str().unwrap(), "--as-of", DAY]);
+    let out = common::run_lore(&mut cmd);
     let error = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{error}");
     assert!(
@@ -598,9 +597,9 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
         "md={md_len}, json={json_len}, blocks={blocks}"
     );
     let before_both = snapshot(&both);
-    let cmd = format!("trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$@\"");
-    let out = std::process::Command::new("sh")
-        .args(["-c", &cmd])
+    let cmd_text = format!("trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$@\"");
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", &cmd_text])
         .arg(env!("CARGO_BIN_EXE_lore"))
         .args([
             "index",
@@ -609,9 +608,8 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
             DAY,
             "--output",
             &both_dir,
-        ])
-        .output()
-        .unwrap();
+        ]);
+    let out = common::run_lore(&mut cmd);
     let error = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{error}");
     assert!(
@@ -653,7 +651,6 @@ fn index_10_a_very_large_file_of_somebody_else_is_not_read() {
     );
     assert!(begun.elapsed() < std::time::Duration::from_secs(20));
     assert_eq!(large.metadata().unwrap().len(), over);
-
     // Prove the bounded helper refuses before reading past the limit.
     let mut probe = fs::File::open(&place).unwrap();
     let mut buf = Vec::new();
@@ -704,7 +701,6 @@ fn index_10_a_very_large_file_with_lores_mark_is_refused_on_check() {
     );
     assert!(begun.elapsed() < std::time::Duration::from_secs(20));
     assert_eq!(marked.metadata().unwrap().len(), over);
-
     // After reading the 64-byte header, the bounded continuation reads no more.
     let mut probe = fs::File::open(&place).unwrap();
     let mut buf = Vec::new();
@@ -726,7 +722,6 @@ fn read_bounded_enforces_exact_limit_and_limit_plus_one() {
         read_bounded, read_bounded_from_reader, read_bounded_into, ReadBounded,
     };
     use std::io::{Read, Seek};
-
     let base = scratch("read-bounded-helper");
     let exact_path = base.join("exact.txt");
     let over_path = base.join("over.txt");

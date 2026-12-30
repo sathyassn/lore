@@ -17,14 +17,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
 use crate::config::{Config, CONFIG_FILE, DEFAULT_MAX_FILE_BYTES};
 use crate::documents::{Cause, Unread};
-use crate::folder::{cause, NotOpened};
+use crate::folder::{cause, read_bounded, NotOpened, ReadBounded};
 use crate::glob::{Glob, GlobError};
 use crate::index::is_symlink_path;
 use crate::report::{one_line, redact_bytes, Paths, TreePath};
@@ -808,18 +807,18 @@ fn read_text(
         NotOpened::Unreadable(e) => unreadable(e),
         NotOpened::NoFile | NotOpened::Exchanged => (Cause::File, CHANGED.to_string()),
     })?;
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() as u64 > max_bytes {
-        let settings = config.map_or(CONFIG_FILE, |config| &config.shown);
-        let settings = one_line(settings);
-        let reason = format!(
-            "larger than {max_bytes} bytes, not searched. Raise max_file_bytes in {settings}."
-        );
-        return Err((Cause::TooLarge, reason));
-    }
+    let bytes = read_bounded(&file, max_bytes).map_err(|e| match e {
+        ReadBounded::NotRegular => (Cause::File, CHANGED.to_string()),
+        ReadBounded::TooLarge { .. } => {
+            let settings = config.map_or(CONFIG_FILE, |config| &config.shown);
+            let settings = one_line(settings);
+            let reason = format!(
+                "larger than {max_bytes} bytes, not searched. Raise max_file_bytes in {settings}."
+            );
+            (Cause::TooLarge, reason)
+        }
+        ReadBounded::Io(e) => unreadable(e),
+    })?;
     String::from_utf8(bytes).map_err(|_| (Cause::NotUtf8, "not UTF-8, not searched.".to_string()))
 }
 

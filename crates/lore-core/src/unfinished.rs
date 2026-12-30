@@ -5,13 +5,13 @@
 //! go on. So a record counts only if it says what Lore itself would write in
 //! this place, down to the call. Of any other nothing is repeated.
 
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::folder::{FileId, Folder, NotOpened};
+use crate::folder::{read_bounded, FileId, Folder, NotOpened, MAX_CONTROL_BYTES};
 use crate::layers::set;
 use crate::privacy::{conceal, mask_path_with_percent, strip_own_home, target_is_private, HIDDEN};
 use crate::report::{Check, Finding};
@@ -122,17 +122,16 @@ pub fn mark_of(root: &Path) -> String {
 
 /// The text of the record in the folder `root`, if there is one.
 pub fn read_record(root: &Path) -> Result<Option<String>, Unclear> {
-    let not_understood = |_| Unclear::NotUnderstood;
-    let root = root.canonicalize().map_err(not_understood)?;
+    let root = root.canonicalize().map_err(|_| Unclear::NotUnderstood)?;
     let record = Folder::open(&root).and_then(|root| root.file(Path::new(UNFINISHED)));
-    let mut record = match record {
+    let record = match record {
         Ok(record) => record,
         Err(NotOpened::NoFile | NotOpened::Exchanged) => return Err(Unclear::NoFile),
         Err(NotOpened::Unreadable(e)) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(NotOpened::Unreadable(_)) => return Err(Unclear::NotUnderstood),
     };
-    let mut text = String::new();
-    record.read_to_string(&mut text).map_err(not_understood)?;
+    let bytes = read_bounded(&record, MAX_CONTROL_BYTES).map_err(|_| Unclear::NotUnderstood)?;
+    let text = String::from_utf8(bytes).map_err(|_| Unclear::NotUnderstood)?;
     Ok(Some(text))
 }
 

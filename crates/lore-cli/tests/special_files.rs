@@ -4,11 +4,10 @@
 
 mod common;
 
-use std::io::Read;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use common::{doc, scratch, write, CONFIG};
 
@@ -27,26 +26,13 @@ fn make_pipe(path: &Path) {
 /// The exit status and error text, or `None` if the command still waits after
 /// ten seconds.
 fn run(args: &[&str]) -> Option<(Option<i32>, String)> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            let mut error = String::new();
-            child.stderr.unwrap().read_to_string(&mut error).unwrap();
-            return Some((status.code(), error));
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args);
+    let out = common::run_in_time(&mut cmd, Duration::from_secs(10))?;
+    Some((
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
 }
 
 #[test]

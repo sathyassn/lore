@@ -2,11 +2,10 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use lore_core::config::IndexPlace;
-use lore_core::folder::{cause, format_limit, Folder};
+use lore_core::folder::{cause, format_limit, read_bounded, Folder, MAX_CONTROL_BYTES};
 use lore_core::index::{
     build as build_index, check_drift, existing_of, number_of, read_existing, show_target,
     tree_relative_path, DriftReport, Existing, Place,
@@ -713,10 +712,13 @@ fn not_committed(root: &Path, config: &Config) -> String {
     if config.index == IndexPlace::Committed || !is_in_git {
         return String::new();
     }
-    let mut ignored = String::new();
     let file = Folder::open(root).and_then(|root| root.file(Path::new(".gitignore")));
     // Without it, or without readable text in it, nothing is ignored.
-    let _ = file.map(|mut file| file.read_to_string(&mut ignored));
+    let ignored = file
+        .ok()
+        .and_then(|file| read_bounded(&file, MAX_CONTROL_BYTES).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
     let is_ignored = ignored
         .lines()
         .any(|line| matches!(line.trim_end(), "/index.md" | "index.md"));

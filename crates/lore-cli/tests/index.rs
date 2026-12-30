@@ -773,13 +773,12 @@ fn an_interrupted_run_leaves_the_old_file_whole() {
 
     // The system kills the run once it writes past the file size limit.
     set_owner(&root, "second-team");
-    let killed = std::process::Command::new("sh")
-        .args(["-c", "ulimit -f 1; exec \"$0\" \"$@\""])
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "ulimit -f 1; exec \"$0\" \"$@\""])
         .arg(env!("CARGO_BIN_EXE_lore"))
         .args(["index", root.to_str().unwrap(), "--as-of", AS_OF])
-        .args(["--manifest", target_text])
-        .output()
-        .unwrap();
+        .args(["--manifest", target_text]);
+    let killed = common::run_lore(&mut cmd);
     assert!(!killed.status.success());
     assert!(
         fs::read(&target).unwrap() == old,
@@ -1189,11 +1188,10 @@ fn directory_format_selection_manifest_override_and_cwd_default() {
     );
 
     // Default PATH is current working directory.
-    let cwd_out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["index", "--as-of", AS_OF, "--format", "json"])
-        .current_dir(&root)
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["index", "--as-of", AS_OF, "--format", "json"])
+        .current_dir(&root);
+    let cwd_out = common::run_lore(&mut cmd);
     assert_eq!(
         cwd_out.status.code(),
         Some(0),

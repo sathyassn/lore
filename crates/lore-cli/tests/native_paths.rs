@@ -73,16 +73,15 @@ fn non_utf8_path_arguments_are_bad_input_not_a_panic() {
         let rel_shown =
             lore_core::report::TreePath::from_bytes(rel.as_os_str().as_encoded_bytes().to_vec());
         let home_expected = format!("lore: cannot read ~/{}:", rel_shown.display());
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args([
-                OsString::from("check"),
-                base.clone().into(),
-                "--config".into(),
-                missing.clone(),
-            ])
-            .env("HOME", parent)
-            .output()
-            .expect("run lore");
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args([
+            OsString::from("check"),
+            base.clone().into(),
+            "--config".into(),
+            missing.clone(),
+        ])
+        .env("HOME", parent);
+        let out = common::run_lore(&mut cmd);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{stderr}");
         assert!(

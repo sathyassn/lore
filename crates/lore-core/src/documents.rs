@@ -4,14 +4,13 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, SuccessorForm, Switch, TypeRule, CONFIG_FILE, OLD_CONFIG_FILE};
 use crate::date::Date;
 use crate::files::{self, Files, Follow, InInbox, Successor};
 use crate::find::{lost_successors, Lost};
-use crate::folder::{cause, NotOpened};
+use crate::folder::{cause, format_limit, read_bounded, NotOpened, ReadBounded};
 use crate::frontmatter::{self, Field, FieldValue, Fields, Malformed, Split};
 use crate::index::{self, IndexDoc};
 use crate::labels::{check_labels, check_names, check_type, has_value};
@@ -497,17 +496,17 @@ fn read_page(
         // The walk saw a regular file.
         NotOpened::NoFile | NotOpened::Exchanged => changed(),
     })?;
-    let mut bytes = Vec::new();
-    open.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() as u64 > max_bytes {
-        let reason = format!(
-            "larger than {}, not read. Raise max_file_bytes or exclude it.",
-            size(max_bytes)
-        );
-        return Err(Failure::new(Cause::TooLarge, None, reason));
-    }
+    let bytes = read_bounded(&open, max_bytes).map_err(|e| match e {
+        ReadBounded::NotRegular => changed(),
+        ReadBounded::TooLarge { limit, .. } => {
+            let reason = format!(
+                "larger than {}, not read. Raise max_file_bytes or exclude it.",
+                format_limit(limit)
+            );
+            Failure::new(Cause::TooLarge, None, reason)
+        }
+        ReadBounded::Io(e) => unreadable(e),
+    })?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
         let reason = "not UTF-8. Save it as UTF-8.";
         return Err(Failure::new(Cause::NotUtf8, None, reason));
@@ -591,18 +590,6 @@ fn broken_labels(text: &str, malformed: Option<Malformed>) -> Failure {
         ),
     };
     Failure::new(Cause::Labels, line, reason)
-}
-
-/// A number of bytes in the largest unit that needs no fraction.
-fn size(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * KIB;
-    match bytes {
-        0 => "0 bytes".to_string(),
-        _ if bytes.is_multiple_of(MIB) => format!("{} MiB", bytes / MIB),
-        _ if bytes.is_multiple_of(KIB) => format!("{} KiB", bytes / KIB),
-        _ => format!("{bytes} bytes"),
-    }
 }
 
 /// The name of the file at `path` without its ending.

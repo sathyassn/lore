@@ -12,7 +12,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use lore_core::folder::{cause, NotOpened};
+use lore_core::folder::{
+    cause, read_bounded, read_bounded_into, NotOpened, ReadBounded, MAX_OUTPUT_BYTES,
+};
 use lore_core::frontmatter::{self, FieldValue, Split};
 use lore_core::index::is_generated;
 use lore_core::labels::same_name;
@@ -1022,22 +1024,24 @@ impl Planner<'_> {
         let limit = self.settings.max_file_bytes;
         let unread = |e: std::io::Error| (cause(e.kind()), "Make it readable");
         let read = || {
-            let mut open = walked.open(file).map_err(|e| match e {
+            let open = walked.open(file).map_err(|e| match e {
                 NotOpened::Unreadable(e) => unread(e),
                 NotOpened::NoFile | NotOpened::Exchanged => (
                     "it changed meanwhile".to_string(),
                     "Look at what has its name now",
                 ),
             })?;
-            if open.metadata().map_err(unread)?.len() > limit {
-                return Err((
+            read_bounded(&open, limit).map_err(|e| match e {
+                ReadBounded::NotRegular => (
+                    "it changed meanwhile".to_string(),
+                    "Look at what has its name now",
+                ),
+                ReadBounded::TooLarge { limit, .. } => (
                     format!("larger than {limit} bytes"),
                     "Raise max_file_bytes in lore.yaml",
-                ));
-            }
-            let mut content = Vec::new();
-            open.read_to_end(&mut content).map_err(unread)?;
-            Ok(content)
+                ),
+                ReadBounded::Io(e) => unread(e),
+            })
         };
         let content = read();
         let content = match content {
@@ -1567,11 +1571,10 @@ impl Planner<'_> {
                 let wanted = TreePath::from(&**path);
                 let mut files = self.walked.files.iter();
                 let file = files.find(|file| file.path == wanted);
+                let limit = self.settings.max_file_bytes.max(MAX_OUTPUT_BYTES);
                 let content = file.and_then(|file| {
-                    let mut content = Vec::new();
-                    let mut open = self.walked.open(file).ok()?;
-                    open.read_to_end(&mut content).ok()?;
-                    Some(content)
+                    let open = self.walked.open(file).ok()?;
+                    read_bounded(&open, limit).ok()
                 });
                 let sum = content.map(|content| preview::checksum(&content));
                 sum.is_some() && sum == *checksum
@@ -1711,7 +1714,10 @@ fn text_in(mut file: File, limit: u64) -> Option<String> {
         return None;
     }
     let mut content = Vec::new();
-    file.by_ref().take(1024).read_to_end(&mut content).ok()?;
+    file.by_ref()
+        .take(1024.min(limit))
+        .read_to_end(&mut content)
+        .ok()?;
     let is_text = match std::str::from_utf8(&content) {
         Ok(_) => true,
         // The first bytes may end inside a letter.
@@ -1720,7 +1726,7 @@ fn text_in(mut file: File, limit: u64) -> Option<String> {
     if !is_text || content.contains(&0) {
         return None;
     }
-    file.read_to_end(&mut content).ok()?;
+    read_bounded_into(&file, &mut content, limit).ok()?;
     String::from_utf8(content).ok()
 }
 

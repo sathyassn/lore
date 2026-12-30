@@ -4,13 +4,15 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::Path;
 
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
 
-use crate::folder::{cause, Folder, NotOpened};
+use crate::folder::{
+    cause, format_limit, open_regular_nonblock, read_bounded, Folder, NotOpened, ReadBounded,
+    MAX_CONFIG_BYTES, MAX_OUTPUT_BYTES,
+};
 use crate::glob::{Glob, GlobError, Show};
 use crate::layers::{self, Base, Layer};
 use crate::links::{is_drive_path, is_unc_path};
@@ -471,7 +473,15 @@ fn open_file(path: &Path, shown: &str) -> Result<File, InputError> {
     if is_special(path) {
         return Err(InputError(format!("{shown} is not a regular file")));
     }
-    File::open(path).map_err(|e| InputError(format!("cannot read {shown}: {}", cause(e.kind()))))
+    let file = open_regular_nonblock(path)
+        .map_err(|e| InputError(format!("cannot read {shown}: {}", cause(e.kind()))))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| InputError(format!("cannot read {shown}: {}", cause(e.kind()))))?;
+    if !meta.is_file() {
+        return Err(InputError(format!("{shown} is not a regular file")));
+    }
+    Ok(file)
 }
 
 /// Holds the folder of the settings open, for the files of all layers. An error
@@ -514,10 +524,14 @@ fn not_opened(shown: &str, error: NotOpened) -> InputError {
     }
 }
 
-fn read_text(mut file: File, shown: &str) -> Result<String, InputError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|e| unreadable(shown, e))?;
+fn read_text(file: File, shown: &str) -> Result<String, InputError> {
+    let bytes = read_bounded(&file, MAX_CONFIG_BYTES).map_err(|e| match e {
+        ReadBounded::NotRegular => InputError(format!("{shown} is not a regular file")),
+        ReadBounded::TooLarge { limit, .. } => {
+            InputError(format!("{shown} is larger than {}.", format_limit(limit)))
+        }
+        ReadBounded::Io(e) => unreadable(shown, e),
+    })?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| InputError(format!("{shown} is not UTF-8. Save it as UTF-8.")))?;
     Ok(text.strip_prefix('\u{feff}').unwrap_or(text).to_string())
@@ -1385,7 +1399,7 @@ impl Reader<'_> {
                 }
                 "exclude" => out.exclude = self.patterns(entry, Glob::new)?,
                 "exclude_checks" => out.exclude_checks = self.patterns(entry, Glob::new)?,
-                "max_file_bytes" => out.max_file_bytes = self.number(entry, 1, u64::MAX)?,
+                "max_file_bytes" => out.max_file_bytes = self.number(entry, 1, MAX_OUTPUT_BYTES)?,
                 "entry_points" => out.entry_points = self.patterns(entry, Glob::new)?,
                 "without_labels" => {
                     // A plain name counts in every folder.

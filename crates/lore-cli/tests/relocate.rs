@@ -74,11 +74,9 @@ impl Project {
     }
 
     fn lore(&self, args: &[&str]) -> Run {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(args)
-            .current_dir(self.root())
-            .output()
-            .expect("lore runs");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args).current_dir(self.root());
+        let out = common::run_lore(&mut cmd);
         Run {
             code: out.status.code().expect("an exit code"),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -398,17 +396,36 @@ fn move_8_a_killed_run_is_finished_by_the_same_call() {
         .enumerate()
     {
         let project = project(&format!("8-{n}"));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(["move", OLD, NEW, "--write"])
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["move", OLD, NEW, "--write"])
             .current_dir(project.root())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("lore runs");
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null());
+        let mut child = common::spawn_lore(&mut cmd);
+        let pid = child.id();
         let place = project.root().join(seen);
         let is_seen = || fs::read_to_string(&place).is_ok_and(|text| text.contains("car-2026"));
-        while !is_seen() && child.try_wait().unwrap().is_none() {}
-        // It may have come to its end meanwhile.
-        let _ = child.kill();
+        let begun = std::time::Instant::now();
+        let mut exited = false;
+        while !is_seen() {
+            if child.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            if begun.elapsed() > common::LORE_TIMEOUT {
+                common::kill_process_group(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("lore move pid={pid} exceeded timeout waiting for {seen}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Only signal the process group if the leader has not already been reaped.
+        if !exited {
+            common::kill_process_group(pid);
+            let _ = child.kill();
+        }
+        // `Child::wait` returns the cached status if `try_wait` already reaped it.
         child.wait().unwrap();
         if project.has(".lore-unfinished.json") {
             // Shown only by a run with --nocapture.

@@ -67,11 +67,9 @@ struct Run {
 }
 
 fn lore_in(folder: &Path, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .expect("lore runs");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args).current_dir(folder);
+    let out = common::run_lore(&mut cmd);
     Run {
         code: out.status.code().expect("an exit code"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -873,10 +871,9 @@ fn every_command_hides_home_name_on_missing_collection() {
         ("privacy", vec!["privacy", &missing]),
     ];
     for (name, args) in path_calls {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(args)
-            .output()
-            .unwrap();
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args);
+        let out = common::run_lore(&mut cmd);
         assert_eq!(out.status.code(), Some(2), "{name}");
         let combined = format!(
             "{}{}",
@@ -918,12 +915,9 @@ fn every_command_hides_home_name_on_missing_collection() {
         ("replace", &["replace", "a.md", "b.md"]),
     ];
     for (name, args) in missing_yaml_calls {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(*args)
-            .current_dir(&empty)
-            .env("HOME", &top)
-            .output()
-            .unwrap();
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(*args).current_dir(&empty).env("HOME", &top);
+        let out = common::run_lore(&mut cmd);
         assert_eq!(out.status.code(), Some(2), "{name}");
         let combined = format!(
             "{}{}",

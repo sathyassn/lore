@@ -99,11 +99,10 @@ fn as_of_defaults_to_today_in_utc() {
 #[test]
 fn path_defaults_to_the_current_folder() {
     let root = clean_tree("cli-cwd");
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check", "--as-of", "2026-06-30"])
-        .current_dir(&root)
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check", "--as-of", "2026-06-30"])
+        .current_dir(&root);
+    let out = common::run_lore(&mut cmd);
     assert_eq!(
         out.status.code(),
         Some(0),

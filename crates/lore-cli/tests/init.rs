@@ -25,12 +25,11 @@ struct Run {
 /// Runs `lore` in `folder`. The home folder is the scratch folder of the test,
 /// so that nothing above it counts.
 fn lore_in(home: &Path, folder: &str, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args)
         .current_dir(home.join(folder))
-        .env("HOME", home)
-        .output()
-        .expect("lore runs");
+        .env("HOME", home);
+    let out = common::run_lore(&mut cmd);
     Run {
         code: out.status.code().expect("an exit code"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -880,13 +879,12 @@ fn g22_interrupted_init_with_space_in_home_gives_runnable_tilde_command() {
         bin_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let finished = Command::new("sh")
-        .args(["-c", &copied])
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &copied])
         .current_dir(&*elsewhere)
         .env("HOME", &*home)
-        .env("PATH", &path)
-        .output()
-        .expect("shell runs copied command");
+        .env("PATH", &path);
+    let finished = common::run_lore(&mut cmd);
     assert_eq!(
         finished.status.code(),
         Some(0),
@@ -908,12 +906,11 @@ fn g22_interrupted_init_with_space_in_home_gives_runnable_tilde_command() {
         "types:\n  contract: {folder: contracts}\n",
     );
     leave_record(&other_docs, &[("lore.yaml", true), ("AGENTS.md", false)]);
-    let masked = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["due"])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["due"])
         .current_dir(&other_docs)
-        .env("HOME", &*home)
-        .output()
-        .expect("lore due runs");
+        .env("HOME", &*home);
+    let masked = common::run_lore(&mut cmd);
     let stderr = String::from_utf8_lossy(&masked.stderr);
     assert!(!stderr.contains("jo@corp.test"), "{stderr}");
     assert!(!stderr.contains("Run: [hidden]\n"), "{stderr}");
@@ -969,18 +966,17 @@ fn g22_home_changed_literal_tilde_percent_name_and_special_chars_in_home() {
     );
     assert!(raw_record.contains(&stored_call), "{raw_record}");
     // Now finish under a completely different HOME=home_b.
-    let finish = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args([
-            "init",
-            docs_a.to_str().unwrap(),
-            "--set",
-            "personal-affairs",
-            "--write",
-        ])
-        .current_dir(&home_b)
-        .env("HOME", &home_b)
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args([
+        "init",
+        docs_a.to_str().unwrap(),
+        "--set",
+        "personal-affairs",
+        "--write",
+    ])
+    .current_dir(&home_b)
+    .env("HOME", &home_b);
+    let finish = common::run_lore(&mut cmd);
     assert_eq!(
         finish.status.code(),
         Some(0),
@@ -1007,12 +1003,9 @@ fn g22_home_changed_literal_tilde_percent_name_and_special_chars_in_home() {
         &[],
     );
     write(&col, RECORD, rec.to_string());
-    let chk = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check"])
-        .current_dir(&col)
-        .env("HOME", &home_a)
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check"]).current_dir(&col).env("HOME", &home_a);
+    let chk = common::run_lore(&mut cmd);
     let chk_out = String::from_utf8_lossy(&chk.stdout);
     assert!(
         chk_out.contains("Run: lore move './~/a.md' notes/b.md --write\n"),
@@ -1026,12 +1019,9 @@ fn g22_home_changed_literal_tilde_percent_name_and_special_chars_in_home() {
         &[],
     );
     write(&col, RECORD, rec_bare.to_string());
-    let chk2 = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check"])
-        .current_dir(&col)
-        .env("HOME", &home_a)
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check"]).current_dir(&col).env("HOME", &home_a);
+    let chk2 = common::run_lore(&mut cmd);
     let chk2_out = String::from_utf8_lossy(&chk2.stdout);
     assert!(
         chk2_out.contains("Run: lore move './~/a.md' notes/b.md --write\n"),
@@ -1049,13 +1039,12 @@ fn g22_home_changed_literal_tilde_percent_name_and_special_chars_in_home() {
     );
     write(&col, RECORD, pct_rec.to_string());
     for extra in [&[][..], &["--format", "json"][..]] {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(["check"])
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["check"])
             .args(extra)
             .current_dir(&col)
-            .env("HOME", &home_a)
-            .output()
-            .unwrap();
+            .env("HOME", &home_a);
+        let out = common::run_lore(&mut cmd);
         let combined = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -1124,14 +1113,13 @@ fn g22_home_changed_literal_tilde_percent_name_and_special_chars_in_home() {
         bin_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let run_t = Command::new("sh")
-        .args(["-c", &copied_t])
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &copied_t])
         .current_dir(&home_b)
         .env("HOME", &home_a)
         .env("c", "EXPANDED_BUG")
-        .env("PATH", &path)
-        .output()
-        .unwrap();
+        .env("PATH", &path);
+    let run_t = common::run_lore(&mut cmd);
     assert_eq!(
         run_t.status.code(),
         Some(0),
@@ -1169,18 +1157,17 @@ fn save_preview_masks_home_and_percent_paths_and_quotes_spaces() {
     // 1. Absolute path under current user's HOME with spaces: prints `~/'...'`
     // and never reveals the home account name.
     let preview_space = home_dir.join("lore preview.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args([
-            "init",
-            "--set",
-            "codeflow",
-            "--save-preview",
-            preview_space.to_str().unwrap(),
-        ])
-        .current_dir(&project)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args([
+        "init",
+        "--set",
+        "codeflow",
+        "--save-preview",
+        preview_space.to_str().unwrap(),
+    ])
+    .current_dir(&project)
+    .env("HOME", &home_dir);
+    let out = common::run_lore(&mut cmd);
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
@@ -1198,18 +1185,17 @@ fn save_preview_masks_home_and_percent_paths_and_quotes_spaces() {
     // 2. Percent-encoded private value inside the preview file name is masked
     // and instructs the user to fill the hidden path in by hand.
     let preview_priv = home_dir.join("notes%20jules%40corp.test.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args([
-            "init",
-            "--set",
-            "codeflow",
-            "--save-preview",
-            preview_priv.to_str().unwrap(),
-        ])
-        .current_dir(&project)
-        .env("HOME", &home_dir)
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args([
+        "init",
+        "--set",
+        "codeflow",
+        "--save-preview",
+        preview_priv.to_str().unwrap(),
+    ])
+    .current_dir(&project)
+    .env("HOME", &home_dir);
+    let out = common::run_lore(&mut cmd);
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(

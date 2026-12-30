@@ -1062,11 +1062,10 @@ fn an_id_that_no_document_or_several_have_is_a_fault() {
         "--as-of=2026-06-30".as_ref(),
     ]);
     assert_eq!(out.code, 1);
-    let gone = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check", "--changed", "docs/decisions/ADR-0009-gone.md"])
-        .current_dir(&root)
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check", "--changed", "docs/decisions/ADR-0009-gone.md"])
+        .current_dir(&root);
+    let gone = common::run_lore(&mut cmd);
     let said = String::from_utf8_lossy(&gone.stdout).into_owned();
     assert!(said.contains("superseded_by ADR-0009"), "{said}");
     assert!(!said.contains("ADR-0002"), "{said}");

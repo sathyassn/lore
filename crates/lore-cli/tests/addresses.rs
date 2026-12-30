@@ -484,12 +484,11 @@ fn check_45_a_deleted_file_that_an_address_leads_to() {
         let link = root.join("web/css/hue/index.md");
         std::os::unix::fs::symlink("../color/index.md", link).unwrap();
     }
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check", "--as-of", AS_OF, "--changed"])
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check", "--as-of", AS_OF, "--changed"])
         .arg("web/css/color/index.md")
-        .current_dir(&root)
-        .output()
-        .expect("lore runs");
+        .current_dir(&root);
+    let out = common::run_lore(&mut cmd);
     let text = String::from_utf8(out.stdout).expect("UTF-8");
     assert_eq!(out.status.code(), Some(1));
     assert!(text.contains("guide.md:11: /docs/css/Color "), "{text}");

@@ -9,10 +9,10 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
+use lore_core::folder::{read_bounded, read_path_bounded, MAX_OUTPUT_BYTES};
 use lore_core::frontmatter::{self, FieldValue, Split};
 use lore_core::targets::{is_page, Kind, Lead, Page, Place, Reference, Targets, Tree};
 use lore_core::unfinished::{call_of_filing, show_call};
@@ -579,7 +579,7 @@ impl Planner<'_> {
             .filter_map(|file| {
                 Some((
                     file.path.clone(),
-                    fs::read(self.root.join(&file.path)).ok()?,
+                    read_path_bounded(&self.root.join(&file.path), MAX_OUTPUT_BYTES).ok()?,
                 ))
             })
             .find(|(_, content)| is_last_missing || noted == Some(&*checksum(content)))
@@ -643,16 +643,16 @@ impl Planner<'_> {
             };
             let alike = |going: &&Going| going.content.len() as u64 == size && going.old != name;
             for going in goes.iter().filter(alike) {
-                let mut content = Vec::new();
                 let open = self.walked.open(file).ok();
-                let read = open.and_then(|mut open| open.read_to_end(&mut content).ok());
-                if read.is_none() {
+                let content =
+                    open.and_then(|open| read_bounded(&open, going.content.len() as u64).ok());
+                let Some(content) = content else {
                     return Err(format!(
                         "{name} cannot be read, and may be the same file as {}. Nothing written. \
                          Make it readable, then run again.",
                         going.old
                     ));
-                }
+                };
                 if content == going.content {
                     return Err(same_file(&going.old, &name));
                 }
@@ -762,14 +762,15 @@ fn leading_to(
         if settings.is_excluded(&name) || name == to {
             continue;
         }
-        let mut content = String::new();
         let open = walked.open(file).ok();
         let limit = settings.max_file_bytes;
-        let read = open.and_then(|open| open.take(limit).read_to_string(&mut content).ok());
-        if read.is_none() {
+        let content = open
+            .and_then(|open| read_bounded(&open, limit).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let Some(content) = content else {
             notes.push(format!("Not searched for links: {name} (cannot be read)."));
             continue;
-        }
+        };
         let page = Page::read(&content);
         let from = Place::Inside(file.path.clone());
         let is_wanted = |link: &Reference| !page.is_index && targets.lead(&from, link) == place;
@@ -1394,6 +1395,7 @@ mod tests {
     use crate::outputs::FileId;
     use std::cell::Cell;
     use std::collections::BTreeMap;
+    use std::fs;
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

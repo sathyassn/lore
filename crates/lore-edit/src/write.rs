@@ -21,11 +21,14 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use lore_core::folder::{cause, id_of, Folder, NotOpened};
+use lore_core::folder::{
+    cause, format_limit, id_of, open_dir_nonblock, open_regular_nonblock, read_bounded, Folder,
+    NotOpened, ReadBounded, MAX_CONTROL_BYTES, MAX_OUTPUT_BYTES,
+};
 use lore_core::labels::same_name;
 use lore_core::TreePath;
 
@@ -313,11 +316,18 @@ fn look_at(root: &Path, path: &Path, place: &Path, inside: &Path) -> Result<Seen
     // From here on only what was opened counts, whatever takes its place.
     let folder = Folder::open(root).and_then(|root| root.folder(above));
     let folder = folder.map_err(not_opened)?;
-    let mut open = folder.file(Path::new(file)).map_err(not_opened)?;
+    let open = folder.file(Path::new(file)).map_err(not_opened)?;
     let id = open.metadata().map(|meta| id_of(&meta)).map_err(unread)?;
     let rights = changed_at(&open).map_err(unread)?;
-    let mut content = Vec::new();
-    open.read_to_end(&mut content).map_err(unread)?;
+    let content = read_bounded(&open, MAX_OUTPUT_BYTES).map_err(|e| match e {
+        ReadBounded::NotRegular => not_opened(NotOpened::NoFile),
+        ReadBounded::TooLarge { size, limit } => refuse(format!(
+            "{given} ({}) is larger than the {} limit.",
+            format_limit(size),
+            format_limit(limit)
+        )),
+        ReadBounded::Io(e) => unread(e),
+    })?;
     let path = tree_path(inside);
     Ok(Seen {
         name: path.display().into_owned(),
@@ -387,12 +397,24 @@ impl Log<'_> {
     }
 
     fn write_noted(&self, files: &[Noted]) -> Result<(), Trouble> {
+        let text = (self.text)(files);
+        if text.len() as u64 > MAX_CONTROL_BYTES {
+            return Err(trouble(
+                format!(
+                    "{} ({}) is larger than the {} limit.",
+                    self.name,
+                    format_limit(text.len() as u64),
+                    format_limit(MAX_CONTROL_BYTES)
+                ),
+                "",
+            ));
+        }
         let failed = |e: io::Error| could_not_write(self.name, &e);
         let here = env::current_dir().map_err(failed)?;
         let back = hold(Path::new(".")).map_err(failed)?;
         let place = place_of_own(self.root, self.name).map_err(failed)?;
         go_into(&hold(self.root).map_err(failed)?).map_err(failed)?;
-        let renewed = renew_here(place, self.name, (self.text)(files).as_bytes());
+        let renewed = renew_here(place, self.name, text.as_bytes());
         let is_back = go_into(&back).is_ok();
         renewed?;
         let inside = here.strip_prefix(self.root).unwrap_or(&here);
@@ -579,7 +601,7 @@ impl Seen {
     /// Checks, from one open file, that `file` is still `self`: same identity,
     /// bytes, rights, group and attributes.
     fn check_file(&self, file: &Path) -> Result<(), Trouble> {
-        let Some((id, rights, bytes)) = read_once_rights(file) else {
+        let Some((id, rights, bytes)) = read_once_rights(file, self.content.len() as u64) else {
             return Err(self.changed());
         };
         if id != self.id || bytes != self.content {
@@ -1123,7 +1145,7 @@ impl Replacement {
 /// Writes the names in the current folder through to the disk. Not every
 /// system can.
 fn write_folder_through() {
-    let _ = File::open(".").and_then(|folder| write_through(&folder));
+    let _ = open_dir_nonblock(Path::new(".")).and_then(|folder| write_through(&folder));
 }
 
 /// Writes the file or folder through to the disk. The unit tests of this crate
@@ -1140,41 +1162,41 @@ fn write_through(file: &File) -> io::Result<()> {
 /// and its bytes come from one open file, opened once without following a
 /// link.
 fn holds(file: &Path, id: FileId, content: &[u8]) -> bool {
-    read_once(file, &|| ()).is_some_and(|(now, bytes)| now == id && bytes == content)
+    read_once(file, content.len() as u64, &|| ())
+        .is_some_and(|(now, bytes)| now == id && bytes == content)
 }
 
 /// The identity and the content of the regular file `file`, both from one open
-/// file. `between` happens after the identity is known and before the bytes
-/// are read; the tests let a file take the name there.
-fn read_once(file: &Path, between: &dyn Fn()) -> Option<(FileId, Vec<u8>)> {
+/// file, bounded by `limit` bytes. `between` happens after the identity is
+/// known and before the bytes are read; the tests let a file take the name
+/// there.
+fn read_once(file: &Path, limit: u64, between: &dyn Fn()) -> Option<(FileId, Vec<u8>)> {
     let (above, name) = (file.parent()?, file.file_name()?);
     let above = if above.as_os_str().is_empty() {
         Path::new(".")
     } else {
         above
     };
-    let mut open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
+    let open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
     let id = id_of(&open.metadata().ok()?);
     between();
-    let mut bytes = Vec::new();
-    open.read_to_end(&mut bytes).ok()?;
+    let bytes = read_bounded(&open, limit).ok()?;
     Some((id, bytes))
 }
 
 /// The identity, rights/attributes and content of the regular file `file`, all
-/// from one open file without following a link.
-fn read_once_rights(file: &Path) -> Option<(FileId, Changed, Vec<u8>)> {
+/// from one open file without following a link, bounded by `limit` bytes.
+fn read_once_rights(file: &Path, limit: u64) -> Option<(FileId, Changed, Vec<u8>)> {
     let (above, name) = (file.parent()?, file.file_name()?);
     let above = if above.as_os_str().is_empty() {
         Path::new(".")
     } else {
         above
     };
-    let mut open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
+    let open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
     let id = id_of(&open.metadata().ok()?);
     let rights = changed_at(&open).ok()?;
-    let mut bytes = Vec::new();
-    open.read_to_end(&mut bytes).ok()?;
+    let bytes = read_bounded(&open, limit).ok()?;
     Some((id, rights, bytes))
 }
 
@@ -1206,13 +1228,11 @@ fn remove_if_exact(path: &Path, id: FileId, content: &[u8]) -> bool {
     remove_as_judged(path, &|file| holds(file, id, content)).is_none()
 }
 
-/// Reads all bytes of an already-open file from its start.
-fn read_open_bytes(mut file: &File) -> Option<Vec<u8>> {
+/// Reads all bytes of an already-open file from its start, bounded by `limit`.
+fn read_open_bytes(mut file: &File, limit: u64) -> Option<Vec<u8>> {
     use std::io::Seek;
     file.seek(io::SeekFrom::Start(0)).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    read_bounded(file, limit).ok()
 }
 
 /// Removes the file `name` only if `is_it` says that it is the one to go. It
@@ -1430,7 +1450,7 @@ fn open_own(
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(OwnFile::Missing),
         Err(e) => return Err(e),
     };
-    let mut file = match folder.file(Path::new(name)) {
+    let file = match folder.file(Path::new(name)) {
         Ok(file) => file,
         Err(NotOpened::Unreadable(e)) if e.kind() == ErrorKind::NotFound => {
             return Ok(OwnFile::Missing);
@@ -1445,8 +1465,11 @@ fn open_own(
     if !meta.is_file() || id_of(&meta) != Some(id) {
         return Ok(OwnFile::NotOurs);
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = match read_bounded(&file, MAX_OUTPUT_BYTES) {
+        Ok(bytes) => bytes,
+        Err(ReadBounded::NotRegular | ReadBounded::TooLarge { .. }) => return Ok(OwnFile::NotOurs),
+        Err(ReadBounded::Io(e)) => return Err(e),
+    };
     if checksum(&bytes) != expected_sum {
         return Ok(OwnFile::NotOurs);
     }
@@ -1486,7 +1509,7 @@ pub(crate) fn give_rights(
             return Err(unchanged());
         };
         before(Step::Rights, &shown).map_err(failed)?;
-        let Some(bytes) = read_open_bytes(file) else {
+        let Some(bytes) = read_open_bytes(file, content.len() as u64) else {
             return Err(unchanged());
         };
         if checksum(&bytes) != checksum(content) {
@@ -1629,10 +1652,15 @@ impl Confirmed<'_> {
             path.symlink_metadata().is_ok_and(|meta| meta.is_file()) && file_id(&path) == self.id
         };
         let holds_the_same = || -> io::Result<bool> {
-            let mut file = File::open(&path)?;
-            let id = id_of(&file.metadata()?);
-            let mut now = Vec::new();
-            file.read_to_end(&mut now)?;
+            let file = open_regular_nonblock(&path)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Ok(false);
+            }
+            let id = id_of(&meta);
+            let Ok(now) = read_bounded(&file, self.content.len() as u64) else {
+                return Ok(false);
+            };
             Ok(id == self.id && now == self.content)
         };
         let is_folder = self
@@ -1685,14 +1713,18 @@ pub(crate) fn confirm<'a>(
             return Ok(false);
         }
         let name = Path::new(path.file_name().unwrap_or_default());
-        let file = File::open(name)?;
-        id = id_of(&file.metadata()?);
+        let file = open_regular_nonblock(name)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Ok(false);
+        }
+        id = id_of(&meta);
         if !holds(name, id, content) {
             return Ok(false);
         }
         write_through(&file)?;
         for folder in above.ancestors() {
-            write_through(&File::open(root.join(folder))?)?;
+            write_through(&open_dir_nonblock(&root.join(folder))?)?;
         }
         Ok(true)
     };
@@ -1787,8 +1819,9 @@ pub(crate) fn clear(root: &Path, path: &Path, is_ours: &dyn Fn(FileId, &[u8]) ->
     let Ok(_pinned) = Pinned::into(&folder) else {
         return;
     };
-    let is_it =
-        |file: &Path| read_once(file, &|| ()).is_some_and(|(id, bytes)| is_ours(id, &bytes));
+    let is_it = |file: &Path| {
+        read_once(file, MAX_OUTPUT_BYTES, &|| ()).is_some_and(|(id, bytes)| is_ours(id, &bytes))
+    };
     remove_as_judged(Path::new(name), &is_it);
 }
 
@@ -2007,7 +2040,7 @@ fn put_with(
             return Err(seen.rights_changed());
         }
         let is_unchanged = kept_file.as_ref().is_some_and(|open| {
-            read_open_bytes(open).is_some_and(|bytes| bytes == expected)
+            read_open_bytes(open, expected.len() as u64).is_some_and(|bytes| bytes == expected)
                 && changed_at(open).is_ok_and(|now| now == made_rights)
         });
         if !is_unchanged {
@@ -2086,10 +2119,9 @@ fn probe(folder: &Folder) -> io::Result<()> {
     // Only the file that was made, still readable and empty, goes.
     let made = File::from(file).metadata().map(|meta| id_of(&meta))?;
     let is_empty_own = || -> Option<bool> {
-        let mut open = folder.file(Path::new(&name)).ok()?;
+        let open = folder.file(Path::new(&name)).ok()?;
         let id = id_of(&open.metadata().ok()?);
-        let mut bytes = Vec::new();
-        open.read_to_end(&mut bytes).ok()?;
+        let bytes = read_bounded(&open, 0).ok()?;
         Some(id == made && bytes.is_empty())
     };
     if is_empty_own() == Some(true) {
@@ -4322,7 +4354,7 @@ mod tests {
         let id = file_id(&a);
         // Another file takes the name between the two looks.
         let swap = || fs::rename(&b, &a).unwrap();
-        let (now, bytes) = read_once(&a, &swap).unwrap();
+        let (now, bytes) = read_once(&a, MAX_OUTPUT_BYTES, &swap).unwrap();
         assert_eq!((now, bytes), (id, b"mine".to_vec()));
         // The file now under that name holds "old", but it is not `id`.
         assert!(!holds(&a, id, b"old"));

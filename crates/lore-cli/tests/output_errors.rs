@@ -80,7 +80,11 @@ fn a_report_that_cannot_be_written_exits_two() {
     .enumerate()
     {
         let report = File::create(base.join(format!("report-{n}"))).unwrap();
-        let out = limited(0, &args).stdout(report).output().unwrap();
+        let mut cmd = limited(0, &args);
+        cmd.stdin(Stdio::null())
+            .stdout(report)
+            .stderr(Stdio::piped());
+        let out = common::wait_output(common::spawn_lore(&mut cmd), common::LORE_TIMEOUT);
         let error = String::from_utf8_lossy(&out.stderr).into_owned();
         if out.status.code() != Some(2)
             || !error.starts_with("lore: cannot write to standard output: ")
@@ -98,10 +102,11 @@ fn a_report_that_is_cut_off_exits_two() {
     write(&root, "README.md", doc(&many));
     let path = scratch("output-cut-off-report").join("report.json");
     let args = args("check", &root, &["--format", "json"]);
-    let out = limited(1, &args)
+    let mut cmd = limited(1, &args);
+    cmd.stdin(Stdio::null())
         .stdout(File::create(&path).unwrap())
-        .output()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let out = common::wait_output(common::spawn_lore(&mut cmd), common::LORE_TIMEOUT);
     assert!(
         fs::metadata(&path).unwrap().len() > 0,
         "nothing was cut off"
@@ -114,10 +119,11 @@ fn findings_of_index_that_cannot_be_written_exit_two() {
     let root = tree_with_findings("output-full-stderr");
     let errors = scratch("output-full-stderr-file").join("errors");
     for args in [args("index", &root, &[]), vec!["bogus".into()]] {
-        let out = limited(0, &args)
-            .stderr(File::create(&errors).unwrap())
-            .output()
-            .unwrap();
+        let mut cmd = limited(0, &args);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(File::create(&errors).unwrap());
+        let out = common::wait_output(common::spawn_lore(&mut cmd), common::LORE_TIMEOUT);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
 }
@@ -137,12 +143,12 @@ fn a_closed_pipe_keeps_the_exit_status_of_the_command() {
     ] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(&args)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(&args)
+            .stdin(Stdio::null())
             .stdout(writer)
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
+            .stderr(Stdio::piped());
+        let out = common::wait_output(common::spawn_lore(&mut cmd), common::LORE_TIMEOUT);
         if out.status.code() != Some(code) || !out.stderr.is_empty() {
             let error = String::from_utf8_lossy(&out.stderr);
             wrong.push(format!("{args:?}: {} {error}", out.status));
@@ -151,12 +157,12 @@ fn a_closed_pipe_keeps_the_exit_status_of_the_command() {
     // The findings of `lore index` go to standard error.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let index = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args("index", &findings, &[]))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args("index", &findings, &[]))
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(writer)
-        .status()
-        .unwrap();
+        .stderr(writer);
+    let index = common::wait_output(common::spawn_lore(&mut cmd), common::LORE_TIMEOUT).status;
     if index.code() != Some(0) {
         wrong.push(format!("index findings: {index}"));
     }

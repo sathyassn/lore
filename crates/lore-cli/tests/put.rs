@@ -28,11 +28,9 @@ struct Run {
 }
 
 fn lore_in(folder: &Path, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .expect("lore runs");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args).current_dir(folder);
+    let out = common::run_lore(&mut cmd);
     Run {
         code: out.status.code().expect("an exit code"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1083,12 +1081,11 @@ fn g22_stopped_put_with_tilde_name_finishes_from_shown_command() {
         bin_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let finished = Command::new("sh")
-        .args(["-c", &shown])
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &shown])
         .current_dir(&affairs)
-        .env("PATH", &path)
-        .output()
-        .unwrap();
+        .env("PATH", &path);
+    let finished = common::run_lore(&mut cmd);
     assert_eq!(
         finished.status.code(),
         Some(0),
@@ -1141,5 +1138,40 @@ fn g22_stopped_put_masks_label_with_slash_and_percent_encoded_name() {
                 && combined.contains("Put the hidden path in by hand."),
             "missing masked label or hint ({extra:?}):\n{combined}"
         );
+    }
+}
+
+#[test]
+fn put_refuses_paper_larger_than_64_mib() {
+    let top = collection("put-too-large");
+    let affairs = top.join("affairs");
+    let over = lore_core::folder::MAX_OUTPUT_BYTES + 1;
+    let huge = affairs.join("inbox/huge.pdf");
+    let file = fs::File::create(&huge).unwrap();
+    file.set_len(over).unwrap();
+
+    for extra in [&[][..], &["--write"][..]] {
+        let mut args = vec![
+            "put",
+            "inbox/huge.pdf",
+            "--type",
+            "insurance",
+            "--name",
+            "huge",
+        ];
+        args.extend_from_slice(extra);
+        let out = lore_in(&affairs, &args);
+        assert_eq!(out.code, 2, "{extra:?}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("inbox/huge.pdf")
+                && out.stderr.contains("67108865 bytes")
+                && out.stderr.contains("64 MiB")
+                && out.stderr.contains("Nothing written."),
+            "{extra:?}: {}",
+            out.stderr
+        );
+        assert!(!affairs.join("insurance/huge.pdf").exists());
+        assert!(!affairs.join("insurance/huge.md").exists());
+        assert_eq!(fs::metadata(&huge).unwrap().len(), over);
     }
 }

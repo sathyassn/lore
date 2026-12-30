@@ -471,11 +471,10 @@ fn works_with_and_without_settings_and_respects_scope() {
 
     // Default PATH is current working directory.
     let cwd_clean = clean_tree("privacy-cwd");
-    let cwd_out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["privacy", "--format", "json"])
-        .current_dir(&cwd_clean)
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["privacy", "--format", "json"])
+        .current_dir(&cwd_clean);
+    let cwd_out = common::run_lore(&mut cmd);
     assert_eq!(
         cwd_out.status.code(),
         Some(0),
@@ -736,11 +735,9 @@ fn privacy_2_the_next_step_names_the_settings_in_use() {
     // and the scratch folder may lie in one.
     let (docs, scan) = ("My Docs", "scan.yaml");
     let lore = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(args)
-            .current_dir(&root)
-            .output()
-            .unwrap();
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args).current_dir(&root);
+        let out = common::run_lore(&mut cmd);
         common::Output {
             code: out.status.code().unwrap(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1024,12 +1021,11 @@ fn check_changed_stops_on_private_data_in_the_named_files() {
     write(&root, "b.md", doc("ask jo@corp.test\n"));
     write(&root, "jo@corp.test/c.md", doc("# C\n"));
     let changed = |names: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(["check", "--as-of", common::AS_OF, "--changed"])
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["check", "--as-of", common::AS_OF, "--changed"])
             .args(names)
-            .current_dir(&root)
-            .output()
-            .unwrap();
+            .current_dir(&root);
+        let out = common::run_lore(&mut cmd);
         let text = String::from_utf8(out.stdout).unwrap();
         (out.status.code(), stops(&text))
     };
@@ -1116,12 +1112,9 @@ fn check_says_nothing_about_private_data_where_there_is_none() {
 
 /// The standard error of `lore check` in `folder`, which must end with 2.
 fn wrong_check(folder: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-        .arg("check")
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.arg("check").args(args).current_dir(folder);
+    let out = common::run_lore(&mut cmd);
     let said = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(2), "{args:?}: {said}");
     said
@@ -1235,12 +1228,11 @@ fn check_changed_hides_a_name_that_it_cannot_open() {
     allow(0o000);
     let readable = root.join("locked/a.md").symlink_metadata().is_ok();
     let run = |name: &str, extra: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(["check", "--changed", "README.md", "x", name])
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["check", "--changed", "README.md", "x", name])
             .args(extra)
-            .current_dir(&root)
-            .output()
-            .unwrap();
+            .current_dir(&root);
+        let out = common::run_lore(&mut cmd);
         String::from_utf8(out.stderr).unwrap()
     };
     let folders = ["locked", "x: locked"];

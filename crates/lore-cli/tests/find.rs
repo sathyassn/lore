@@ -1429,13 +1429,12 @@ fn without_a_collection_the_next_step_is_lore_init() {
     let home = scratch("find-no-collection").canonicalize().unwrap();
     write(&home, "notes/a.md", "# A\n");
     let run = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(["find", "a"])
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["find", "a"])
             .args(args)
             .current_dir(home.join("notes"))
-            .env("HOME", &home)
-            .output()
-            .unwrap();
+            .env("HOME", &home);
+        let out = common::run_lore(&mut cmd);
         assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0));
         String::from_utf8(out.stderr).unwrap()
     };

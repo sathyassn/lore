@@ -90,12 +90,9 @@ fn the_readme_examples_print_what_they_show() {
                 }
                 ["lore", ref args @ ..] => {
                     calls += 1;
-                    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-                        .args(args)
-                        .current_dir(&here)
-                        .env("HOME", &home)
-                        .output()
-                        .unwrap();
+                    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+                    cmd.args(args).current_dir(&here).env("HOME", &home);
+                    let out = common::run_lore(&mut cmd);
                     let printed = [out.stdout, out.stderr].concat();
                     let printed = String::from_utf8(printed).unwrap();
                     if printed.trim_end() != shown {

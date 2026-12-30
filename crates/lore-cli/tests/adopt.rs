@@ -93,11 +93,9 @@ impl Project {
     }
 
     fn lore(&self, args: &[&str]) -> Run {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(args)
-            .current_dir(self.root())
-            .output()
-            .expect("lore runs");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args).current_dir(self.root());
+        let out = common::run_lore(&mut cmd);
         Run {
             code: out.status.code().expect("an exit code"),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

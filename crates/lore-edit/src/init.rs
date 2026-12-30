@@ -3,10 +3,13 @@
 //! what is still to be written, so that a stopped run can be finished.
 
 use std::fs;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use lore_core::folder::{cause, Folder, NotOpened};
+use lore_core::folder::{
+    cause, format_limit, read_bounded, read_path_bounded, Folder, NotOpened, ReadBounded,
+    MAX_CONTROL_BYTES, MAX_OUTPUT_BYTES,
+};
 use lore_core::index::is_generated;
 pub use lore_core::layers::{set, Set, SETS};
 pub use lore_core::unfinished::in_quotes;
@@ -230,8 +233,13 @@ fn wanted(root: &Path, set: &'static Set, notes: &mut Vec<String>) -> Result<Vec
     parts.extend(folders.iter().map(|path| part(path, Content::Folder)));
     let repository = repository(root);
     if repository.is_some() {
-        let index = content_of(&root.join(INDEX));
-        if index.is_ok_and(|content| !is_generated(&content)) {
+        let index = content_of(&root.join(INDEX), MAX_OUTPUT_BYTES);
+        let is_by_hand = match index {
+            Ok(content) => !is_generated(&content),
+            Err(ContentError::TooLarge(_)) => true,
+            Err(ContentError::NotOpened(_)) => false,
+        };
+        if is_by_hand {
             notes.push(format!(
                 "{INDEX} was written by hand and stays in Git: no line in {IGNORE}."
             ));
@@ -293,18 +301,28 @@ fn as_code(text: &str) -> String {
     format!("{fence}{space}{text}{space}{fence}")
 }
 
-/// The content of the file at `path`. A link that stands there already may
-/// lead to it.
-fn content_of(path: &Path) -> Result<Vec<u8>, NotOpened> {
-    let real = path.canonicalize().map_err(NotOpened::Unreadable)?;
+enum ContentError {
+    NotOpened(NotOpened),
+    TooLarge(u64),
+}
+
+/// The content of the file at `path`, bounded by `limit` bytes. A link that
+/// stands there already may lead to it.
+fn content_of(path: &Path, limit: u64) -> Result<Vec<u8>, ContentError> {
+    let real = path
+        .canonicalize()
+        .map_err(|e| ContentError::NotOpened(NotOpened::Unreadable(e)))?;
     let (Some(folder), Some(name)) = (real.parent(), real.file_name()) else {
-        return Err(NotOpened::NoFile);
+        return Err(ContentError::NotOpened(NotOpened::NoFile));
     };
-    let mut file = Folder::open(folder)?.file(Path::new(name))?;
-    let mut content = Vec::new();
-    let read = file.read_to_end(&mut content);
-    read.map_err(NotOpened::Unreadable)?;
-    Ok(content)
+    let file = Folder::open(folder)
+        .and_then(|folder| folder.file(Path::new(name)))
+        .map_err(ContentError::NotOpened)?;
+    read_bounded(&file, limit).map_err(|e| match e {
+        ReadBounded::NotRegular => ContentError::NotOpened(NotOpened::NoFile),
+        ReadBounded::TooLarge { limit, .. } => ContentError::TooLarge(limit),
+        ReadBounded::Io(e) => ContentError::NotOpened(NotOpened::Unreadable(e)),
+    })
 }
 
 impl Part {
@@ -393,17 +411,25 @@ impl Part {
                 cause(e.kind())
             )
         };
-        match content_of(&self.base.join(&self.name)) {
+        match content_of(&self.base.join(&self.name), MAX_CONTROL_BYTES) {
             Ok(content) => String::from_utf8(content)
                 .map(Some)
                 .map_err(|_| format!("{path}: not UTF-8. Nothing written. Save it as UTF-8.")),
-            Err(NotOpened::Unreadable(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(NotOpened::Unreadable(e)) => Err(unread(e)),
-            Err(NotOpened::NoFile) => {
+            Err(ContentError::NotOpened(NotOpened::Unreadable(e)))
+                if e.kind() == ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(ContentError::NotOpened(NotOpened::Unreadable(e))) => Err(unread(e)),
+            Err(ContentError::NotOpened(NotOpened::NoFile)) => {
                 Err(format!("{path} is not a regular file. Nothing written."))
             }
-            Err(NotOpened::Exchanged) => Err(format!(
+            Err(ContentError::NotOpened(NotOpened::Exchanged)) => Err(format!(
                 "{path} changed while it was read. Nothing written. Run again."
+            )),
+            Err(ContentError::TooLarge(limit)) => Err(format!(
+                "{path} is larger than {}. Nothing written.",
+                format_limit(limit)
             )),
         }
     }
@@ -613,7 +639,7 @@ pub fn hook(root: &Path) -> Hook {
         let shown = file.strip_prefix(top).unwrap_or(&file);
         shown.display().to_string()
     };
-    match fs::read(&file) {
+    match read_path_bounded(&file, MAX_CONTROL_BYTES) {
         Ok(text) if calls_lore(&String::from_utf8_lossy(&text)) => {
             if may_run(&file) {
                 Hook::CallsLore
@@ -621,7 +647,7 @@ pub fn hook(root: &Path) -> Hook {
                 Hook::NotRunnable(shown())
             }
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => Hook::Missing(shown()),
+        Err(ReadBounded::Io(e)) if e.kind() == ErrorKind::NotFound => Hook::Missing(shown()),
         _ => Hook::Other,
     }
 }
@@ -648,18 +674,23 @@ fn calls_lore(hook: &str) -> bool {
 /// Where Git looks for the hooks of the repository `top`. Settings outside the
 /// repository are not read.
 fn hooks_folder(top: &Path) -> PathBuf {
+    let read_small = |path: &Path| {
+        read_path_bounded(path, MAX_CONTROL_BYTES)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    };
     let mut git = top.join(".git");
     // A further working folder has a file here that names its own folder, and
     // that names the one it shares with the others.
-    if let Ok(text) = fs::read_to_string(&git) {
+    if let Some(text) = read_small(&git) {
         if let Some(folder) = text.trim().strip_prefix("gitdir:") {
             git = top.join(folder.trim());
         }
     }
-    if let Ok(shared) = fs::read_to_string(git.join("commondir")) {
+    if let Some(shared) = read_small(&git.join("commondir")) {
         git = git.join(shared.trim());
     }
-    let config = fs::read_to_string(git.join("config")).unwrap_or_default();
+    let config = read_small(&git.join("config")).unwrap_or_default();
     match named_hooks_folder(&config) {
         Some(folder) => top.join(folder),
         None => git.join("hooks"),
