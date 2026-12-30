@@ -1,0 +1,150 @@
+# Trial release build of Lore (TSK-014). docs/release.md describes the archives
+# and how to check them.
+#
+# This workflow runs only on manual dispatch (workflow_dispatch). It builds
+# archives for each supported system, writes and checks sha256.sum, and uploads
+# them as the workflow artifact `release-files`. It publishes nothing and sets
+# no tag.
+#
+# Archive names follow CodeFlow's convention: `lore-cli-<triple>.tar.xz` with
+# `sha256.sum`. Windows (`x86_64-pc-windows-msvc`) is left out until TSK-013
+# lands.
+#
+# Every action is pinned to a full commit SHA and runs with read-only contents
+# permission.
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_VERSION: "1.94.0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    name: collect third-party licences
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+      # Stops at any vendored crate without a licence text and names it.
+      - name: Collect third-party licence texts
+        run: |
+          set -euo pipefail
+          cargo vendor --locked --versioned-dirs "$RUNNER_TEMP/packages" >/dev/null
+          bash scripts/collect-licences.sh "$RUNNER_TEMP/packages" licences/THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: licences
+          path: licences/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          # x86_64-pc-windows-msvc is left out until TSK-013 lands.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: licences
+          path: licences
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build, pack and smoke-test the archive
+        run: bash scripts/release-archive.sh "$TARGET" dist licences/THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  checksums:
+    name: write and verify sha256.sum
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write and verify checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          export LC_ALL=C
+          expected=(
+            lore-cli-aarch64-apple-darwin.tar.xz
+            lore-cli-x86_64-unknown-linux-gnu.tar.xz
+          )
+          actual=(*)
+          if [ "${#actual[@]}" -ne "${#expected[@]}" ] ||
+             [ "${actual[0]}" != "${expected[0]}" ] ||
+             [ "${actual[1]}" != "${expected[1]}" ]; then
+            echo "::error::expected exact archives (${expected[*]}), found: ${actual[*]}"
+            exit 1
+          fi
+          for file in "${expected[@]}"; do
+            if [ ! -f "$file" ] || [ ! -s "$file" ]; then
+              echo "::error::missing or empty archive: $file"
+              exit 1
+            fi
+          done
+          sha256sum "${expected[@]}" > sha256.sum
+          sha256sum --check --strict sha256.sum
+          cat sha256.sum
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
