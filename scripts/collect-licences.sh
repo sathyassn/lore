@@ -126,7 +126,13 @@ has_text_ending() {
   local low=$1 allow_md=$2
   case "$low" in
     *.txt) return 0 ;;
-    *.md) [ "$allow_md" -eq 1 ] && return 0 || return 1 ;;
+    *.md)
+      if [ "$allow_md" -eq 1 ]; then
+        return 0
+      else
+        return 1
+      fi
+      ;;
     *.*)
       local tail=${low##*.}
       case "$tail" in
@@ -151,7 +157,9 @@ texts_in() {
       low=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
       case "$low" in
         license*|licence*|copying*|unlicense*)
-          has_text_ending "$low" 1 && printf '%s\n' "$entry"
+          if has_text_ending "$low" 1; then
+            printf '%s\n' "$entry"
+          fi
           ;;
       esac
     done
@@ -167,7 +175,9 @@ texts_in() {
             case "$low" in
               readme|readme.*) continue ;;
             esac
-            has_text_ending "$low" 0 && printf '%s\n' "$entry"
+            if has_text_ending "$low" 0; then
+              printf '%s\n' "$entry"
+            fi
           done
           ;;
       esac
@@ -185,7 +195,9 @@ notices_in() {
       low=$(basename "$entry" | tr '[:upper:]' '[:lower:]')
       case "$low" in
         notice*|copyright*)
-          has_text_ending "$low" 1 && printf '%s\n' "$entry"
+          if has_text_ending "$low" 1; then
+            printf '%s\n' "$entry"
+          fi
           ;;
       esac
     done

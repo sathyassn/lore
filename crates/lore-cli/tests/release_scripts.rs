@@ -235,6 +235,33 @@ mod unix_tests {
         ] {
             assert!(!text.contains(forbidden), "unexpected {forbidden}:\n{text}");
         }
+
+        // Case 3: package with a licence and no notice file at all succeeds.
+        let base3 = common::scratch("collect-lic-no-notice");
+        let pkgs3 = base3.join("packages");
+        let pkg3 = pkgs3.join("plain-1.0.0");
+        fs::create_dir_all(&pkg3).unwrap();
+        fs::write(
+            pkg3.join("Cargo.toml"),
+            "[package]\nname = \"plain\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n",
+        )
+        .unwrap();
+        fs::write(pkg3.join("LICENSE-MIT"), "Plain MIT body\n").unwrap();
+        let out3 = base3.join("THIRD-PARTY-LICENSES.txt");
+        let mut cmd3 = Command::new("bash");
+        cmd3.arg(&script).arg(&pkgs3).arg(&out3);
+        let res3 = common::run_lore(&mut cmd3);
+        assert!(
+            res3.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&res3.stdout),
+            String::from_utf8_lossy(&res3.stderr)
+        );
+        let text3 = fs::read_to_string(&out3).unwrap();
+        assert!(
+            text3.contains("==== plain-1.0.0") && text3.contains("Plain MIT body"),
+            "{text3}"
+        );
     }
 
     #[test]
