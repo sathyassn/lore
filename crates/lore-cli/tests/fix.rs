@@ -461,11 +461,13 @@ fn options_that_do_not_go_together_are_refused() {
         (&["--preview", "x"], "--preview needs --fix"),
         (
             &["--fix", "--format", "json"],
-            "--fix does not go together with --format json",
+            "--fix does not go together with --format json. Leave out --format json, or run lore \
+             check --format json without --fix.",
         ),
         (
             &["--fix", "--hide-paths"],
-            "--fix does not go together with --hide-paths",
+            "--fix does not go together with --hide-paths. Leave out --hide-paths, or run lore \
+             check --hide-paths without --fix.",
         ),
         (
             &["--fix", "--style"],

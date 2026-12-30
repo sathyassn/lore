@@ -179,7 +179,10 @@ fn run_privacy(args: PrivacyArgs) -> Result<Outcome, String> {
     let canonical_root = fs::canonicalize(&args.root)
         .map_err(|e| format!("cannot open tree {}: {}", show(&args.root), cause(e.kind())))?;
     if !canonical_root.is_dir() {
-        return Err(format!("{} is not a directory", show(&canonical_root)));
+        return Err(format!(
+            "{} is not a directory. Pass a folder path to lore privacy.",
+            show(&canonical_root)
+        ));
     }
     let show_in_settings = |value: &str| show_value(args.paths, value);
     let config = match &args.config {

@@ -546,7 +546,10 @@ fn index_10_an_output_below_an_ordinary_file_is_refused_before_the_documents_are
             let mut args = vec!["--output", output.as_str()];
             args.extend(extra);
             let out = index(&root, &args);
-            let expected = format!("lore: {output}: {plain} is a file. Nothing written.\n");
+            let expected = format!(
+                "lore: {output}: {plain} is a file. Nothing written. Give another path with \
+                 --output or --manifest.\n"
+            );
             assert_eq!((out.code, out.stderr), (2, expected));
             assert_eq!(out.stdout, "");
         }
@@ -904,7 +907,10 @@ fn index_15_two_outputs_that_are_one_file_are_refused() {
     let place = scratch("index-15-out").join("one.md");
     let place = place.to_str().unwrap();
     let out = index(&root, &["--output", place, "--manifest", place]);
-    let expected = format!("lore: {place} and {place} would be the same file. Nothing written.\n");
+    let expected = format!(
+        "lore: {place} and {place} would be the same file. Nothing written. Give two different \
+         paths with --output and --manifest.\n"
+    );
     assert_eq!((out.code, out.stderr), (2, expected));
     assert!(!Path::new(place).exists());
 }

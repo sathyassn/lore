@@ -434,7 +434,8 @@ fn put_12_a_kind_of_file_that_gets_no_note() {
         &top,
         &["put", "inbox/setup.exe", "--type=bill", "--name=setup"],
         "inbox/setup.exe: this kind of file gets no note. Kinds: pdf, jpg, jpeg, png, heic, tif, \
-         doc, docx, xls, xlsx, csv, odt, pptx.",
+         doc, docx, xls, xlsx, csv, odt, pptx. Add its ending to note_for in lore.yaml, or move \
+         it by hand.",
     );
 }
 

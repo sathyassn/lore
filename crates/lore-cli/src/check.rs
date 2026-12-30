@@ -23,7 +23,7 @@ pub const COMMAND: Option<Command> = Some(Command {
 const CHECK_USAGE: &str = "\
 usage: lore check [PATH] [--style] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--hide-paths]
        lore check --changed FILE... [--style] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--hide-paths]
-       lore check [PATH | --changed FILE...] --fix [--accept FILE:LINE=TARGET]... [--config FILE] [--save-preview FILE | --preview FILE] [--write]
+       lore check [PATH | --changed FILE...] --fix [--accept FILE:LINE=TARGET]... [--as-of YYYY-MM-DD] [--config FILE] [--save-preview FILE | --preview FILE] [--write]
 
 Checks the labels, links, dates, private data and optional style of a collection
 or one document. The collection is the nearest folder upwards from PATH (default:
@@ -187,7 +187,10 @@ pub fn open_shown(
             .canonicalize()
             .map_err(|e| format!("cannot open tree {}: {}", show(start), cause(e.kind())))?;
         if !folder.is_dir() {
-            return Err(format!("{} is not a directory", show(&folder)));
+            return Err(format!(
+                "{} is not a directory. Pass a folder path.",
+                show(&folder)
+            ));
         }
         return Ok((folder, settings));
     }
@@ -246,7 +249,8 @@ fn run_check(args: CheckArgs) -> Result<Outcome, String> {
         if one_file && report.documents.is_empty() && report.not_read.is_empty() {
             return Err(format!(
                 "{} was not checked. lore check takes a Markdown file that lore.yaml does not \
-                 exclude and that lore index did not write.",
+                 exclude and that lore index did not write. Run lore check for the collection, or \
+                 pass another Markdown file.",
                 show(&args.root)
             ));
         }

@@ -60,7 +60,11 @@ impl FixArgs {
             };
         }
         if !is_text {
-            return Err("--fix does not go together with --format json".to_string());
+            return Err(
+                "--fix does not go together with --format json. Leave out --format json, or run \
+                 lore check --format json without --fix."
+                    .to_string(),
+            );
         }
         // The hints about style would be left out without a word.
         if style {
@@ -72,7 +76,11 @@ impl FixArgs {
         }
         // A call to copy needs the names as they are.
         if paths == Paths::Redacted {
-            return Err("--fix does not go together with --hide-paths".to_string());
+            return Err(
+                "--fix does not go together with --hide-paths. Leave out --hide-paths, or run \
+                 lore check --hide-paths without --fix."
+                    .to_string(),
+            );
         }
         self.preview.check(self.write)
     }

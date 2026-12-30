@@ -28,7 +28,7 @@ pub const COMMAND: Option<Command> = Some(Command {
 });
 
 const USAGE: &str = "\
-usage: lore set FILE... LABEL=VALUE... [--rename OLD=NEW]...
+usage: lore set FILE... [LABEL=VALUE]... [--rename OLD=NEW]...
                 [--save-preview FILE | --preview FILE] [--write]
 
 Changes labels at the top of documents. Every other byte stays as it is.

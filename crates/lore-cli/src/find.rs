@@ -21,6 +21,7 @@ pub const COMMAND: Option<Command> = Some(Command {
 
 const FIND_USAGE: &str = "\
 usage: lore find [WORDS...] [--type TYPE]... [--where 'LABEL=WORD' [--or-missing]]... [--missing LABEL]...
+                 [--LABEL-before DAY] [--LABEL-after DAY]
                  [--all] [--limit N] [--as-of YYYY-MM-DD] [--folder DIR] [--format text|json] [--hide-paths]
 
 Finds documents of a collection by their labels, by words, or by both.

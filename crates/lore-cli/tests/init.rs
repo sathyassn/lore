@@ -161,13 +161,15 @@ fn init_5_a_folder_inside_a_collection_is_refused() {
     write(&home, "docs/lore.yaml", "types:\n  note: {}\n");
     write(&home, "docs/guides/a.md", "# A\n");
     let args = ["docs/guides", "--set", "personal-project", "--write"];
-    let message = "docs/guides lies inside the collection docs/. Nothing written.";
+    let message = "docs/guides lies inside the collection docs/. Nothing written. Run lore init \
+                   in a folder outside docs/.";
     refused(&home, &args, message);
     // Old settings in between do not hide the collection.
     write(&home, "docs/guides/lore.json", "{}");
     write(&home, "docs/guides/new/a.md", "# A\n");
     let args = ["docs/guides/new", "--set", "personal-project", "--write"];
-    let message = "docs/guides/new lies inside the collection docs/. Nothing written.";
+    let message = "docs/guides/new lies inside the collection docs/. Nothing written. Run lore \
+                   init in a folder outside docs/.";
     refused(&home, &args, message);
 }
 
@@ -178,7 +180,7 @@ fn init_6_no_set_or_an_unknown_one_is_refused() {
     refused(
         &home,
         &["affairs", "--set", "personal", "--write"],
-        &format!("Set \"personal\" is unknown. {sets}"),
+        &format!("Set \"personal\" is unknown. {sets} Run again with --set NAME."),
     );
     refused(
         &home,
@@ -378,7 +380,11 @@ fn init_12_g7_and_g27_nothing_is_written_if_one_place_is_read_only() {
     let affairs = home.join("affairs");
     set_mode(&affairs, 0o555);
     for args in [&AFFAIRS[..], &AFFAIRS_WRITE] {
-        refused(&home, args, "affairs/ is read-only. Nothing written.");
+        refused(
+            &home,
+            args,
+            "affairs/ is read-only. Nothing written. Make it writable, then run lore init again.",
+        );
     }
     set_mode(&affairs, 0o755);
     // The rules of the repository cannot be written, so neither is the rest.

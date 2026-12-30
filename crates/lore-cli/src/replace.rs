@@ -83,7 +83,10 @@ fn replace(args: Filing) -> Result<Outcome, String> {
     let old_name = name_of(&root, old)?;
     for new in news {
         if name_of(&root, new)? == old_name {
-            return Err("A document cannot replace itself.".to_string());
+            return Err(
+                "A document cannot replace itself. Nothing written. Name another file as NEW."
+                    .to_string(),
+            );
         }
     }
     let seen = look(&root, old).map_err(|stopped| stopped.message())?;
@@ -260,14 +263,19 @@ fn by_document(
     let new = look(root, given).map_err(|stopped| stopped.message())?;
     let old_name = &old.seen.name;
     if new.name == *old_name {
-        return Err("A document cannot replace itself.".to_string());
+        return Err(
+            "A document cannot replace itself. Nothing written. Name another file as NEW."
+                .to_string(),
+        );
     }
     let new_rule = type_of(&new, settings)?;
     if let Some(other) = args.doc_type.as_ref().filter(|t| **t != new_rule.name) {
         return Err(format!(
-            "{name} is {}, and the call says {}. Nothing written.",
+            "{name} is {}, and the call says {}. Nothing written. Leave --type out, or pass \
+             --type {}.",
             with_article(&new_rule.name),
-            hidden(other)
+            hidden(other),
+            new_rule.name
         ));
     }
     old.has_no_other_successor(None)?;
@@ -337,7 +345,8 @@ fn leads_to_no_fault(
     let all = read(root, settings).map_err(|e| e.to_string())?.documents;
     if let Some(chain) = way_back(&all, settings, new, &old.seen.name) {
         return Err(format!(
-            "This replacement would create a cycle ({}). Nothing written.",
+            "This replacement would create a cycle ({}). Nothing written. Check the successor \
+             labels, or name another document.",
             shown_chain(&chain).join(" -> ")
         ));
     }

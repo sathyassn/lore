@@ -32,6 +32,8 @@ pub const COMMAND: Option<Command> = Some(Command {
 const USAGE: &str = "\
 usage: lore put FILE... --type TYPE --name NAME [LABEL=VALUE]... [--folder DIR]
                 [--save-preview FILE | --preview FILE] [--write]
+       lore put FILE.md [--type TYPE] [--name NAME] [--folder DIR]
+                [--save-preview FILE | --preview FILE] [--write]
 
 Files a paper: the file moves to the folder of its type under the name NAME, and
 gets a note with its labels. Several files make one paper with one note, in the
@@ -175,7 +177,8 @@ impl Filing {
             };
             if name.contains(breaks_a_line) {
                 return Err(format!(
-                    "{what} holds a line break or another control sign. Nothing moved."
+                    "{what} holds a line break or another control sign. Nothing moved. Remove it, \
+                     then run again."
                 ));
             }
             if private_kind(name) == Some(PrivacyCategory::Secret) {
@@ -249,7 +252,8 @@ pub fn has_a_note(files: &[PathBuf], settings: &Config) -> Result<(), String> {
     let has_none = |file: &&PathBuf| !settings.note_for.contains(&ending_of(file));
     match files.iter().find(has_none) {
         Some(file) => Err(format!(
-            "{}: this kind of file gets no note. Kinds: {}.",
+            "{}: this kind of file gets no note. Kinds: {}. Add its ending to note_for in \
+             lore.yaml, or move it by hand.",
             file.display(),
             settings.note_for.join(", ")
         )),

@@ -167,3 +167,119 @@ fn help_comes_from_one_source_and_check_help_shows_only_check() {
         top.stdout
     );
 }
+
+#[test]
+fn usage_lists_all_parsed_options_across_commands() {
+    let top = lore(["--help"]);
+    assert_eq!(top.code, 0);
+    assert!(top.stdout.contains("--version"), "{}", top.stdout);
+
+    let check_help = lore(["check", "--help"]);
+    assert_eq!(check_help.code, 0);
+    let fix_line = check_help
+        .stdout
+        .lines()
+        .find(|line| line.contains("--fix") && line.contains("--accept"))
+        .expect("check --fix usage line");
+    assert!(fix_line.contains("--as-of"), "{fix_line}");
+
+    let index_help = lore(["index", "--help"]);
+    assert_eq!(index_help.code, 0);
+    assert!(
+        index_help.stdout.contains("--reveal-paths"),
+        "{}",
+        index_help.stdout
+    );
+
+    let find_help = lore(["find", "--help"]);
+    assert_eq!(find_help.code, 0);
+    let find_header = find_help.stdout.split("\n\n").next().unwrap();
+    assert!(
+        find_header.contains("--LABEL-before") && find_header.contains("--LABEL-after"),
+        "{find_header}"
+    );
+
+    let init_help = lore(["init", "--help"]);
+    assert_eq!(init_help.code, 0);
+    let moved_line = init_help
+        .stdout
+        .lines()
+        .find(|line| line.contains("--moved") && line.contains("lore init"))
+        .expect("init --moved usage line");
+    assert!(
+        moved_line.contains("--set NAME") && moved_line.contains("--preview FILE"),
+        "{moved_line}"
+    );
+
+    let put_help = lore(["put", "--help"]);
+    assert_eq!(put_help.code, 0);
+    let put_header = put_help.stdout.split("\n\n").next().unwrap();
+    assert!(put_header.contains("FILE.md"), "{put_header}");
+
+    let set_help = lore(["set", "--help"]);
+    assert_eq!(set_help.code, 0);
+    let set_header = set_help.stdout.split("\n\n").next().unwrap();
+    assert!(set_header.contains("[LABEL=VALUE]..."), "{set_header}");
+}
+
+#[test]
+fn refusals_state_cause_and_next_command() {
+    let root = clean_tree("cli-refusals");
+    let file = root.join("README.md");
+    let cfg = root.join("lore.yaml");
+    let out_dir = scratch("cli-refusals-out");
+    let md_out = out_dir.join("index.md");
+    let json_out = out_dir.join("manifest.json");
+    let other_json = out_dir.join("other.json");
+    write(&out_dir, "plain.txt", "hello");
+    let plain = out_dir.join("plain.txt");
+
+    let r = root.to_str().unwrap();
+    let f = file.to_str().unwrap();
+    let c = cfg.to_str().unwrap();
+    let m = md_out.to_str().unwrap();
+    let j = json_out.to_str().unwrap();
+    let o = other_json.to_str().unwrap();
+    let p = plain.to_str().unwrap();
+
+    for (args, expected) in [
+        (
+            vec!["init", f, "--set", "personal-affairs"],
+            "Pass a folder path to lore init.",
+        ),
+        (vec!["privacy", f], "Pass a folder path to lore privacy."),
+        (vec!["check", f, "--config", c], "Pass a folder path."),
+        (
+            vec!["index", f, "--config", c, "--check"],
+            "Pass a folder path.",
+        ),
+        (
+            vec!["index", r, "--check", "--format", "json"],
+            "Pass --output PATH or --manifest FILE, or leave out --format.",
+        ),
+        (
+            vec!["index", r, "--check", "--output", m, "--format", "json"],
+            "Use --format markdown, or give a .json path with --output.",
+        ),
+        (
+            vec!["index", r, "--check", "--output", j, "--format", "markdown"],
+            "Use --format json, or give a .md path with --output.",
+        ),
+        (
+            vec!["index", r, "--check", "--output", j, "--manifest", o],
+            "Use a Markdown or folder --output, or leave out --manifest.",
+        ),
+        (
+            vec!["index", r, "--check", "--output", p],
+            "Give a .md or .json file with --format, or another folder with --output.",
+        ),
+    ] {
+        let out = lore(&args);
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{args:?}");
+        assert!(
+            out.stderr.contains(expected),
+            "{args:?}: expected `{expected}` in:\n{}",
+            out.stderr
+        );
+    }
+}

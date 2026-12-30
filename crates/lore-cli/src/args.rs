@@ -46,7 +46,7 @@ index and adopt from PATH (default: the current folder); find, due, put and repl
 from --folder (default: the current folder); new from the current folder, set from\n\
 its first FILE, and move from OLD. For check, PATH may also be one document.\n\n\
 Run `lore COMMAND --help`, such as `lore check --help` or `lore find --help`,\n\
-for the options of a command.\n\n\
+for the options of a command. Pass `--version` (`-V`) to print the version.\n\n\
 exit status: 0 nothing stops, or up to date; 1 a fault, private data or an index out of date; 2 wrong call or settings, an output error, or something that could not be read",
         lines.join("\n")
     )

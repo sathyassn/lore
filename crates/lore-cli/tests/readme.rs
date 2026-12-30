@@ -111,4 +111,13 @@ fn the_readme_examples_print_what_they_show() {
     let not_0: Vec<(&str, i32)> = not_0.iter().map(|(c, n)| (&**c, *n)).collect();
     assert_eq!(not_0, NOT_0);
     assert!(calls > 10, "only {calls} calls found");
+    // A first-time reader reaches one found entry in the own-documents guide.
+    let (_, own) = readme
+        .split_once("## Your own documents")
+        .expect("own documents section");
+    let (own, _) = own.split_once("\n## ").expect("next section");
+    assert!(
+        own.contains("$ lore find --type bill --where 'progress=open'"),
+        "missing lore find step in Your own documents"
+    );
 }

@@ -42,6 +42,7 @@ one row; what has no labels yet stands under \"Not labelled yet\".
   --manifest FILE        write the lore-manifest/v2 JSON manifest to FILE
   --check                write nothing, and say whether the files fit the documents
   --hide-paths           print path#<sha256-12> instead of file names in messages
+  --reveal-paths         accepted without effect; file names are shown by default
 
 Lore replaces a file only if it is empty or if lore index made it and nobody has
 changed it since. If nothing but the day in the first line differs, the file
@@ -201,19 +202,27 @@ fn is_special_file(path: &Path) -> bool {
 }
 
 fn not_a_regular_file(output: &str) -> String {
-    format!("output {output} is not a regular file")
+    format!(
+        "output {output} is not a regular file. Nothing written. Give another path with --output \
+         or --manifest."
+    )
 }
 
 fn is_a_link(output: &str) -> String {
-    format!("refusing symbolic link output {output}")
+    format!(
+        "refusing symbolic link output {output}. Nothing written. Remove the link, or give \
+         another path with --output or --manifest."
+    )
 }
 
 fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     if args.output.is_none() && args.manifest.is_none() {
         return match args.format {
-            Some(_) if args.check => {
-                Err("--check with --format needs --output or --manifest".to_string())
-            }
+            Some(_) if args.check => Err(
+                "--check with --format needs --output or --manifest. Pass --output PATH or \
+                 --manifest FILE, or leave out --format."
+                    .to_string(),
+            ),
             Some(format) => Ok(TargetMode::Stdout(format)),
             None => Ok(TargetMode::Usual),
         };
@@ -237,15 +246,27 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
         let is_dir = out_path.is_dir() || ends_with_separator(out_path);
         if !is_dir && has_ext_ascii(out_path, &["md", "markdown"]) {
             if args.format == Some(IndexFormat::Json) {
-                return Err("--format json conflicts with Markdown --output file".to_string());
+                return Err(
+                    "--format json conflicts with Markdown --output file. Use --format markdown, \
+                     or give a .json path with --output."
+                        .to_string(),
+                );
             }
             md_target = Some(out_path.clone());
         } else if !is_dir && has_ext_ascii(out_path, &["json"]) {
             if args.format == Some(IndexFormat::Markdown) {
-                return Err("--format markdown conflicts with JSON --output file".to_string());
+                return Err(
+                    "--format markdown conflicts with JSON --output file. Use --format json, or \
+                     give a .md path with --output."
+                        .to_string(),
+                );
             }
             if args.manifest.is_some() {
-                return Err("--manifest cannot be combined with a JSON --output file".to_string());
+                return Err(
+                    "--manifest cannot be combined with a JSON --output file. Use a Markdown or \
+                     folder --output, or leave out --manifest."
+                        .to_string(),
+                );
             }
             manifest_target = Some(out_path.clone());
         } else if !is_dir && out_path.is_file() {
@@ -254,14 +275,17 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
                 Some(IndexFormat::Json) => {
                     if args.manifest.is_some() {
                         return Err(
-                            "--manifest cannot be combined with a JSON --output file".to_string()
+                            "--manifest cannot be combined with a JSON --output file. Use a \
+                             Markdown or folder --output, or leave out --manifest."
+                                .to_string(),
                         );
                     }
                     manifest_target = Some(out_path.clone());
                 }
                 None => {
                     return Err(format!(
-                        "--output {} exists and is not a directory",
+                        "--output {} exists and is not a directory. Give a .md or .json file \
+                         with --format, or another folder with --output.",
                         shown(out_path)
                     ));
                 }
@@ -336,7 +360,8 @@ fn named_raw(target: &Target, message: String) -> String {
 
 fn one_file(names: &[String]) -> String {
     format!(
-        "{} would be the same file. Nothing written.",
+        "{} would be the same file. Nothing written. Give two different paths with --output and \
+         --manifest.",
         names.join(" and ")
     )
 }
@@ -352,7 +377,7 @@ fn refuse_blocked(target: &Target, paths: Paths) -> Result<(), String> {
             break;
         }
         return Err(format!(
-            "{}: {} is {}. Nothing written.",
+            "{}: {} is {}. Nothing written. Give another path with --output or --manifest.",
             target.name,
             show_target(paths, above),
             if meta.is_file() {
@@ -425,7 +450,7 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
     })?;
     if !canonical_root.is_dir() {
         return Err(format!(
-            "{} is not a directory",
+            "{} is not a directory. Pass a folder path to lore index.",
             show_target(args.paths, &canonical_root)
         ));
     }

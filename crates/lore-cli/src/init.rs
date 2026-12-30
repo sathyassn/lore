@@ -24,7 +24,8 @@ pub const COMMAND: Option<Command> = Some(Command {
 const USAGE: &str = "\
 usage: lore init [FOLDER] --set NAME [--save-preview FILE | --preview FILE]
                  [--write]
-       lore init [FOLDER] --moved [--write]
+       lore init [FOLDER] --moved [--set NAME] [--save-preview FILE | --preview FILE]
+                 [--write]
 
 Makes a folder (default: the current one) a collection. It writes lore.yaml from
 a ready set, the folders of its types, one line for AGENTS.md and a skill for
@@ -103,7 +104,9 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
         .canonicalize()
         .map_err(|e| format!("cannot open {given}: {}", cause(e.kind())))?;
     if !root.is_dir() {
-        return Err(format!("{given} is not a folder."));
+        return Err(format!(
+            "{given} is not a folder. Pass a folder path to lore init."
+        ));
     }
     // The path becomes a part of AGENTS.md and of the printed commands.
     let what = match (root.to_str(), args.folder.to_str()) {
@@ -156,7 +159,9 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
         }
     };
     if fs::metadata(&root).is_ok_and(|meta| meta.permissions().readonly()) {
-        return Err(format!("{shown} is read-only. Nothing written."));
+        return Err(format!(
+            "{shown} is read-only. Nothing written. Make it writable, then run lore init again."
+        ));
     }
     let is_finishing = stopped.is_some();
     let saved = args.preview.open()?;
@@ -269,9 +274,9 @@ fn named_set(name: Option<&str>) -> Result<&'static Set, String> {
     let sets = init::SETS.map(|set| set.name).join(", ");
     match name {
         None => Err(format!("No set is named. Add --set NAME. Sets: {sets}.")),
-        Some(name) => {
-            init::set(name).ok_or_else(|| format!("Set \"{name}\" is unknown. Sets: {sets}."))
-        }
+        Some(name) => init::set(name).ok_or_else(|| {
+            format!("Set \"{name}\" is unknown. Sets: {sets}. Run again with --set NAME.")
+        }),
     }
 }
 
@@ -296,7 +301,8 @@ fn refuse_inside(root: &Path) -> Result<(), String> {
                 .strip_prefix(&prefix)
                 .unwrap_or(&masked_folder);
             return Err(format!(
-                "{inside} lies inside the collection {other}/. Nothing written."
+                "{inside} lies inside the collection {other}/. Nothing written. Run lore init in \
+                 a folder outside {other}/."
             ));
         }
         if home.as_deref() == Some(folder) {
