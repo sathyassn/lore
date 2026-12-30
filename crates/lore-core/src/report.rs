@@ -403,7 +403,10 @@ impl Report {
         let mut settings = Map::new();
         settings.insert("extends".into(), layers.collect());
         for list in ADDED_AT_TOP {
-            settings.insert(list.into(), json!(entries(list)));
+            let values = entries(list);
+            if list != "exclude_checks" || !values.is_empty() {
+                settings.insert(list.into(), json!(values));
+            }
         }
         let privacy = ADDED_IN_PRIVACY.map(|list| (list.to_string(), json!(entries(list))));
         settings.insert("privacy".into(), privacy.into_iter().collect());

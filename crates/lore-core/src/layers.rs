@@ -120,7 +120,7 @@ impl Base {
 }
 
 /// The lists of which every layer keeps its entries.
-pub const ADDED_AT_TOP: [&str; 2] = ["exclude", "without_labels"];
+pub const ADDED_AT_TOP: [&str; 3] = ["exclude", "exclude_checks", "without_labels"];
 pub const ADDED_IN_PRIVACY: [&str; 4] =
     ["allow", "allow_emails", "allow_private_ips", "allow_paths"];
 

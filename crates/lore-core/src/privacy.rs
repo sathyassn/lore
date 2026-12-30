@@ -625,8 +625,9 @@ pub(crate) fn scan_with_files(
         .chain(extra.allow_paths.iter())
         .collect();
 
-    let is_excluded =
-        |path: &TreePath| config.is_some_and(|config| config.is_excluded(&path.display()));
+    let is_excluded = |path: &TreePath| {
+        config.is_some_and(|config| config.is_excluded_from_privacy(&path.display()))
+    };
 
     let tree = walk::walk(&root);
     let mut report = PrivacyReport {

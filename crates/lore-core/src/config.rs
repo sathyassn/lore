@@ -407,8 +407,11 @@ pub struct Config {
     /// The tags in use; empty when any tag will do.
     pub tag_list: Vec<Word>,
     pub types: Vec<TypeRule>,
-    /// Applied before anything else.
+    /// Applied before anything else, including privacy scanning.
     pub exclude: Vec<Glob>,
+    /// Left out of document, link, label and style checks, but still scanned
+    /// by `lore privacy`.
+    pub exclude_checks: Vec<Glob>,
     pub max_file_bytes: u64,
     pub entry_points: Vec<Glob>,
     /// Pages that carry no labels.
@@ -721,8 +724,18 @@ impl Config {
         }
     }
 
-    /// True when `path` is excluded.
+    /// True when `path` is excluded from document, link, label and style
+    /// checks.
     pub fn is_excluded(&self, path: &str) -> bool {
+        self.exclude
+            .iter()
+            .chain(&self.exclude_checks)
+            .any(|g| g.is_match(path))
+    }
+
+    /// True when `path` is excluded from privacy scanning (`exclude` only;
+    /// `exclude_checks` stays privacy-scanned).
+    pub fn is_excluded_from_privacy(&self, path: &str) -> bool {
         self.exclude.iter().any(|g| g.is_match(path))
     }
 
@@ -1297,6 +1310,7 @@ impl Reader<'_> {
             "tag_list",
             "types",
             "exclude",
+            "exclude_checks",
             "max_file_bytes",
             "entry_points",
             "without_labels",
@@ -1327,6 +1341,7 @@ impl Reader<'_> {
             tag_list: Vec::new(),
             types: Vec::new(),
             exclude: Vec::new(),
+            exclude_checks: Vec::new(),
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             entry_points: vec![glob("README.md"), glob("index.md")],
             without_labels: LEFT_ALONE.map(|n| glob(&format!("**/{n}"))).to_vec(),
@@ -1360,6 +1375,7 @@ impl Reader<'_> {
                     }
                 }
                 "exclude" => out.exclude = self.patterns(entry, Glob::new)?,
+                "exclude_checks" => out.exclude_checks = self.patterns(entry, Glob::new)?,
                 "max_file_bytes" => out.max_file_bytes = self.number(entry, 1, u64::MAX)?,
                 "entry_points" => out.entry_points = self.patterns(entry, Glob::new)?,
                 "without_labels" => {
