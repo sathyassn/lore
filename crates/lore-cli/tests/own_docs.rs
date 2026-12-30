@@ -207,6 +207,9 @@ fn own_docs_exempts_rfc_cgnat_block_and_stops_bare_or_narrower_subnet() {
             format!("{text}\nHost {addr}.\n")
         });
         assert_eq!(stops.len(), 1, "{label}: {stops:?}");
-        assert!(stops[0].contains("100.[REDACTED]"), "{label}: {stops:?}");
+        assert!(
+            stops[0].contains("network (cgnat-ip)"),
+            "{label}: {stops:?}"
+        );
     }
 }

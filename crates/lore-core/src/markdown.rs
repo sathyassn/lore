@@ -149,7 +149,6 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
     let mut opened: Vec<OpenLink> = Vec::new();
     let mut image_depth: usize = 0;
     let mut open_html_a: Option<OpenHtmlLink> = None;
-    let mut hidden_tags: Vec<String> = Vec::new();
     let mut html_block: Option<Html> = None;
     let mut in_table_row: Option<usize> = None;
     // Where the address in `[[1]](<address>)` ends. The parser reads `[[1]]`
@@ -188,6 +187,7 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 nav_link,
                 nav_ref,
                 has_label,
+                has_hidden,
             }) = opened.pop()
             {
                 if let Some(index) = inline {
@@ -196,7 +196,7 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                         .and_then(|place| confirmed(body, place, &link.target))
                         .map(in_file);
                 }
-                if has_label {
+                if has_label && !has_hidden {
                     if let Some((index, row)) = nav_link {
                         out.links[index].link_table_rows.push(row);
                     }
@@ -249,7 +249,7 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 if let Some(h) = heading.as_mut() {
                     h.text.push_str(&text);
                 }
-                if !text.trim().is_empty() && hidden_tags.is_empty() {
+                if !text.trim().is_empty() {
                     if let Some(a) = open_html_a.as_mut() {
                         a.has_label = true;
                     }
@@ -263,7 +263,7 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                     h.text.push_str(&text);
                     h.code_end = h.text.len();
                 }
-                if !text.trim().is_empty() && hidden_tags.is_empty() {
+                if !text.trim().is_empty() {
                     if let Some(a) = open_html_a.as_mut() {
                         a.has_label = true;
                     }
@@ -278,16 +278,13 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
             Event::Start(Tag::TableRow) => {
                 in_table_row = Some(line_of(range.start));
                 open_html_a = None;
-                hidden_tags.clear();
             }
             Event::End(TagEnd::TableRow) => {
                 in_table_row = None;
                 open_html_a = None;
-                hidden_tags.clear();
             }
             Event::Start(Tag::TableCell) | Event::End(TagEnd::TableCell) => {
                 open_html_a = None;
-                hidden_tags.clear();
             }
             Event::Start(Tag::HtmlBlock) => html_block = Some(Html::default()),
             Event::Html(text) => {
@@ -301,15 +298,9 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 }
             }
             Event::InlineHtml(text) if range.start >= address_end => {
-                if let Some(closing) = closing_tag_name(&text) {
-                    if closing == "a" {
-                        if let Some(a) = open_html_a.take().filter(|a| a.has_label) {
-                            out.html_links[a.index].link_table_rows.push(a.table_row);
-                        }
-                        hidden_tags.clear();
-                    } else if let Some(pos) = hidden_tags.iter().rposition(|name| name == &closing)
-                    {
-                        hidden_tags.truncate(pos);
+                if is_closing_a(&text) {
+                    if let Some(a) = open_html_a.take().filter(|a| a.has_label && !a.has_hidden) {
+                        out.html_links[a.index].link_table_rows.push(a.table_row);
                     }
                 } else {
                     let mut tag = Html::default();
@@ -320,17 +311,19 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                         line_of,
                         in_file,
                         in_table_row,
-                        image_depth == 0 && hidden_tags.is_empty(),
+                        image_depth == 0,
                     ) {
                         open_html_a = Some(a);
                     } else {
                         for parsed in tags(&text) {
-                            if parsed.hidden && !parsed.self_closing && parsed.name != "a" {
-                                hidden_tags.push(parsed.name);
-                            } else if parsed.name == "img"
-                                && !parsed.hidden
-                                && hidden_tags.is_empty()
-                            {
+                            if parsed.hidden {
+                                if let Some(a) = open_html_a.as_mut() {
+                                    a.has_hidden = true;
+                                }
+                                for link in &mut opened {
+                                    link.has_hidden = true;
+                                }
+                            } else if parsed.name == "img" {
                                 if let Some(a) = open_html_a.as_mut() {
                                     a.has_label = true;
                                 }
@@ -357,15 +350,13 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 }),
             ) => {
                 let picture = matches!(tag, Tag::Image { .. });
-                let navigable = !picture && image_depth == 0 && hidden_tags.is_empty();
+                let navigable = !picture && image_depth == 0;
                 if picture {
-                    if hidden_tags.is_empty() {
-                        if let Some(a) = open_html_a.as_mut() {
-                            a.has_label = true;
-                        }
-                        for link in &mut opened {
-                            link.has_label = true;
-                        }
+                    if let Some(a) = open_html_a.as_mut() {
+                        a.has_label = true;
+                    }
+                    for link in &mut opened {
+                        link.has_label = true;
                     }
                     image_depth += 1;
                 }
@@ -383,6 +374,7 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                     nav_link: None,
                     nav_ref: None,
                     has_label: false,
+                    has_hidden: false,
                 };
                 if range.start < address_end {
                     opened.push(open);
@@ -667,21 +659,24 @@ struct OpenLink {
     /// `(reference label, table row)` to record as a clickable reference link
     /// once visible label content appears.
     nav_ref: Option<(String, usize)>,
-    /// Whether non-empty visible content appeared inside this link.
+    /// Whether non-empty content appeared inside this link.
     has_label: bool,
+    /// Whether any HTML element carrying `hidden` appeared inside this link.
+    has_hidden: bool,
 }
 
 struct OpenHtmlLink {
     index: usize,
     table_row: usize,
     has_label: bool,
+    has_hidden: bool,
 }
 
-fn closing_tag_name(html: &str) -> Option<String> {
+fn is_closing_a(html: &str) -> bool {
     let s = html.trim();
-    let name = s.strip_prefix("</")?.strip_suffix('>')?.trim();
-    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        .then(|| name.to_ascii_lowercase())
+    s.strip_prefix("</")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .is_some_and(|name| name.trim().eq_ignore_ascii_case("a"))
 }
 
 /// Whether `event` begins or ends a block that only holds other blocks. A
@@ -956,6 +951,7 @@ impl Html {
                             index: link_idx,
                             table_row: row,
                             has_label: false,
+                            has_hidden: false,
                         });
                     }
                 }
@@ -1719,6 +1715,7 @@ Text <a href=\" d.md \">d</a> and `<a href=\"code.md\">` and \\<a href=\"text.md
 | RealMd | [new](real-md.md) |
 | Badge | [![alt](photo.png)](badge.md) |
 | RealHtml | <a href=\"real-html.md\">new</a> |
+| SpanHtml | <a href=\"span-html.md\"><span>new</span></a> |
 | ImgAltInline | ![see [new](alt-inline.md)](photo.png) |
 | ImgAltRef | ![see [new][r]](photo.png) |
 | EmptyHtml | <a href=\"empty-html.md\"></a> |
@@ -1729,6 +1726,8 @@ Text <a href=\" d.md \">d</a> and `<a href=\"code.md\">` and \\<a href=\"text.md
 | HiddenChildHtml | <a href=\"hidden-child-html.md\"><span hidden>new</span></a> |
 | HiddenChildMd | [<span hidden>new</span>](hidden-child-md.md) |
 | HiddenImgChild | <a href=\"hidden-img-child.md\"><img hidden src=\"photo.png\"></a> |
+| HiddenNestedHtml | <a href=\"hidden-nested-html.md\"><span hidden><span>a</span>b</span></a> |
+| HiddenNestedMd | [<span hidden><span>a</span>b</span>](hidden-nested-md.md) |
 | HiddenPlusVisible | <a href=\"hidden-plus-visible.md\"><span hidden>secret</span>new</a> |
 | EmptyMd | [](empty-md.md) |
 
@@ -1748,9 +1747,6 @@ Text <a href=\" d.md \">d</a> and `<a href=\"code.md\">` and \\<a href=\"text.md
             .map(|l| l.target.as_str())
             .collect();
         assert_eq!(nav_md, BTreeSet::from(["real-md.md", "badge.md"]));
-        assert_eq!(
-            nav_html,
-            BTreeSet::from(["real-html.md", "hidden-plus-visible.md"])
-        );
+        assert_eq!(nav_html, BTreeSet::from(["real-html.md", "span-html.md"]));
     }
 }

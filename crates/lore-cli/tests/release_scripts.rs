@@ -158,4 +158,128 @@ mod unix_tests {
         assert!(text.contains("MIT Licence Body"), "{text}");
         assert!(text.contains("Upstream Notice"), "{text}");
     }
+
+    #[test]
+    fn collect_licences_rejects_readme_and_json_files_and_only_includes_real_licences() {
+        let script = repo_root().join("scripts/collect-licences.sh");
+
+        // Negative case 1: package holding only README / .json decoys fails.
+        let base1 = common::scratch("collect-lic-neg-only");
+        let pkgs1 = base1.join("packages");
+        let pkg1 = pkgs1.join("decoys-1.0.0");
+        fs::create_dir_all(pkg1.join("LICENSES")).unwrap();
+        fs::write(
+            pkg1.join("Cargo.toml"),
+            "[package]\nname = \"decoys\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n",
+        )
+        .unwrap();
+        fs::write(pkg1.join("README.md"), "Top readme\n").unwrap();
+        fs::write(pkg1.join("README-LICENSE.md"), "Readme about license\n").unwrap();
+        fs::write(pkg1.join("license.json"), "{\"license\":\"MIT\"}\n").unwrap();
+        fs::write(pkg1.join("notice.json"), "{\"notice\":\"none\"}\n").unwrap();
+        fs::write(pkg1.join("LICENSES/README.md"), "Licenses folder readme\n").unwrap();
+        fs::write(pkg1.join("LICENSES/README"), "Plain licenses readme\n").unwrap();
+        fs::write(pkg1.join("LICENSES/metadata.json"), "{\"spdx\":[]}\n").unwrap();
+        let out1 = base1.join("THIRD-PARTY-LICENSES.txt");
+        let mut cmd1 = Command::new("bash");
+        cmd1.arg(&script).arg(&pkgs1).arg(&out1);
+        let res1 = common::run_lore(&mut cmd1);
+        assert!(!res1.status.success(), "decoys alone must fail");
+        let stderr1 = String::from_utf8_lossy(&res1.stderr);
+        assert!(
+            stderr1.contains("decoys-1.0.0") && stderr1.contains("no licence text found"),
+            "{stderr1}"
+        );
+        assert!(!out1.exists());
+
+        // Negative case 2: alongside real licence files, README and .json are excluded.
+        let base2 = common::scratch("collect-lic-neg-mixed");
+        let pkgs2 = base2.join("packages");
+        let pkg2 = pkgs2.join("mixed-1.0.0");
+        fs::create_dir_all(pkg2.join("LICENSES")).unwrap();
+        fs::write(
+            pkg2.join("Cargo.toml"),
+            "[package]\nname = \"mixed\"\nversion = \"1.0.0\"\nlicense = \"MIT OR Apache-2.0\"\n",
+        )
+        .unwrap();
+        fs::write(pkg2.join("LICENSE-MIT"), "Real MIT text\n").unwrap();
+        fs::write(pkg2.join("license-apache-2.0"), "Real Apache 2.0 text\n").unwrap();
+        fs::write(pkg2.join("LICENSES/Apache-2.0.txt"), "REUSE Apache text\n").unwrap();
+        fs::write(pkg2.join("README.md"), "SKIP_TOP_README\n").unwrap();
+        fs::write(pkg2.join("license.json"), "SKIP_LICENSE_JSON\n").unwrap();
+        fs::write(pkg2.join("notice.json"), "SKIP_NOTICE_JSON\n").unwrap();
+        fs::write(pkg2.join("LICENSES/README.md"), "SKIP_DIR_README_MD\n").unwrap();
+        fs::write(pkg2.join("LICENSES/README"), "SKIP_DIR_README\n").unwrap();
+        fs::write(pkg2.join("LICENSES/metadata.json"), "SKIP_DIR_JSON\n").unwrap();
+        let out2 = base2.join("THIRD-PARTY-LICENSES.txt");
+        let mut cmd2 = Command::new("bash");
+        cmd2.arg(&script).arg(&pkgs2).arg(&out2);
+        let res2 = common::run_lore(&mut cmd2);
+        assert!(
+            res2.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&res2.stdout),
+            String::from_utf8_lossy(&res2.stderr)
+        );
+        let text = fs::read_to_string(&out2).unwrap();
+        assert!(text.contains("Real MIT text"), "{text}");
+        assert!(text.contains("Real Apache 2.0 text"), "{text}");
+        assert!(text.contains("REUSE Apache text"), "{text}");
+        for forbidden in [
+            "SKIP_TOP_README",
+            "SKIP_LICENSE_JSON",
+            "SKIP_NOTICE_JSON",
+            "SKIP_DIR_README_MD",
+            "SKIP_DIR_README",
+            "SKIP_DIR_JSON",
+        ] {
+            assert!(!text.contains(forbidden), "unexpected {forbidden}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn readme_install_checksum_block_matches_release_guide_and_stops_when_line_missing() {
+        let readme = fs::read_to_string(repo_root().join("README.md")).unwrap();
+        let guide = fs::read_to_string(repo_root().join("docs/release.md")).unwrap();
+        let mac_block = "\
+grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\\.tar\\.xz$' sha256.sum > lore.sum &&
+  shasum -a 256 --check lore.sum &&
+  tar -xJf lore-cli-aarch64-apple-darwin.tar.xz";
+        let linux_block = "\
+grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\\.tar\\.xz$' sha256.sum > lore.sum &&
+  sha256sum --check lore.sum &&
+  tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz";
+        assert!(readme.contains(mac_block), "README missing macOS block");
+        assert!(readme.contains(linux_block), "README missing Linux block");
+        assert!(guide.contains(mac_block), "release.md missing macOS block");
+        assert!(
+            guide.contains(linux_block),
+            "release.md missing Linux block"
+        );
+
+        let (block, archive) = if cfg!(target_os = "macos") {
+            (mac_block, "lore-cli-aarch64-apple-darwin.tar.xz")
+        } else {
+            (linux_block, "lore-cli-x86_64-unknown-linux-gnu.tar.xz")
+        };
+
+        // Missing checksum line: grep stops before checksum check or tar.
+        let dir = common::scratch("readme-sum-missing");
+        fs::write(dir.join(archive), b"not-a-valid-tar-archive").unwrap();
+        fs::write(
+            dir.join("sha256.sum"),
+            "0000000000000000000000000000000000000000000000000000000000000000  other-archive.tar.xz\n",
+        )
+        .unwrap();
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c").arg(block).current_dir(&dir);
+        let out = common::run_lore(&mut cmd);
+        assert_eq!(out.status.code(), Some(1), "missing line must exit 1");
+        assert!(
+            out.stderr.is_empty(),
+            "tar or checker must not run when grep misses: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(fs::metadata(dir.join("lore.sum")).unwrap().len(), 0);
+    }
 }

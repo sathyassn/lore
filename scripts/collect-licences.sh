@@ -119,32 +119,77 @@ sys.stdout.write(f"license_file={norm_lf}\n")
 PY
 }
 
+# Returns 0 if a lowercase filename has a plain licence/notice ending:
+# no extension (including version dots like `license-apache-2.0`), `.txt`, or
+# (when $2 = 1) `.md`. Rejects `.json`, `.rs`, `.toml`, etc.
+has_text_ending() {
+  local low=$1 allow_md=$2
+  case "$low" in
+    *.txt) return 0 ;;
+    *.md) [ "$allow_md" -eq 1 ] && return 0 || return 1 ;;
+    *.*)
+      local tail=${low##*.}
+      case "$tail" in
+        [0-9]*) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *) return 0 ;;
+  esac
+}
+
 # Lists only licence files belonging to the package itself:
-# top-level files of $1 plus regular files directly inside a top-level
-# license(s)/licence(s) folder that holds no nested Cargo.toml.
+# top-level LICENSE*, LICENCE*, COPYING*, UNLICENSE* files (no ending, .txt, or
+# .md) plus plain regular files inside a top-level LICENSES/ or licenses/ folder
+# (no Cargo.toml inside, no README, and .txt or no ending only).
 texts_in() {
-  local pkg=$1
+  local pkg=$1 entry base low subdir
   {
-    find "$pkg" -maxdepth 1 -type f ! -iname '*.rs' \
-      \( -iname '*licen[cs]e*' -o -iname 'copying*' \)
+    for entry in "$pkg"/*; do
+      [ -f "$entry" ] && [ ! -L "$entry" ] || continue
+      base=$(basename "$entry")
+      low=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+      case "$low" in
+        license*|licence*|copying*|unlicense*)
+          has_text_ending "$low" 1 && printf '%s\n' "$entry"
+          ;;
+      esac
+    done
     for subdir in "$pkg"/*; do
       [ -d "$subdir" ] && [ ! -L "$subdir" ] || continue
       [ ! -e "$subdir/Cargo.toml" ] || continue
-      local base
       base=$(basename "$subdir" | tr '[:upper:]' '[:lower:]')
       case "$base" in
-        license|licenses|licence|licences)
-          find "$subdir" -maxdepth 1 -type f ! -iname '*.rs'
+        licenses|licences)
+          for entry in "$subdir"/*; do
+            [ -f "$entry" ] && [ ! -L "$entry" ] || continue
+            low=$(basename "$entry" | tr '[:upper:]' '[:lower:]')
+            case "$low" in
+              readme|readme.*) continue ;;
+            esac
+            has_text_ending "$low" 0 && printf '%s\n' "$entry"
+          done
           ;;
       esac
     done
   } | LC_ALL=C sort -u
 }
 
-# Lists only top-level notice and copyright files of the package itself.
+# Lists only top-level NOTICE* and COPYRIGHT* files of the package itself
+# (no ending, .txt, or .md).
 notices_in() {
-  find "$1" -maxdepth 1 -type f ! -iname '*.rs' \
-    \( -iname 'notice*' -o -iname 'copyright*' \) | LC_ALL=C sort -u
+  local pkg=$1 entry low
+  {
+    for entry in "$pkg"/*; do
+      [ -f "$entry" ] && [ ! -L "$entry" ] || continue
+      low=$(basename "$entry" | tr '[:upper:]' '[:lower:]')
+      case "$low" in
+        notice*|copyright*)
+          has_text_ending "$low" 1 && printf '%s\n' "$entry"
+          ;;
+      esac
+    done
+  } | LC_ALL=C sort -u
 }
 
 mkdir -p "$(dirname "$result")"
@@ -191,6 +236,9 @@ for package in "${dirs[@]}"; do
   notices=$(notices_in "$package")
   while IFS= read -r text; do
     [ -s "$text" ] || continue
+    if grep -Fxq -- "$text" <<< "$texts"; then
+      continue
+    fi
     printf '\n-- %s\n\n' "${text#"$package"/}" >> "$tmp"
     cat "$text" >> "$tmp"
   done <<< "$notices"

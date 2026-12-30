@@ -2461,6 +2461,24 @@ fn enter(
     enter_for(Platform::current(), root, top, names, shown, made)
 }
 
+#[cfg(test)]
+type EnterHook = Box<dyn FnMut(&Path, &OsStr)>;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_ENTER: std::cell::RefCell<Option<EnterHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_enter_hook(parent: &Path, name: &OsStr) {
+    BEFORE_ENTER.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(parent, name);
+        }
+    });
+}
+
 fn enter_for(
     platform: Platform,
     root: &Path,
@@ -2473,6 +2491,8 @@ fn enter_for(
     let mut folder = top;
     for name in names {
         free_of_capitals(name, None, shown)?;
+        #[cfg(test)]
+        run_enter_hook(folder.path(), name);
         if platform == Platform::Unix {
             let new = match fs::create_dir(name) {
                 Ok(()) => folder_id(Path::new(name)),
@@ -5022,16 +5042,33 @@ mod tests {
             assert!(made.0.is_empty());
         }
 
-        // Folder disappears between an existence check and the write: outside
-        // Unix, `enter_for` never calls `create_dir`, so it refuses and does
-        // not recreate the removed folder.
+        // Folder exists when `enter_for` starts, then disappears inside
+        // `enter_for` via a test-only hook (where an earlier `exists()` check
+        // would already have passed). Outside Unix, `enter_for` never calls
+        // `create_dir`, so it refuses and does not recreate the removed folder.
+        struct ResetEnterHook;
+        impl Drop for ResetEnterHook {
+            fn drop(&mut self) {
+                BEFORE_ENTER.with(|cell| *cell.borrow_mut() = None);
+            }
+        }
         let ephemeral = root.join("ephemeral");
         fs::create_dir(&ephemeral).unwrap();
         assert!(ephemeral.is_dir());
+        let removed = std::rc::Rc::new(Cell::new(false));
+        let removed_flag = std::rc::Rc::clone(&removed);
+        BEFORE_ENTER.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move |parent, name| {
+                if name == OsStr::new("ephemeral") {
+                    fs::remove_dir(parent.join(name)).unwrap();
+                    removed_flag.set(true);
+                }
+            }));
+        });
+        let _reset = ResetEnterHook;
         {
             let top = hold(&root).unwrap();
             let _pinned = Pinned::into(&top).unwrap();
-            fs::remove_dir(&ephemeral).unwrap();
             let mut made = MadeFolders(Vec::new());
             let err = enter_for(
                 Platform::Windows,
@@ -5052,6 +5089,7 @@ mod tests {
             );
             assert!(made.0.is_empty());
         }
+        assert!(removed.get(), "test hook did not run");
         assert!(!ephemeral.exists());
         assert_eq!(before, tree_snapshot(&scratch.0));
     }

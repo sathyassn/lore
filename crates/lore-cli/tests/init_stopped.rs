@@ -580,7 +580,7 @@ fn init_10_the_line_goes_into_the_collection_and_needs_a_change() {
 #[test]
 fn init_result_length_boundaries_for_gitignore_agents_config_and_control() {
     use lore_core::folder::{read_path_bounded, ReadBounded, MAX_CONFIG_BYTES, MAX_CONTROL_BYTES};
-    use lore_core::{Config, CONFIG_FILE};
+    use lore_core::{load_config, CONFIG_FILE};
     use lore_edit::init::Content;
 
     let base = common::scratch("init-limits");
@@ -661,12 +661,12 @@ fn init_result_length_boundaries_for_gitignore_agents_config_and_control() {
     exact_yaml.resize(MAX_CONFIG_BYTES as usize - 1, b'a');
     exact_yaml.push(b'\n');
     fs::write(cfg_exact.join(CONFIG_FILE), &exact_yaml).unwrap();
-    assert!(Config::load(&cfg_exact.join(CONFIG_FILE)).is_ok());
+    assert!(load_config(&cfg_exact.join(CONFIG_FILE)).is_ok());
     exact_yaml.push(b'b');
     let cfg_over = base.join("cfg-over");
     fs::create_dir_all(&cfg_over).unwrap();
     fs::write(cfg_over.join(CONFIG_FILE), &exact_yaml).unwrap();
-    let cfg_err = Config::load(&cfg_over.join(CONFIG_FILE))
+    let cfg_err = load_config(&cfg_over.join(CONFIG_FILE))
         .unwrap_err()
         .to_string();
     assert!(cfg_err.contains("4 MiB"), "{cfg_err}");
@@ -693,6 +693,8 @@ fn init_result_length_boundaries_for_gitignore_agents_config_and_control() {
 
 #[test]
 fn hook_masks_other_home_and_hides_percent_encoded_collection_folder() {
+    use lore_core::privacy::show_native_path;
+    use lore_core::Paths;
     use lore_edit::init::{folder_has_hidden, hook_line_shown};
 
     let base = common::scratch("init-hook-mask");
@@ -700,19 +702,30 @@ fn hook_masks_other_home_and_hides_percent_encoded_collection_folder() {
     let col = repo.join("alice%40corp.test").join("docs");
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(&col).unwrap();
+    // Keep hooksPath inside the temporary folder so nothing outside scratch is touched.
     fs::write(
         repo.join(".git/config"),
-        "[core]\n\thooksPath = /home/otherperson99/hooks\n",
+        "[core]\n\thooksPath = home/otherperson99/hooks\n",
     )
     .unwrap();
 
     match hook(&col) {
         Hook::Missing(shown) => {
             assert!(!shown.contains("otherperson99"), "{shown}");
-            assert!(shown.contains("/home/[hidden]/hooks/pre-commit"), "{shown}");
+            assert!(
+                shown.contains("home/[hidden]/hooks") && shown.contains("pre-commit"),
+                "{shown}"
+            );
         }
         other => panic!("expected Hook::Missing, got {other:?}"),
     }
     assert!(folder_has_hidden(&col));
     assert_eq!(hook_line_shown(&col), None);
+
+    // Masking an absolute `/home/...` path is tested purely in memory without touching disk.
+    let abs_masked = show_native_path(
+        Paths::Revealed,
+        Path::new("/home/otherperson99/hooks/pre-commit"),
+    );
+    assert_eq!(abs_masked, "/home/[hidden]/hooks/pre-commit");
 }

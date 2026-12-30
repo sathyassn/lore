@@ -215,6 +215,13 @@ fn usage_lists_all_parsed_options_across_commands() {
     assert_eq!(put_help.code, 0);
     let put_header = put_help.stdout.split("\n\n").next().unwrap();
     assert!(put_header.contains("FILE.md"), "{put_header}");
+    assert!(
+        put_help
+            .stdout
+            .contains("copies and hashes\nthe paper without reading labels from inside it"),
+        "{}",
+        put_help.stdout
+    );
 
     let set_help = lore(["set", "--help"]);
     assert_eq!(set_help.code, 0);
@@ -314,7 +321,8 @@ fn refusals_mask_user_name_in_put_init_set_and_unknown_args() {
             "--folder",
             r,
         ])
-        .env("HOME", &fake_home);
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home);
     let put_home = common::run_lore(&mut put_home_cmd);
     let put_home_err = String::from_utf8_lossy(&put_home.stderr);
     assert_eq!(put_home.status.code(), Some(2), "{put_home_err}");
@@ -346,20 +354,28 @@ fn refusals_mask_user_name_in_put_init_set_and_unknown_args() {
         put_priv.stderr
     );
 
-    let bad_set = format!("/Users/{secret}/myset");
+    let bad_set = format!("foo=/Users/{secret}/myset");
     let bad_opt = format!("--/Users/{secret}/opt");
-    let bad_cmd = format!("/Users/{secret}/cmd");
+    let bad_short_eq = format!("-f=/Users/{secret}/opt");
+    let bad_cmd = format!("--/Users/{secret}/cmd=/home/{secret}/x");
 
-    for args in [
-        vec!["init", e, "--set", &bad_set],
-        vec!["set", "README.md", &bad_opt],
-        vec![&bad_cmd],
+    for (args, expected) in [
+        (
+            vec!["init", e, "--set", &bad_set],
+            "foo=/Users/[hidden]/myset",
+        ),
+        (vec!["set", "README.md", &bad_opt], "--/Users/[hidden]/opt"),
+        (
+            vec!["set", "README.md", &bad_short_eq],
+            "-f=/Users/[hidden]/opt",
+        ),
+        (vec![&bad_cmd], "--/Users/[hidden]/cmd=/home/[hidden]/x"),
     ] {
         let out = lore(&args);
         assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{args:?}");
         assert!(
-            !out.stderr.contains(secret),
-            "{args:?} leaked user name in stderr:\n{}",
+            !out.stderr.contains(secret) && out.stderr.contains(expected),
+            "{args:?} did not mask user name cleanly in stderr:\n{}",
             out.stderr
         );
     }
@@ -374,9 +390,10 @@ fn init_preview_masks_agents_line_and_git_hook_hint_for_private_paths() {
     let col = repo.join(secret_folder).join("docs");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     std::fs::create_dir_all(&col).unwrap();
+    // Keep hooksPath inside the temporary folder so nothing outside scratch is touched.
     std::fs::write(
         repo.join(".git/config"),
-        format!("[core]\n\thooksPath = /home/{other_user}/hooks\n"),
+        format!("[core]\n\thooksPath = home/{other_user}/hooks\n"),
     )
     .unwrap();
 
@@ -393,7 +410,8 @@ fn init_preview_masks_agents_line_and_git_hook_hint_for_private_paths() {
         out.stdout
     );
     assert!(
-        out.stdout.contains("/home/[hidden]/hooks/pre-commit")
+        out.stdout.contains("home/[hidden]/hooks")
+            && out.stdout.contains("pre-commit")
             && out.stdout.contains("no line to copy is printed"),
         "expected masked hook guidance:\n{}",
         out.stdout

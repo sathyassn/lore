@@ -251,9 +251,24 @@ fn os_from_bytes(bytes: &[u8]) -> Option<OsString> {
 }
 
 /// Shows a CLI option or argument value in an error message without leaking
-/// home directories, emails, or percent-encoded private names.
+/// home directories, emails, or percent-encoded private names. Leading hyphens
+/// are kept outside path masking, and any `=value` parts are masked separately.
 pub fn show_arg(value: &str) -> String {
-    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(value))
+    value
+        .split('=')
+        .map(mask_arg_part)
+        .collect::<Vec<_>>()
+        .join("=")
+}
+
+fn mask_arg_part(part: &str) -> String {
+    let body = part.trim_start_matches('-');
+    let dashes = &part[..part.len() - body.len()];
+    if body.is_empty() {
+        return dashes.to_string();
+    }
+    let masked = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(body));
+    format!("{dashes}{masked}")
 }
 
 /// What is at `path` itself, even if it ends in a separator or `.`. A link is
@@ -266,4 +281,25 @@ pub fn kind_of(path: &Path) -> Option<fs::FileType> {
 
 pub fn is_symlink_path(path: &Path) -> bool {
     kind_of(path).is_some_and(|kind| kind.is_symlink())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::show_arg;
+
+    #[test]
+    fn show_arg_masks_leading_hyphens_and_after_equals() {
+        assert_eq!(show_arg("--/Users/alice99/opt"), "--/Users/[hidden]/opt");
+        assert_eq!(show_arg("-f=/Users/alice99/opt"), "-f=/Users/[hidden]/opt");
+        assert_eq!(
+            show_arg("--opt=/Users/alice99/file"),
+            "--opt=/Users/[hidden]/file"
+        );
+        assert_eq!(
+            show_arg("--/Users/alice99/opt=/home/bob99/file"),
+            "--/Users/[hidden]/opt=/home/[hidden]/file"
+        );
+        assert_eq!(show_arg("--bogus"), "--bogus");
+        assert_eq!(show_arg("--"), "--");
+    }
 }
