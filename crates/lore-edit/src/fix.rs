@@ -95,6 +95,7 @@ impl Plan {
     }
 
     fn write_with(&self, before: Before) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::EditExisting)?;
         write::replace_with(&self.changes, before)
     }
 }

@@ -190,6 +190,10 @@ pub struct Fault {
 
 /// Changes or shows the documents, which lie in the collection of the first.
 fn set(args: SetArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        write::check_write_support(write::Platform::current(), write::WriteKind::EditExisting)
+            .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = open_collection(&args.files[0], None).map_err(|e| e.to_string())?;
     refuse_unfinished(&root)?;
     let saved = args.preview.open()?;

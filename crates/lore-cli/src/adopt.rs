@@ -112,6 +112,13 @@ fn parse(args: &[OsString]) -> Result<Parsed<AdoptArgs>, ParseError> {
 }
 
 fn run(args: AdoptArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::EditExisting,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let start = args.paths.first().cloned();
     let start = start.unwrap_or_else(|| PathBuf::from("."));
     let (root, settings) = open_collection(&start, None).map_err(|e| e.to_string())?;

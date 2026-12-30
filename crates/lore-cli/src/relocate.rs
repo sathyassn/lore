@@ -125,6 +125,13 @@ fn collection(args: &MoveArgs) -> Result<(PathBuf, Config), InputError> {
 }
 
 fn run(args: MoveArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::MoveOrRemove,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = collection(&args).map_err(|e| e.to_string())?;
     let saved = args.preview.open()?;
     let wish = Wish {

@@ -72,6 +72,10 @@ stops in the middle, the same call finishes it.
 exit status: 0 done or shown, 2 refused or not finished";
 
 fn replace(args: Filing) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        write::check_write_support(write::Platform::current(), write::WriteKind::MoveOrRemove)
+            .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = args.collection()?;
     let names = args.names(&root)?;
     let is_rest = left_by(&root, "replace", &names)?.is_some();

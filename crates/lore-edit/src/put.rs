@@ -921,6 +921,7 @@ impl Plan {
     }
 
     fn write_with(&self, before: Before) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::MoveOrRemove)?;
         self.may_be_written(before)?;
         let mut record = self.record();
         // Also the text that names the files made for a moment must hold it.

@@ -92,6 +92,13 @@ fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
 }
 
 fn run(args: InitArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::EditExisting,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let given = args.folder.display();
     let root = args
         .folder

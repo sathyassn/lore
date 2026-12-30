@@ -194,6 +194,13 @@ pub fn is_document(file: &Path) -> bool {
 }
 
 fn put(args: Filing) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::MoveOrRemove,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = args.collection()?;
     if args.files.iter().any(|file| is_document(file)) {
         return put_document(&args, &root, &settings);

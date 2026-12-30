@@ -310,6 +310,7 @@ impl Plan {
     }
 
     fn write_with(&self, before: Before) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::EditExisting)?;
         // One note stands for all in its folder.
         let mut folders: BTreeMap<&str, &str> = BTreeMap::new();
         for note in self.new_notes() {

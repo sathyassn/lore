@@ -1758,6 +1758,7 @@ impl Plan {
     }
 
     fn write_with(&self, before: Before) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::MoveOrRemove)?;
         self.may_be_written(before)?;
         let mut record = match &self.found {
             Some(record) if self.has_document => self.go_on(record),

@@ -114,6 +114,13 @@ pub fn too_large(settings: &Config, text: &str) -> Option<(String, &'static str)
 }
 
 fn new(args: NewArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::NewDocument,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = open_collection(Path::new("."), None).map_err(|e| e.to_string())?;
     refuse_unfinished(&root)?;
     let saved = args.preview.open()?;

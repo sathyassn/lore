@@ -407,6 +407,15 @@ fn own_content(target: &Target, existing: Existing) -> Result<Option<Vec<u8>>, S
 }
 
 fn run_index(args: IndexArgs) -> Result<Outcome, String> {
+    let writes_files =
+        !args.check && (args.output.is_some() || args.manifest.is_some() || args.format.is_none());
+    if writes_files {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::IndexOutput,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let mode = resolve_targets(&args)?;
     let (root, config) =
         open_collection(&args.root, args.config.as_deref()).map_err(|e| e.to_string())?;

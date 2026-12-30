@@ -43,10 +43,15 @@ This and the exchange of two files in one step need calls that the standard libr
 of Rust does not have. The crate `rustix` offers them, so Lore has no unsafe code of
 its own. Only its parts `std` and `fs` are used, and only on Unix. Its licence is
 Apache-2.0 or MIT, by choice, which fits the Apache-2.0 of this repository. Where the
-system is not Unix, Lore reads through paths. On every system but macOS and Linux,
-`lore set`, `lore move`, `lore put`, `lore replace` and `lore check --fix` stop before
-they write, `lore adopt` stops if a document needs a label, and `lore index` replaces
-no old index (ADR-0004).
+system is not Unix, Lore reads through paths. On Windows in Lore 0.1.0, Lore stays
+without unsafe code: reading, checking, and creating new documents (`lore new --write`,
+via `std::fs::hard_link` followed by removing the temporary name) work, while every
+other writing command (`lore set --write`, `lore move --write`, `lore put --write`,
+`lore replace --write`, `lore adopt --write`, `lore check --fix --write`,
+`lore init --write`, and writing `lore index` files) is refused at command entry
+before changing anything on disk because Rust's standard library cannot keep
+concurrent saves or Windows file access rights (ADR-0004). A run on a real Windows
+machine is still missing while the hosted Windows workflow stays a proposal.
 
 `sets/` holds four ready sets, each with a `lore.yaml` and made-up examples. They
 are built into the binary for `lore init`, and a test checks the examples of each

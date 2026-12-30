@@ -526,6 +526,7 @@ impl Setup {
         call: &str,
         goes_on: &mut dyn FnMut() -> bool,
     ) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::EditExisting)?;
         write::may_write_into(&self.root, Path::new(""))?;
         for part in self.missing() {
             part.may_be_written()?;

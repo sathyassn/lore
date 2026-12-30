@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 use common::{outside, record, snapshot, write, Outside};
+#[cfg(unix)]
 use serde_json::json;
 
 const SETTINGS: &str = "\
@@ -56,6 +57,7 @@ const CALLS: [&[&str]; 12] = [
 ];
 
 /// The commands that write documents.
+#[cfg(unix)]
 const WRITING: [&str; 7] = ["set", "new", "move", "init", "adopt", "put", "replace"];
 
 struct Run {
@@ -91,12 +93,36 @@ fn call_of(name: &str) -> &'static [&'static str] {
     CALLS.iter().find(|call| call[0] == name).expect("a call")
 }
 
+#[cfg(unix)]
 #[test]
 fn every_call_works_without_a_link_and_a_record() {
     for call in CALLS {
         let top = collection(&format!("calls-{}", call[0]));
         let out = lore_in(&top.join("docs"), call);
         assert_eq!((out.code, &*out.stderr), (0, ""), "{call:?}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn every_call_works_or_refuses_cleanly_on_windows() {
+    for call in CALLS {
+        let top = collection(&format!("calls-win-{}", call[0]));
+        let out = lore_in(&top.join("docs"), call);
+        match call[0] {
+            "check" | "find" | "due" | "privacy" | "new" => {
+                assert_eq!((out.code, &*out.stderr), (0, ""), "{call:?}");
+            }
+            _ => {
+                assert_eq!(out.code, 2, "{call:?}: {}{}", out.stdout, out.stderr);
+                assert!(
+                    out.stderr
+                        .contains("not supported on Windows in Lore 0.1.0"),
+                    "{call:?}: {}",
+                    out.stderr
+                );
+            }
+        }
     }
 }
 
@@ -243,6 +269,7 @@ fn record_of_a_move(top: &Path) -> serde_json::Value {
 
 /// Anybody can write such a file. Its text is repeated only if it says what
 /// Lore itself would write there.
+#[cfg(unix)]
 #[test]
 fn g22_nothing_of_a_record_that_does_not_fit_is_repeated() {
     let top = collection("record-false");
@@ -317,6 +344,7 @@ fn g22_nothing_of_a_record_that_does_not_fit_is_repeated() {
 
 /// The command that a message names works: for each set that exists the call
 /// finishes the run, and for any other there is a way to begin anew.
+#[cfg(unix)]
 #[test]
 fn g22_the_command_that_a_record_of_init_leads_to_works() {
     let sets = lore_edit::init::SETS.map(|set| set.name);
@@ -367,6 +395,7 @@ fn g22_the_command_that_a_record_of_init_leads_to_works() {
 }
 
 /// A record says which collection it belongs to.
+#[cfg(unix)]
 #[test]
 fn g21_and_g22_a_record_from_another_folder_stops_and_stays() {
     let top = collection("record-copied");
@@ -404,6 +433,7 @@ fn g21_and_g22_a_record_from_another_folder_stops_and_stays() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn g21_no_other_writing_command_begins() {
     let top = stopped("record-writing");
@@ -468,6 +498,7 @@ fn g22_a_record_stops_whatever_is_enforced() {
     assert!(out.stdout.contains(&line), "{}", out.stdout);
 }
 
+#[cfg(unix)]
 #[test]
 fn g22_index_writes_nothing_and_leaves_the_old_index() {
     let top = collection("record-index");
@@ -519,6 +550,7 @@ fn g22_find_due_and_privacy_answer_and_say_so() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn g22_a_record_that_nobody_can_read_stops_too() {
     let top = collection("record-broken");
@@ -797,4 +829,132 @@ fn g37_paths_with_a_drive_letter_are_refused() {
             cfg_out.stderr
         );
     }
+}
+
+/// On Windows in Lore 0.1.0, every writing command other than `lore new` is
+/// refused as its very first step before anything on disk changes, while
+/// reading, checking, and creating new documents work.
+#[cfg(windows)]
+#[test]
+fn windows_writing_commands_refuse_before_touching_disk() {
+    let top = collection("windows-refusal");
+    let docs = top.join("docs");
+    let empty_init = top.join("fresh-init");
+    fs::create_dir(&empty_init).unwrap();
+    write(&docs, "notes/other.md", NOTE);
+    write(&top, "other/scan.pdf", "%PDF");
+    write(
+        &docs,
+        "notes/broken.md",
+        "---\ntype: note\ntitle: Broken\ndate: 2026-06-01\n---\n\n[x](missing.md)\n",
+    );
+
+    let refused_calls: &[(&Path, &[&str])] = &[
+        (&docs, &["set", "notes/a.md", "title=Changed", "--write"]),
+        (&docs, &["move", "notes/a.md", "notes/b.md", "--write"]),
+        (
+            &docs,
+            &[
+                "put",
+                "../other/scan.pdf",
+                "--type=note",
+                "--name=scan",
+                "--write",
+            ],
+        ),
+        (
+            &docs,
+            &[
+                "replace",
+                "notes/a.md",
+                "../other/scan.pdf",
+                "--name=b",
+                "--write",
+            ],
+        ),
+        (&docs, &["adopt", "--write"]),
+        (
+            &docs,
+            &[
+                "check",
+                "--fix",
+                "--accept",
+                "notes/broken.md:7=other.md",
+                "--write",
+            ],
+        ),
+        (
+            &empty_init,
+            &["init", "--set", "personal-affairs", "--write"],
+        ),
+        (&docs, &["index"]),
+        (
+            &docs,
+            &[
+                "index",
+                "--output",
+                "out/index.md",
+                "--manifest",
+                "out/manifest.json",
+            ],
+        ),
+    ];
+
+    for (dir, args) in refused_calls {
+        let before = snapshot(&top);
+        let out = lore_in(dir, args);
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (2, ""),
+            "{args:?}: stderr={}",
+            out.stderr
+        );
+        assert!(
+            out.stderr
+                .contains("not supported on Windows in Lore 0.1.0"),
+            "{args:?}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stderr
+                .contains("reading, checking, and creating new documents work"),
+            "{args:?}: {}",
+            out.stderr
+        );
+        assert_eq!(before, snapshot(&top), "{args:?} changed the folder");
+    }
+
+    // Reading, checking, printing index to stdout, and creating a new document work.
+    for args in [
+        &["find", "a"][..],
+        &["due"][..],
+        &["privacy"][..],
+        &["index", "--format", "markdown"][..],
+        &["index", "--format", "json"][..],
+    ] {
+        let out = lore_in(&docs, args);
+        assert_eq!(out.code, 0, "{args:?}: {}{}", out.stdout, out.stderr);
+    }
+    let created = lore_in(&docs, &["new", "note", "Fresh", "--write"]);
+    assert_eq!(created.code, 0, "{}{}", created.stdout, created.stderr);
+    assert!(docs.join("notes/fresh.md").is_file());
+
+    // Creating a new document into a missing folder is refused without creating the folder.
+    let missing_top = outside("windows-missing-dir");
+    let missing_docs = missing_top.join("docs");
+    write(&missing_docs, "lore.yaml", SETTINGS);
+    let missing_out = lore_in(&missing_docs, &["new", "note", "Fresh", "--write"]);
+    assert_eq!(
+        missing_out.code, 2,
+        "{}{}",
+        missing_out.stdout, missing_out.stderr
+    );
+    assert!(
+        missing_out
+            .stderr
+            .contains("cannot create missing folders safely on this platform in 0.1.0"),
+        "{}",
+        missing_out.stderr
+    );
+    assert!(!missing_docs.join("notes").exists());
 }
