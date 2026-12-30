@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use lore_core::config::record_type;
-use lore_core::unfinished::{unfinished, Unclear};
+use lore_core::unfinished::{show_call, unfinished, Unclear};
 
 pub use lore_core::unfinished::UNFINISHED;
 
@@ -92,7 +92,11 @@ fn without_first_link(path: &Path) -> Option<PathBuf> {
 /// is unfinished.
 pub fn refuse_unfinished(root: &Path) -> Result<(), String> {
     match unfinished(root).map_err(refusal)? {
-        Some(run) => Err(format!("Finish the {} first: {}", run.command, run.call)),
+        Some(run) => Err(format!(
+            "Finish the {} first: {}",
+            run.command,
+            show_call(&run.call)
+        )),
         None => Ok(()),
     }
 }

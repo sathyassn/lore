@@ -11,7 +11,7 @@ use lore_edit::write::Stopped;
 /// `None` while the command is not built.
 pub struct Command {
     pub name: &'static str,
-    pub usage: &'static str,
+    pub usage: fn() -> String,
     /// Runs the command with the arguments behind its name.
     pub run: fn(&[OsString]) -> Outcome,
 }

@@ -4,17 +4,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lore_core::config::Config;
-use lore_core::documents::{find_collection, read, Collection};
+use lore_core::documents::{read, Collection};
 use lore_core::find::{find, show_text, Condition, Query, DEFAULT_LIMIT};
 use lore_core::report::redact;
 use lore_core::{Date, Paths};
 
 use crate::args::{answer, take_value, Args, Format, ParseError, Parsed};
+use crate::check::open_shown;
 use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "find",
-    usage: FIND_USAGE,
+    usage: || FIND_USAGE.to_string(),
     run: |args| answer(parse_find_args(Args::new(args)), run_find),
 });
 
@@ -66,10 +67,7 @@ struct FindArgs {
 }
 
 fn wrong(message: impl Into<String>) -> ParseError {
-    ParseError {
-        message: message.into(),
-        usage: "Run `lore find --help` for the options.",
-    }
+    ParseError::with_usage(message, "Run `lore find --help` for the options.")
 }
 
 /// Whether the call asks to hide paths. The option counts wherever it stands,
@@ -125,7 +123,7 @@ fn parse_find_args(mut iter: Args) -> Result<Parsed<FindArgs>, ParseError> {
         let (flag, inline) = iter.split_flag(arg);
         let follows_condition = std::mem::take(&mut after_condition);
         match flag {
-            Some("-h" | "--help") => return Ok(Parsed::Help(FIND_USAGE)),
+            Some("-h" | "--help") => return Ok(Parsed::Help(FIND_USAGE.to_string())),
             Some("--") if inline.is_none() => only_words = true,
             Some("--type") => query.types.push(text_value("--type", inline, &mut iter)?),
             Some("--where") => {
@@ -218,17 +216,11 @@ fn run_find(args: FindArgs) -> Result<Outcome, String> {
 /// The collection that holds `folder`: its own folder, its settings and its
 /// documents.
 pub fn open(folder: &Path, paths: Paths) -> Result<(PathBuf, Config, Collection), String> {
+    let (root, settings) = open_shown(folder, None, paths)?;
     let hide = |message: String| match paths {
         Paths::Revealed => message,
         Paths::Redacted => hide_folders(folder, message),
     };
-    let root = find_collection(folder).map_err(|e| hide(e.to_string()))?;
-    let show = |text: &str| match paths {
-        Paths::Revealed => text.to_string(),
-        Paths::Redacted => redact(text),
-    };
-    let settings =
-        Config::load_from_collection_as(&root, &show).map_err(|e| hide(e.to_string()))?;
     let collection = read(&root, &settings).map_err(|e| hide(e.to_string()))?;
     Ok((root, settings, collection))
 }

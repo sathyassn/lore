@@ -1323,3 +1323,38 @@ fn codeflow_set_excludes_generated_docs_portal_and_keeps_privacy() {
         broken.stdout
     );
 }
+
+#[test]
+fn check_39_supersedes_in_codeflow_takes_identifiers() {
+    let root = tree(
+        "codeflow-supersedes",
+        "extends: codeflow\nenforce: block\n",
+        &[
+            (
+                "docs/decisions/ADR-0066-old.md",
+                "---\nid: ADR-0066\ntitle: Old decision\ndate: 2026-12-20\nstatus: superseded\nsuperseded_by: ADR-0075\n---\n\n# Old decision\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+            ),
+            (
+                "docs/decisions/ADR-0075-new.md",
+                "---\nid: ADR-0075\ntitle: New decision\ndate: 2026-12-24\nstatus: accepted\nsupersedes: [ADR-0066]\n---\n\n# New decision\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+            ),
+        ],
+    );
+    let out = common::check(&root, &["--as-of", "2026-12-24"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains(", 0 stop, "), "{}", out.stdout);
+
+    // An identifier with invalid characters is still rejected.
+    write(
+        &root,
+        "docs/decisions/ADR-0076-bad.md",
+        "---\nid: ADR-0076\ntitle: Bad id\ndate: 2026-12-24\nstatus: accepted\nsupersedes: [bad id!]\n---\n\n# Bad id\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+    );
+    let bad = common::check(&root, &["--as-of", "2026-12-24"]);
+    assert_eq!(bad.code, 1, "{}", bad.stdout);
+    assert!(
+        bad.stdout.contains("supersedes \"bad id!\" is not an id."),
+        "{}",
+        bad.stdout
+    );
+}

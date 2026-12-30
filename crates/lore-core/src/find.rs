@@ -343,7 +343,7 @@ impl<'a> Test<'a> {
                     }
                 },
                 Form::Text => Wanted::Text(value.clone()),
-                Form::Word | Form::ListOfWords => {
+                Form::Word | Form::ListOfWords | Form::ListOfIds => {
                     // Of the document behind a label any type may be meant.
                     let all: Vec<&TypeRule> = settings.types.iter().collect();
                     let rules = if asked.through.is_some() || rules.is_empty() {
@@ -1054,7 +1054,7 @@ pub fn find<'a>(
             asked: shown_labels(&lookup, doc, &tests, &missing),
             replaced_by: successors.found,
             not_found,
-            words: hits.found(),
+            words: hits.full_found(),
             line: first_line(&question, settings, doc, hits, paths),
         });
     }
@@ -1517,6 +1517,7 @@ fn look(question: &Question, doc: &Document) -> Hits {
     }
     question.look(Place::Text, &doc.text, doc.first_line, &mut hits);
     let in_text = hits.first_line.take();
+    let piece_in_text = hits.piece_first_line.take();
     for heading in &doc.body.headings {
         question.look(Place::Heading, &heading.text, heading.line, &mut hits);
     }
@@ -1533,6 +1534,7 @@ fn look(question: &Question, doc: &Document) -> Hits {
     }
     // Line 0 is the name of the file, which stands on no line.
     hits.first_line = in_text.or(hits.first_line.filter(|&line| line > 0));
+    hits.piece_first_line = piece_in_text.or(hits.piece_first_line.filter(|&line| line > 0));
     hits
 }
 
@@ -1545,7 +1547,7 @@ fn first_line(
     hits: &Hits,
     paths: Paths,
 ) -> Option<(usize, String)> {
-    let line = hits.first_line?;
+    let line = hits.best_line()?;
     // Paths are hidden before the line is cut, so that no half path stays.
     if let Some(at) = line.checked_sub(doc.first_line) {
         let text = doc.text.split('\n').nth(at)?;
@@ -1959,6 +1961,12 @@ impl<'a> Answer<'a> {
                 2 => write!(out, " ({all} with both words, {some} with one)"),
                 _ => write!(out, " ({all} with all words, {some} with some)"),
             };
+        } else if self.words == 1 && matched > 0 {
+            let all = self.with_all_words();
+            if all < matched {
+                let pieces = matched - all;
+                let _ = write!(out, " ({all} full, {pieces} in pieces)");
+            }
         }
         for without in self.without.iter().filter(|_| matched > 0) {
             let _ = write!(

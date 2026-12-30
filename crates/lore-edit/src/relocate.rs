@@ -18,7 +18,7 @@ use lore_core::index::is_generated;
 use lore_core::labels::same_name;
 use lore_core::privacy::hidden;
 use lore_core::targets::{is_page, may_name, Kind, Lead, Page, Place, Reference, Targets, Tree};
-use lore_core::unfinished::breaks_a_line;
+use lore_core::unfinished::{breaks_a_line, show_call};
 use lore_core::walk::{self, walk};
 use lore_core::{Config, TreePath, CONFIG_FILE};
 
@@ -128,7 +128,8 @@ fn plan_with(
         if record.command != "move" || !names.as_ref().is_ok_and(is_same) {
             return Err(format!(
                 "Finish the {} first: {}",
-                record.command, record.call
+                record.command,
+                show_call(&record.call)
             ));
         }
     }
@@ -1648,7 +1649,7 @@ impl Planner<'_> {
         let is_here = here.is_ok_and(|here| here == self.root);
         let name = |name: &str| {
             in_quotes(&match is_here {
-                true if name.starts_with('-') => format!("./{name}"),
+                true if name.starts_with('-') || name.starts_with('~') => format!("./{name}"),
                 true => name.to_string(),
                 false => self.root.join(name).to_string_lossy().into_owned(),
             })

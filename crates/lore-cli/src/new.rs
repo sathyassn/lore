@@ -14,7 +14,7 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "new",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), new),
 });
 
@@ -47,10 +47,7 @@ struct NewArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<NewArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let as_text = |value: &OsString| {
         let text = value.to_str().map(str::to_string);
         text.ok_or_else(|| failed("an argument is not valid Unicode".to_string()))
@@ -66,7 +63,7 @@ fn parse(args: &[OsString]) -> Result<Parsed<NewArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => write = true,
             (Some("--date"), _) => {
                 let value = take_value("--date", inline, &mut iter).map_err(failed)?;

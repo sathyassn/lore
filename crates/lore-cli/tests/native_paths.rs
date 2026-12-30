@@ -49,18 +49,47 @@ fn non_utf8_path_arguments_are_bad_input_not_a_panic() {
     assert_bad_input(&out, "cannot open tree");
 
     // A config path that does not exist, as a separate and an inline value.
-    let missing: OsString = joined(&base, b"config-\xfe.json").into();
+    let missing_path = joined(&base, b"config-\xfe.json");
+    let shown =
+        lore_core::privacy::show_native_path(lore_core::report::Paths::Revealed, &missing_path);
+    assert!(shown.ends_with("/config-\\xfe.json"), "{shown}");
+    let expected = format!("lore: cannot read {shown}:");
+    let missing: OsString = missing_path.clone().into();
     let out = lore([
         OsString::from("check"),
         base.clone().into(),
         "--config".into(),
         missing.clone(),
     ]);
-    assert_bad_input(&out, "lore: cannot read /");
+    assert_bad_input(&out, &expected);
     let mut inline = OsString::from("--config=");
     inline.push(&missing);
     let out = lore([OsString::from("check"), base.clone().into(), inline]);
-    assert_bad_input(&out, "lore: cannot read /");
+    assert_bad_input(&out, &expected);
+    // When the folder lies inside HOME, only the home prefix becomes `~` and
+    // the non-UTF-8 file name keeps its `\xfe` form.
+    if let Some(parent) = base.parent() {
+        let rel = missing_path.strip_prefix(parent).unwrap();
+        let rel_shown =
+            lore_core::report::TreePath::from_bytes(rel.as_os_str().as_encoded_bytes().to_vec());
+        let home_expected = format!("lore: cannot read ~/{}:", rel_shown.display());
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args([
+                OsString::from("check"),
+                base.clone().into(),
+                "--config".into(),
+                missing.clone(),
+            ])
+            .env("HOME", parent)
+            .output()
+            .expect("run lore");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains(&home_expected),
+            "expected {home_expected} in {stderr}"
+        );
+    }
 
     // Values and flags that must be text are refused with the usage.
     for args in [

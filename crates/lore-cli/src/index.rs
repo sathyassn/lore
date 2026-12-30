@@ -17,12 +17,12 @@ use lore_core::{ArtifactKind, Config, Date, Index, IndexOutcome, Paths};
 use lore_edit::outputs::{is_same_file, write_outputs, FileId, Outputs, ONE_FILE};
 
 use crate::args::{answer, is_symlink_path, kind_of, take_value, Args, ParseError, Parsed};
-use crate::check::open_collection;
+use crate::check::open_shown;
 use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "index",
-    usage: INDEX_USAGE,
+    usage: || INDEX_USAGE.to_string(),
     run: |args| answer(parse_index_args(Args::new(args)), run_index),
 });
 
@@ -74,10 +74,7 @@ struct IndexArgs {
 
 impl ParseError {
     fn index(message: impl Into<String>) -> Self {
-        ParseError {
-            message: message.into(),
-            usage: INDEX_USAGE,
-        }
+        ParseError::with_usage(message, INDEX_USAGE)
     }
 }
 
@@ -94,7 +91,7 @@ fn parse_index_args(mut iter: Args) -> Result<Parsed<IndexArgs>, ParseError> {
         let shown = arg.to_string_lossy();
         let (flag, inline) = iter.split_flag(arg);
         match flag {
-            Some("-h" | "--help") => return Ok(Parsed::Help(INDEX_USAGE)),
+            Some("-h" | "--help") => return Ok(Parsed::Help(INDEX_USAGE.to_string())),
             Some("--as-of") => {
                 let raw = take_value("--as-of", inline, &mut iter).map_err(ParseError::index)?;
                 let text = raw.to_string_lossy();
@@ -417,8 +414,7 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
         .map_err(|stopped| stopped.message())?;
     }
     let mode = resolve_targets(&args)?;
-    let (root, config) =
-        open_collection(&args.root, args.config.as_deref()).map_err(|e| e.to_string())?;
+    let (root, config) = open_shown(&args.root, args.config.as_deref(), args.paths)?;
     let as_of = args.as_of.unwrap_or_else(Date::today_utc);
 
     let canonical_root = fs::canonicalize(&root).map_err(|e| {

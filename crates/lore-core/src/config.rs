@@ -154,16 +154,18 @@ pub enum Form {
     Number,
     Path,
     ListOfWords,
+    ListOfIds,
 }
 
 impl Form {
-    const ALL: [Form; 6] = [
+    const ALL: [Form; 7] = [
         Form::Word,
         Form::Text,
         Form::Date,
         Form::Number,
         Form::Path,
         Form::ListOfWords,
+        Form::ListOfIds,
     ];
 
     /// The form as the settings write it.
@@ -175,6 +177,7 @@ impl Form {
             Form::Number => "number",
             Form::Path => "path",
             Form::ListOfWords => "list of words",
+            Form::ListOfIds => "list of ids",
         }
     }
 }
@@ -1962,7 +1965,7 @@ types:
         );
         assert_eq!(
             error("types: {}\nlabels:\n  due: {form: day}\n"),
-            "3: form is one of: word, text, date, number, path, list of words."
+            "3: form is one of: word, text, date, number, path, list of words, list of ids."
         );
         assert_eq!(
             error("types: {}\ninbox: ../inbox\n"),
@@ -2210,8 +2213,8 @@ types:
     #[test]
     fn a_name_that_may_be_private_is_shown_as_asked() {
         let hide = |_: &str| "hidden".to_string();
-        let error = Config::parse_as("types: {}\nme@example.com: 1\n", &hide).unwrap_err();
-        assert!(!error.message.contains("example.com"), "{error}");
+        let error = Config::parse_as("types: {}\nme@corp.test: 1\n", &hide).unwrap_err();
+        assert!(!error.message.contains("corp.test"), "{error}");
         assert!(error.message.contains("hidden"), "{error}");
     }
 

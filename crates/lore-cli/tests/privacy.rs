@@ -387,7 +387,7 @@ fn allowlists_in_cli_and_config_suppress_expected_matches() {
         &root,
         "lore.yaml",
         format!(
-            "{CONFIG}exclude: ['excluded/**']\nprivacy:\n  allow_emails: ['*@example.com']\n  \
+            "{CONFIG}exclude: ['excluded/**']\nprivacy:\n  allow_emails: ['*@acme-docs.test']\n  \
              allow_private_ips: [10.0.0.0/24]\n  allow_paths: ['fixtures/**']\n"
         ),
     );
@@ -395,7 +395,7 @@ fn allowlists_in_cli_and_config_suppress_expected_matches() {
         &root,
         "README.md",
         doc(
-            "# Networking\n\nAllowed email: docs@example.com\nCLI-allowed email: ops@acme.test\nAllowed CIDR IP: 10.0.0.42\nCLI-allowed IP: 192.168.9.5\n",
+            "# Networking\n\nAllowed email: docs@acme-docs.test\nCLI-allowed email: ops@acme.test\nAllowed CIDR IP: 10.0.0.42\nCLI-allowed IP: 192.168.9.5\n",
         ),
     );
     write(
@@ -596,7 +596,7 @@ fn privacy_scan_fix_rescan_journey() {
         &root,
         "deploy.md",
         doc(&format!(
-            "# Deploy\n\nHost: node.tail0test.ts.net (100.64.5.10 / 192.168.1.20)\nPath: /Users/devuser/work\nToken: {ghp}\nKey: {aws}\nSupport: support@example.com\n"
+            "# Deploy\n\nHost: node.tail0test.ts.net (100.64.5.10 / 192.168.1.20)\nPath: /Users/devuser/work\nToken: {ghp}\nKey: {aws}\nSupport: support@corp.test\n"
         )),
     );
 
@@ -609,7 +609,7 @@ fn privacy_scan_fix_rescan_journey() {
     assert!(!dirty_json_1.stdout.contains(&ghp));
     assert!(!dirty_json_1.stdout.contains(&aws));
     assert!(!dirty_json_1.stdout.contains("devuser"));
-    assert!(!dirty_json_1.stdout.contains("support@example.com"));
+    assert!(!dirty_json_1.stdout.contains("support@corp.test"));
 
     let parsed: serde_json::Value = serde_json::from_str(&dirty_json_1.stdout).unwrap();
     assert_eq!(parsed["schema"], "lore-privacy/v2");
@@ -631,13 +631,13 @@ fn privacy_scan_fix_rescan_journey() {
     write(
         &root,
         "lore.yaml",
-        format!("{CONFIG}privacy: {{allow_emails: [support@example.com]}}\n"),
+        format!("{CONFIG}privacy: {{allow_emails: [support@corp.test]}}\n"),
     );
     write(
         &root,
         "deploy.md",
         doc(
-            "# Deploy\n\nHost: `<tailscale-host>` (`192.0.2.10`)\nPath: `/Users/<name>/work`\nToken: `$GITHUB_TOKEN`\nKey: `$AWS_ACCESS_KEY_ID`\nSupport: support@example.com\n",
+            "# Deploy\n\nHost: `<tailscale-host>` (`192.0.2.10`)\nPath: `/Users/<name>/work`\nToken: `$GITHUB_TOKEN`\nKey: `$AWS_ACCESS_KEY_ID`\nSupport: support@corp.test\n",
         ),
     );
 
@@ -875,10 +875,10 @@ fn privacy_9_without_settings_every_document_is_read() {
 #[test]
 fn privacy_10_the_three_older_settings_stay() {
     let root = TempDir::new("privacy-10");
-    let privacy = "privacy: {allow_emails: ['*@example.com'], allow_private_ips: [10.0.0.0/8], \
+    let privacy = "privacy: {allow_emails: ['*@acme-docs.test'], allow_private_ips: [10.0.0.0/8], \
                    allow_paths: ['samples/**']}\nexclude: ['old/**']\n";
     write(&root, "lore.yaml", format!("{CONFIG}{privacy}"));
-    write(&root, "a.md", "ask docs@example.com on 10.1.2.3\n");
+    write(&root, "a.md", "ask docs@acme-docs.test on 10.1.2.3\n");
     write(&root, "samples/b.md", "ask jo@corp.test\n");
     write(&root, "old/c.md", "ask jo@corp.test\n");
     let left_out = "Not read: 0 files that are not Markdown, 1 document left out by allow_paths, \
@@ -996,17 +996,17 @@ fn check_4_and_privacy_7_private_data_stops_whatever_is_enforced() {
 #[test]
 fn check_stops_on_a_mailto_address_that_is_not_allowed() {
     let root = clean_tree("privacy-mailto");
-    let allow = "privacy: {allow_emails: [docs@example.com]}\n";
+    let allow = "privacy: {allow_emails: [docs@corp.test]}\n";
     write(
         &root,
         "lore.yaml",
         format!("{CONFIG}enforce: list\n{allow}"),
     );
     let page = |address: &str| write(&root, "a.md", doc(&format!("[mail](mailto:{address})\n")));
-    page("docs@example.com");
+    page("docs@corp.test");
     let out = common::check(&root, &[]);
     assert_eq!((out.code, stops(&out.stdout)), (0, vec![]));
-    page("other@example.com");
+    page("other@corp.test");
     let out = common::check(&root, &[]);
     let line = "stops   a.md:11: email (email-address). Remove it, or allow it under privacy in \
                 lore.yaml."
@@ -1486,4 +1486,194 @@ fn non_utf8_privacy_arguments_never_panic() {
             out.stderr
         );
     }
+}
+
+#[test]
+fn privacy_3_common_sample_values_do_not_stop_and_help_lists_them() {
+    let root = TempDir::new("privacy-sample-values");
+    write(&root, "lore.yaml", CONFIG);
+    write(
+        &root,
+        "docs/samples.md",
+        "\
+---
+type: doc
+owner: docs
+status: active
+source: repo
+last_reviewed: 2026-06-01
+---
+# Samples
+
+Paths: /home/<user>/work /home/{user}/repo /home/$USER/docs /home/[REDACTED]/a
+Emails: a@example.com b@sub.example.com c@example.org d@example.net e@example.invalid
+Doc IPs: 192.0.2.1 198.51.100.42 203.0.113.8 2001:db8::1
+",
+    );
+    let clean = lore(["privacy", root.to_str().unwrap()]);
+    assert_eq!(clean.code, 0, "{}{}", clean.stdout, clean.stderr);
+
+    // Real account names under /home/ must still be findings, whatever they are called.
+    for account in ["user", "alice", "runner"] {
+        let account_root = TempDir::new(&format!("privacy-home-{account}"));
+        write(&account_root, "lore.yaml", CONFIG);
+        write(
+            &account_root,
+            "docs/path.md",
+            format!(
+                "---\ntype: doc\nowner: docs\nstatus: active\nsource: repo\nlast_reviewed: 2026-06-01\n---\n# Home\n\nPath: /home/{account}/work\n"
+            ),
+        );
+        let hit = lore(["privacy", account_root.to_str().unwrap()]);
+        assert_eq!(
+            hit.code, 1,
+            "/home/{account} must be a finding: {}{}",
+            hit.stdout, hit.stderr
+        );
+        assert!(
+            hit.stdout.contains("path (linux-home-path)"),
+            "/home/{account}: {}",
+            hit.stdout
+        );
+    }
+
+    // 192.168.1.1 stays a finding and names how to allow it.
+    write(
+        &root,
+        "docs/lan.md",
+        "\
+---
+type: doc
+owner: docs
+status: active
+source: repo
+last_reviewed: 2026-06-01
+---
+# LAN
+
+Sandbox test IP: 192.168.1.1
+",
+    );
+    let lan = lore(["privacy", root.to_str().unwrap()]);
+    assert_eq!(lan.code, 1, "{}{}", lan.stdout, lan.stderr);
+    assert!(
+        lan.stdout
+            .contains("network (rfc1918-ip). Remove it, or allow it under privacy in lore.yaml."),
+        "{}",
+        lan.stdout
+    );
+
+    // `lore privacy --help` prints the single sample list.
+    let help = lore(["privacy", "--help"]);
+    assert_eq!(help.code, 0);
+    for item in [
+        "/home/<user>",
+        "users.noreply.github.com",
+        "[bot]",
+        "192.0.2.0/24",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "2001:db8::/32",
+        "example.com",
+    ] {
+        assert!(
+            help.stdout.contains(item),
+            "missing {item}:\n{}",
+            help.stdout
+        );
+    }
+    for banned in ["/home/user", "/home/alice", "/home/runner"] {
+        assert!(
+            !help.stdout.contains(banned),
+            "should not list real account path {banned} as exempt:\n{}",
+            help.stdout
+        );
+    }
+}
+
+#[test]
+fn privacy_3_github_noreply_exempts_only_placeholders_and_bots_and_masks_real_names() {
+    let root = TempDir::new("privacy-noreply-ok");
+    write(&root, "lore.yaml", CONFIG);
+    write(
+        &root,
+        "docs/ok.md",
+        "\
+---
+type: doc
+owner: docs
+status: active
+source: repo
+last_reviewed: 2026-06-01
+---
+# Bots and placeholders
+
+Placeholders: <id>+<login>@users.noreply.github.com <login>@users.noreply.github.com {id}+{login}@users.noreply.github.com $USER@users.noreply.github.com
+Bots: dependabot[bot]@users.noreply.github.com 12345+name[bot]@users.noreply.github.com name[BOT]@users.noreply.github.com 41898282+github-actions[bot]@users.noreply.github.com
+",
+    );
+    let clean = lore(["privacy", root.to_str().unwrap()]);
+    assert_eq!(clean.code, 0, "{}{}", clean.stdout, clean.stderr);
+
+    // Real accounts (and partial placeholders containing a real account name) stay findings.
+    for (label, addr) in [
+        ("plain", "alice@users.noreply.github.com"),
+        ("id-plus-user", "12345+alice@users.noreply.github.com"),
+        ("login", "login@users.noreply.github.com"),
+        ("partial-placeholder", "<id>+alice@users.noreply.github.com"),
+    ] {
+        let hit_root = TempDir::new(&format!("privacy-noreply-{label}"));
+        write(&hit_root, "lore.yaml", CONFIG);
+        write(
+            &hit_root,
+            "docs/addr.md",
+            format!(
+                "---\ntype: doc\nowner: docs\nstatus: active\nsource: repo\nlast_reviewed: 2026-06-01\n---\n# Account\n\nAuthor: {addr}\n"
+            ),
+        );
+        let out = lore(["privacy", hit_root.to_str().unwrap()]);
+        assert_eq!(
+            out.code, 1,
+            "{addr} must be a finding: {}{}",
+            out.stdout, out.stderr
+        );
+        assert!(
+            out.stdout.contains("email (email-address)"),
+            "{addr}: {}",
+            out.stdout
+        );
+    }
+
+    // Real account noreply address in a file name is a finding AND masked.
+    let name_root = TempDir::new("privacy-noreply-filename");
+    write(&name_root, "lore.yaml", CONFIG);
+    write(
+        &name_root,
+        "docs/12345+realacct@users.noreply.github.com.md",
+        "\
+---
+type: doc
+owner: docs
+status: active
+source: repo
+last_reviewed: 2026-06-01
+---
+# Clean body
+",
+    );
+    let named = lore(["privacy", name_root.to_str().unwrap()]);
+    assert_eq!(named.code, 1, "{}{}", named.stdout, named.stderr);
+    assert!(
+        named
+            .stdout
+            .contains("docs/[hidden].md:1: private data in the file name (email-address)"),
+        "expected masked filename finding:\n{}",
+        named.stdout
+    );
+    assert!(
+        !named.stdout.contains("realacct") && !named.stderr.contains("realacct"),
+        "filename leaked real account:\n{}{}",
+        named.stdout,
+        named.stderr
+    );
 }

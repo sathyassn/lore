@@ -606,3 +606,33 @@ fn g19_a_record_of_codeflow_is_not_replaced() {
     );
     assert!(before == snapshot(&top));
 }
+
+#[test]
+fn replace_1_replaced_document_is_left_out_by_lore_find() {
+    let top = collection("replace-find-journey");
+    let affairs = top.join("affairs");
+    let out = lore_in(&affairs, &[&FILE_IT[..], &["--write"]].concat());
+    assert_eq!((out.code, &*out.stderr), (0, ""));
+    let found = lore_in(
+        &affairs,
+        &["find", "--type", "insurance", "--as-of", "2027-05-01"],
+    );
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        found.stdout.contains("insurance/car-from-2028.md"),
+        "{}",
+        found.stdout
+    );
+    assert!(
+        !found.stdout.contains("insurance/car.md"),
+        "replaced document must be left out:\n{}",
+        found.stdout
+    );
+    assert!(
+        found
+            .stdout
+            .contains("1 replaced document not shown. Show it with --all."),
+        "{}",
+        found.stdout
+    );
+}

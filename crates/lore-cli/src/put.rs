@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use lore_core::config::TypeRule;
 use lore_core::privacy::{hidden, private_kind};
 use lore_core::targets::is_page;
-use lore_core::unfinished::{breaks_a_line, in_quotes};
+use lore_core::unfinished::{breaks_a_line, shell_native_path, show_call};
 use lore_core::{Config, PrivacyCategory, TreePath};
 use lore_edit::new::{self, Wanted};
 use lore_edit::put::{as_argument, left_by, name_of, plan, Paper, Plan, Wish as Filed};
@@ -25,7 +25,7 @@ use crate::set::{
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "put",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args, USAGE), put),
 });
 
@@ -79,7 +79,7 @@ pub struct Filing {
 
 /// Reads the arguments of a put or a replace.
 pub fn parse(args: &[OsString], usage: &'static str) -> Result<Parsed<Filing>, ParseError> {
-    let failed = |message: String| ParseError { message, usage };
+    let failed = |message: String| ParseError::with_usage(message, usage);
     let mut parsed = Filing::default();
     let mut iter = Args::new(args);
     while let Some(arg) = iter.next() {
@@ -89,7 +89,7 @@ pub fn parse(args: &[OsString], usage: &'static str) -> Result<Parsed<Filing>, P
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(usage)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(usage.to_string())),
             (Some("--write"), None) => parsed.write = true,
             (Some(option @ ("--type" | "--name")), _) => {
                 let value = take_value(option, inline, &mut iter).map_err(failed)?;
@@ -487,7 +487,8 @@ fn put_document(args: &Filing, root: &Path, settings: &Config) -> Result<Outcome
             }
             return Err(format!(
                 "Finish the {} first: {}",
-                record.command, record.call
+                record.command,
+                show_call(&record.call)
             ));
         }
     } else {
@@ -615,8 +616,8 @@ fn move_document(
     };
     let plan = relocate::plan(root, settings, &wish, saved.as_ref()).map_err(|cause| {
         // Only lore move has this option, and it finishes this run too.
-        let old = in_quotes(&args.files[0].to_string_lossy());
-        let new = in_quotes(&target.to_string_lossy());
+        let old = shell_native_path(&args.files[0]);
+        let new = shell_native_path(&target);
         cause.replace(
             "add --leave-broken.",
             &format!("run: lore move {old} {new} --leave-broken --write"),

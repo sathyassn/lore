@@ -26,13 +26,13 @@ use crate::set::{
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "replace",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| {
         let parsed = parse(args, USAGE).and_then(|parsed| match parsed {
-            Parsed::Run(args) if args.files.len() < 2 => Err(ParseError {
-                message: "name the old document and the new one, as OLD NEW".to_string(),
-                usage: USAGE,
-            }),
+            Parsed::Run(args) if args.files.len() < 2 => Err(ParseError::with_usage(
+                "name the old document and the new one, as OLD NEW",
+                USAGE,
+            )),
             parsed => Ok(parsed),
         });
         answer(parsed, replace)

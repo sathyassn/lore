@@ -1406,7 +1406,7 @@ fn a_private_value_from_a_document_never_goes_into_the_index() {
         "lore.yaml",
         format!("{CONFIG}privacy: {{allow_paths: ['private/**']}}\n"),
     );
-    let address = format!("jo{}corp.example.org", '@');
+    let address = format!("jo{}corp.test", '@');
     write(
         &root,
         "private/contact.md",
@@ -1446,7 +1446,7 @@ fn a_private_value_from_a_document_never_goes_into_the_index() {
         );
         assert!(!out.stderr.contains(&address), "{extra:?}: {}", out.stderr);
         assert!(
-            !out.stderr.contains("corp.example"),
+            !out.stderr.contains("corp.test"),
             "{extra:?}: {}",
             out.stderr
         );

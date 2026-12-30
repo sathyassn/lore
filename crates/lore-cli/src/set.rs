@@ -23,7 +23,7 @@ use crate::new::too_large;
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "set",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), set),
 });
 
@@ -74,10 +74,7 @@ struct SetArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<SetArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let mut parsed = SetArgs {
         files: Vec::new(),
         wishes: Vec::new(),
@@ -92,7 +89,7 @@ fn parse(args: &[OsString]) -> Result<Parsed<SetArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => parsed.write = true,
             (Some("--rename"), _) => {
                 let value = take_value("--rename", inline, &mut iter).map_err(failed)?;
@@ -250,14 +247,7 @@ fn set(args: SetArgs) -> Result<Outcome, String> {
     );
     if !args.write {
         out += &format!("Would change {count}, 0 other bytes.\n");
-        out += &match &args.preview.save {
-            None => "preview, nothing written yet. Run again with --write.\n".to_string(),
-            Some(file) => format!(
-                "preview saved, no document written yet. To write exactly this, run the same \
-                 call with --preview {} --write in place of --save-preview.\n",
-                file.display()
-            ),
-        };
+        out += &args.preview.what_next_as("no document");
         return Ok(Outcome::done(out, 0));
     }
     let changes: Vec<Replacement> = planned
@@ -618,7 +608,9 @@ impl Judge<'_> {
                 all.join(", ")
             ));
         }
-        if form(name) == Some(Form::ListOfWords) && matches!(wish, Wish::Set(_)) {
+        if matches!(form(name), Some(Form::ListOfWords | Form::ListOfIds))
+            && matches!(wish, Wish::Set(_))
+        {
             return Err(format!(
                 "{name} is a list. Use {name}+= or {name}-= for one entry."
             ));

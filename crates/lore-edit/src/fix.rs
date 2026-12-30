@@ -65,8 +65,9 @@ pub fn plan(root: &Path, settings: &Config, report: &Report, wish: &Wish) -> Res
     };
     let root = root.canonicalize().map_err(unread)?;
     refuse_unfinished(&root)?;
-    let tree = Tree::new(&root, &walk(&root));
-    let links = broken_links(report, &tree, settings);
+    let walked = walk(&root);
+    let tree = Tree::new(&root, &walked);
+    let links = broken_links(report, &tree, &walked, settings);
     let planner = Planner {
         root: &root,
         settings,

@@ -1068,7 +1068,10 @@ fn g21_the_record_of_another_run_stops_the_move() {
         ("move", &["notes/a.md", "notes/b.md"], other),
     ] {
         leave(command, names, call);
-        let message = format!("Finish the {command} first: {call}");
+        let message = format!(
+            "Finish the {command} first: {}",
+            lore_core::unfinished::show_call(call)
+        );
         project.refuses(&[OLD, NEW], &message);
     }
     // A call that Lore itself does not write.

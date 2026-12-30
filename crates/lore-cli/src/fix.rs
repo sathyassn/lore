@@ -3,10 +3,9 @@
 
 use std::path::Path;
 
-use lore_core::privacy::show_native_path;
+use lore_core::unfinished::shell_native_path;
 use lore_core::{Config, Finding, Paths, Report};
 use lore_edit::fix::{plan, Wish};
-use lore_edit::init::in_quotes;
 
 use crate::args::{take_value, Args, PreviewArgs};
 use crate::command::Outcome;
@@ -81,7 +80,7 @@ impl FixArgs {
 
 /// The call that shows the proposals again, for this `PATH` and `--config`.
 pub fn call(start: &Path, config: Option<&Path>) -> String {
-    let show = |path: &Path| in_quotes(&show_native_path(Paths::Revealed, path));
+    let show = shell_native_path;
     let mut call = "lore check".to_string();
     if start != Path::new(".") {
         call += &format!(" {}", show(start));

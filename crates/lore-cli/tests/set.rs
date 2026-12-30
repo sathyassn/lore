@@ -1055,3 +1055,61 @@ fn a_file_or_folder_that_cannot_be_written_stops_all_of_them() {
         assert_eq!(text(&root, "insurance/car.md"), CAR);
     }
 }
+
+#[test]
+fn set_save_preview_masks_home_and_percent_paths_and_quotes_spaces() {
+    let top = common::outside("set-save-preview-mask");
+    let home_dir = top.join("Users/alex-home");
+    let root = home_dir.join("docs");
+    fs::create_dir_all(&root).unwrap();
+    write(&root, "lore.yaml", SETTINGS);
+    write(&root, "insurance/car.md", CAR);
+
+    let preview_space = home_dir.join("set preview.json");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args([
+            "set",
+            "insurance/car.md",
+            "ends=2028-03-31",
+            "--save-preview",
+            preview_space.to_str().unwrap(),
+        ])
+        .current_dir(&root)
+        .env("HOME", &home_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!stdout.contains("alex-home"), "{stdout}");
+    assert!(
+        stdout.ends_with(
+            "preview saved, no document written yet. To write exactly this, run the same call \
+             with --preview ~/'set preview.json' --write in place of --save-preview.\n"
+        ),
+        "{stdout}"
+    );
+
+    let preview_priv = home_dir.join("notes%20jules%40corp.test.json");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args([
+            "set",
+            "insurance/car.md",
+            "ends=2028-03-31",
+            "--save-preview",
+            preview_priv.to_str().unwrap(),
+        ])
+        .current_dir(&root)
+        .env("HOME", &home_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !stdout.contains("alex-home") && !stdout.contains("jules") && !stdout.contains("corp.test"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Put the hidden path in by hand.\n"),
+        "{stdout}"
+    );
+}

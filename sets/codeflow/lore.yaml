@@ -109,7 +109,7 @@ labels:
     form: text
     meaning: The id of the document that has taken the place of this one.
   supersedes:
-    form: list of words
+    form: list of ids
     meaning: The ids of the documents whose place this one has taken, as CodeFlow writes them, such as [ADR-0004].
   architecture_impact:
     form: text
@@ -248,6 +248,7 @@ types:
 
   plan:
     folder: docs/plans
+    also_in: [docs/plan]
     file_name: plain
     purpose: Says what will be done, in which steps and by when.
     differs: A plan looks ahead and can still change; a report says what has happened.

@@ -67,6 +67,10 @@ impl Tree {
         tree
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn repository(&self) -> Option<&Path> {
         self.repository.as_deref()
     }

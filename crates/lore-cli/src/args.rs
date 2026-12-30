@@ -6,69 +6,51 @@ use std::path::{Path, PathBuf};
 
 use lore_edit::preview::Preview;
 
-use crate::command::Outcome;
+use crate::command::{Command, Outcome};
 
-pub const USAGE: &str = "\
-usage: lore check [PATH] [--style] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--hide-paths]
-       lore check --changed FILE... [--style] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--hide-paths]
-       lore check [PATH | --changed FILE...] --fix [--accept FILE:LINE=TARGET]... [--config FILE] [--save-preview FILE | --preview FILE] [--write]
-       lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] [--output PATH] [--manifest FILE] [--check] [--hide-paths]
-       lore find [WORDS...] [--type TYPE]... [--where 'LABEL=WORD']... [--missing LABEL]... [--all] [--limit N] [--folder DIR] [--format text|json] [--hide-paths]
-       lore due [--within TIME] [--all] [--labels] [--as-of YYYY-MM-DD] [--folder DIR] [--format text|json] [--hide-paths]
-       lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]... [--allow-private-ip RULE]... [--hide-paths]
-       lore set FILE... LABEL=VALUE... [--rename OLD=NEW]... [--save-preview FILE | --preview FILE] [--write]
-       lore init [FOLDER] --set NAME [--save-preview FILE | --preview FILE] [--write]
-       lore adopt [PATH]... [--type TYPE] [--all] [--save-preview FILE | --preview FILE] [--write]
-       lore new TYPE TITLE [--date YYYY-MM-DD] [--name NAME] [--save-preview FILE | --preview FILE] [--write]
-       lore move OLD NEW [--leave-broken] [--save-preview FILE | --preview FILE] [--write]
-       lore put FILE... --type TYPE --name NAME [LABEL=VALUE]... [--folder DIR] [--save-preview FILE | --preview FILE] [--write]
-       lore replace OLD NEW... --name NAME [--type TYPE] [LABEL=VALUE]... [--folder DIR] [--save-preview FILE | --preview FILE] [--write]
-
-Checks the labels, links, dates and style of a collection, writes its index as
-Markdown and as lore-manifest/v2 JSON, finds documents, lists the dates that come due,
-searches for private data, changes single labels, makes a folder a collection,
-takes over the documents in it, makes a document, moves one with its links, files a
-paper with a note about it, or names the successor of a document. A collection is a
-folder that holds lore.yaml. These commands take the nearest one upwards: check,
-index and adopt from PATH (default: the current folder); find, due, put and replace
-from --folder (default: the current folder); new from the current folder, set from
-its first FILE, and move from OLD. For check, PATH may also be one document.
-
-check options:
-  --changed FILE...   check only these files, and each document with a link that a deleted one broke.
-                      Lore reads the files as they lie in the folder, not as they are staged in Git;
-                      the hook line of lore init stops when the two differ.
-                      After a symbolic link to a folder, .. goes up from the target of the link;
-                      --changed goes by the text of the path there and can miss a link that a
-                      deleted file broke.
-  --style             list what is wrong with the style, also if lore.yaml does not ask for it: a first
-                      heading that is not the title, a second heading of level 1, a level left out, a
-                      heading with nothing below it, a code block without a language, a section that
-                      the type needs and that is missing. In lore.yaml, checks: {style: list} asks for
-                      it in every run, and with {style: stop} each of these is a fault.
-  --as-of YYYY-MM-DD  the day that review dates are compared with (default: today, UTC)
-  --format text|json  one line for each fault and hint (default), or the lore-report/v2 JSON report
-  --config FILE       use these settings, and take PATH itself as the collection
-  --hide-paths        print path#<sha256-12> instead of file names and link targets
-  --fix               for each link that leads nowhere, show the files with the name in it. Such a
-                      file may still be another document of the same name. Nothing is changed.
-                      Everything else that stops the check has its line too. The exit status is that
-                      of the check, without the links that --accept repairs or would repair.
-  --accept FILE:LINE=TARGET
-                      with --fix: lead the broken link at this place to this file (repeatable).
-                      Lore shows the value to copy, and none if several files fit.
-  --save-preview FILE with --fix: also save what was read and what would be written, as names and
-                      checksums, in a new file
-  --preview FILE      with --fix: stop before the first write if anything differs from it
-  --write             with --fix: change the accepted links, and no others
-
-Each line of a check begins with stops (a fault), would stop (a fault, while
-lore.yaml says enforce: list), listed (a hint) or unread (Lore could not read it).
-
-Run `lore COMMAND --help`, such as `lore find --help`, for the options of the
-other commands.
-
-exit status: 0 nothing stops, or up to date; 1 a fault, private data or an index out of date; 2 wrong call or settings, an output error, or something that could not be read";
+/// Builds the top-level help from each command's own usage block so both help
+/// screens come from one source.
+pub fn top_usage(commands: &[Option<Command>]) -> String {
+    const ORDER: [&str; 12] = [
+        "check", "index", "find", "due", "privacy", "set", "init", "adopt", "new", "move", "put",
+        "replace",
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    for name in ORDER {
+        let Some(command) = commands.iter().flatten().find(|c| c.name == name) else {
+            continue;
+        };
+        let full = (command.usage)();
+        let header = full.split("\n\n").next().unwrap_or(&full);
+        for raw in header.lines() {
+            let trimmed = raw
+                .strip_prefix("usage: ")
+                .or_else(|| raw.strip_prefix("       "))
+                .unwrap_or(raw);
+            if lines.is_empty() {
+                lines.push(format!("usage: {trimmed}"));
+            } else {
+                lines.push(format!("       {trimmed}"));
+            }
+        }
+    }
+    format!(
+        "{}\n\n\
+Checks the labels, links, dates and style of a collection, writes its index as\n\
+Markdown and as lore-manifest/v2 JSON, finds documents, lists the dates that come due,\n\
+searches for private data, changes single labels, makes a folder a collection,\n\
+takes over the documents in it, makes a document, moves one with its links, files a\n\
+paper with a note about it, or names the successor of a document. A collection is a\n\
+folder that holds lore.yaml. These commands take the nearest one upwards: check,\n\
+index and adopt from PATH (default: the current folder); find, due, put and replace\n\
+from --folder (default: the current folder); new from the current folder, set from\n\
+its first FILE, and move from OLD. For check, PATH may also be one document.\n\n\
+Run `lore COMMAND --help`, such as `lore check --help` or `lore find --help`,\n\
+for the options of a command.\n\n\
+exit status: 0 nothing stops, or up to date; 1 a fault, private data or an index out of date; 2 wrong call or settings, an output error, or something that could not be read",
+        lines.join("\n")
+    )
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Format {
@@ -78,20 +60,20 @@ pub enum Format {
 
 /// What the arguments of a command ask for.
 pub enum Parsed<T> {
-    Help(&'static str),
+    Help(String),
     Run(T),
 }
 
 pub struct ParseError {
     pub message: String,
-    pub usage: &'static str,
+    pub usage: String,
 }
 
 impl ParseError {
-    pub fn main(message: impl Into<String>) -> Self {
+    pub fn with_usage(message: impl Into<String>, usage: impl Into<String>) -> Self {
         ParseError {
             message: message.into(),
-            usage: USAGE,
+            usage: usage.into(),
         }
     }
 }
@@ -222,13 +204,29 @@ impl PreviewArgs {
 
     /// The last line of a call without `--write`: how to go on.
     pub fn what_next(&self) -> String {
+        self.what_next_as("nothing else")
+    }
+
+    /// Same as [`what_next`](Self::what_next), naming what stays untouched
+    /// (for example `"no document"` in `lore set`).
+    pub fn what_next_as(&self, untouched: &str) -> String {
         match &self.save {
             None => "preview, nothing written yet. Run again with --write.\n".to_string(),
-            Some(file) => format!(
-                "preview saved, nothing else written yet. To write exactly this, run the same \
-                 call with --preview {} --write in place of --save-preview.\n",
-                file.display()
-            ),
+            Some(file) => {
+                let (shown, hidden) = lore_core::unfinished::show_shell_path(file);
+                if hidden {
+                    format!(
+                        "preview saved, {untouched} written yet. To write exactly this, run the \
+                         same call with --preview {shown} --write in place of --save-preview. \
+                         Put the hidden path in by hand.\n"
+                    )
+                } else {
+                    format!(
+                        "preview saved, {untouched} written yet. To write exactly this, run the \
+                         same call with --preview {shown} --write in place of --save-preview.\n"
+                    )
+                }
+            }
         }
     }
 

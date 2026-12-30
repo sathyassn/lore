@@ -904,7 +904,7 @@ fn first_of_address(target: &str, top_folders: &HashSet<String>) -> Option<Strin
 }
 
 /// What a space becomes in the headings of a site with the setting `rule`.
-fn space_in(config: &Config, rule: Option<&Address>) -> char {
+pub(crate) fn space_in(config: &Config, rule: Option<&Address>) -> char {
     rule.and_then(|rule| rule.heading_space)
         .unwrap_or(config.heading_space)
 }
@@ -913,7 +913,7 @@ fn space_in(config: &Config, rule: Option<&Address>) -> char {
 /// each page and each sign for a space, with the number of headings that share
 /// a name.
 #[derive(Default)]
-struct HeadingNames {
+pub(crate) struct HeadingNames {
     of_page: HashMap<(usize, char), HashMap<String, usize>>,
 }
 
@@ -933,7 +933,13 @@ impl HeadingNames {
 
     /// Whether the page has the target `fragment`, written as in an address of
     /// a site that turns a space into `space`.
-    fn has_anchor(&mut self, page: usize, body: &Body, fragment: &str, space: char) -> bool {
+    pub(crate) fn has_anchor(
+        &mut self,
+        page: usize,
+        body: &Body,
+        fragment: &str,
+        space: char,
+    ) -> bool {
         let fragment = composed(fragment);
         if body.names.contains(&fragment) {
             return true;
@@ -952,7 +958,13 @@ impl HeadingNames {
 
     /// Whether the page has the heading `written`, in its own wording or in the
     /// form of an address.
-    fn has_heading(&mut self, page: usize, body: &Body, written: &str, space: char) -> bool {
+    pub(crate) fn has_heading(
+        &mut self,
+        page: usize,
+        body: &Body,
+        written: &str,
+        space: char,
+    ) -> bool {
         let slug = slugify(written);
         self.has_anchor(page, body, written, space)
             || body.anchors.contains(&slug)

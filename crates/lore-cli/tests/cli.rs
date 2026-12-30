@@ -112,3 +112,59 @@ fn path_defaults_to_the_current_folder() {
     );
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("1 document checked, "));
 }
+
+#[test]
+fn help_comes_from_one_source_and_check_help_shows_only_check() {
+    let top = lore(["--help"]);
+    assert_eq!(top.code, 0);
+    let check_help = lore(["check", "--help"]);
+    assert_eq!(check_help.code, 0);
+    assert!(
+        check_help.stdout.starts_with("usage: lore check"),
+        "{}",
+        check_help.stdout
+    );
+    for other in [
+        "lore index",
+        "lore find",
+        "lore due",
+        "lore privacy",
+        "lore set",
+        "lore adopt",
+        "lore new",
+        "lore move",
+        "lore put",
+        "lore replace",
+    ] {
+        assert!(
+            !check_help.stdout.contains(other),
+            "check --help must not list {other}:\n{}",
+            check_help.stdout
+        );
+    }
+    // Every command's usage header lines appear verbatim in top-level --help.
+    for cmd in [
+        "check", "index", "find", "due", "privacy", "set", "init", "adopt", "new", "move", "put",
+        "replace",
+    ] {
+        let sub = lore([cmd, "--help"]);
+        assert_eq!(sub.code, 0, "{cmd}");
+        let header = sub.stdout.split("\n\n").next().unwrap();
+        for line in header.lines() {
+            let sig = line
+                .strip_prefix("usage: ")
+                .or_else(|| line.strip_prefix("       "))
+                .unwrap_or(line);
+            assert!(
+                top.stdout.contains(sig),
+                "top --help missing `{sig}` from `{cmd} --help`:\n{}",
+                top.stdout
+            );
+        }
+    }
+    assert!(
+        top.stdout.contains("--or-missing") && top.stdout.contains("--as-of"),
+        "{}",
+        top.stdout
+    );
+}

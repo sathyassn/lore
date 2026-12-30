@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use lore_core::config::OLD_CONFIG_FILE;
 use lore_core::folder::cause;
-use lore_core::unfinished::{breaks_a_line, call_of_init};
-use lore_core::{Config, CONFIG_FILE};
+use lore_core::privacy::show_native_path;
+use lore_core::unfinished::{breaks_a_line, call_of_init, show_call};
+use lore_core::{Config, Paths, CONFIG_FILE};
 use lore_edit::init::{self, hook, hook_line, is_codeflow, Content, Hook, Part, Set, SKILL_FILES};
 use lore_edit::record::Record;
 
@@ -16,7 +17,7 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "init",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), run),
 });
 
@@ -52,10 +53,7 @@ struct InitArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let (mut folder, mut set, mut moved, mut write) = (None, None, false, false);
     let mut preview = PreviewArgs::default();
     let mut iter = Args::new(args);
@@ -66,7 +64,7 @@ fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => write = true,
             (Some("--moved"), None) => moved = true,
             (Some("--set"), _) => {
@@ -99,7 +97,7 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
         )
         .map_err(|stopped| stopped.message())?;
     }
-    let given = args.folder.display();
+    let given = show_native_path(Paths::Revealed, &args.folder);
     let root = args
         .folder
         .canonicalize()
@@ -124,13 +122,10 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
     if leads_through_a_link(&args.folder) {
         out += &format!(
             "{given} leads through a symbolic link to {}.\n",
-            root.display()
+            show_native_path(Paths::Revealed, &root)
         );
     }
-    let shown = match root.file_name() {
-        Some(name) => format!("{}/", name.to_string_lossy()),
-        None => root.display().to_string(),
-    };
+    let shown = shown_folder(&root);
     let holds = |name: &str| root.join(name).symlink_metadata().is_ok();
     // The record of a stopped run comes before every other refusal.
     let stopped = if args.moved {
@@ -174,7 +169,7 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
             Some(record) => format!(
                 "This preview does not fit the rest of the unfinished init. Nothing written. \
                  Finish the init first, without --preview: {}",
-                record.call
+                show_call(&record.call)
             ),
         })?;
     }
@@ -222,11 +217,31 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
         let only = if is_codeflow(&root) { " only" } else { "" };
         out += &format!("Would write {what}{only}.\n");
     }
+    if set.name == "codeflow" {
+        out += "With the set codeflow, broken links and label faults are listed, not stopped \
+                (enforce: list); add enforce: block to lore.yaml to stop on them.\n";
+    }
     out += &what_to_do_next(&root, holds(OLD_CONFIG_FILE));
     if !args.write && (!is_finishing || args.preview.save.is_some()) {
         out += &args.preview.what_next();
     }
     Ok(Outcome::done(out, 0))
+}
+
+/// The last folder name of `root`, masked by the same helper as every other
+/// command (so `/home/<user>` or a private folder name prints `[hidden]/`).
+fn shown_folder(root: &Path) -> String {
+    let masked = show_native_path(Paths::Revealed, root);
+    match root.file_name() {
+        Some(_) => {
+            let last = masked
+                .rsplit(['/', '\\'])
+                .find(|part| !part.is_empty())
+                .unwrap_or(&masked);
+            format!("{last}/")
+        }
+        None => masked,
+    }
 }
 
 /// Whether any part of the path is a symbolic link. The person named it, so it
@@ -241,7 +256,13 @@ fn set_of(record: &Record, named: Option<&str>) -> Result<&'static Set, String> 
     let begun = record.names.first().map(String::as_str);
     let is_same = record.command == "init" && (named.is_none() || named == begun);
     let set = begun.and_then(init::set).filter(|_| is_same);
-    set.ok_or_else(|| format!("Finish the {} first: {}", record.command, record.call))
+    set.ok_or_else(|| {
+        format!(
+            "Finish the {} first: {}",
+            record.command,
+            show_call(&record.call)
+        )
+    })
 }
 
 fn named_set(name: Option<&str>) -> Result<&'static Set, String> {
@@ -262,8 +283,18 @@ fn refuse_inside(root: &Path) -> Result<(), String> {
     for folder in root.ancestors() {
         if folder != root && folder.join(CONFIG_FILE).is_file() {
             let top = folder.parent().unwrap_or(folder);
-            let inside = root.strip_prefix(top).unwrap_or(root).display();
-            let other = folder.strip_prefix(top).unwrap_or(folder).display();
+            let masked_root = show_native_path(Paths::Revealed, root);
+            let masked_folder = show_native_path(Paths::Revealed, folder);
+            let masked_top = show_native_path(Paths::Revealed, top);
+            let prefix = if masked_top.ends_with('/') {
+                masked_top
+            } else {
+                format!("{masked_top}/")
+            };
+            let inside = masked_root.strip_prefix(&prefix).unwrap_or(&masked_root);
+            let other = masked_folder
+                .strip_prefix(&prefix)
+                .unwrap_or(&masked_folder);
             return Err(format!(
                 "{inside} lies inside the collection {other}/. Nothing written."
             ));
@@ -349,5 +380,13 @@ mod tests {
                 format!("lore init {shown} --set personal-affairs --write")
             );
         }
+    }
+
+    #[test]
+    fn g35_shown_folder_masks_home_and_private_names() {
+        assert_eq!(shown_folder(Path::new("/home/homeowner42")), "[hidden]/");
+        assert_eq!(shown_folder(Path::new("/Users/homeowner42")), "[hidden]/");
+        assert_eq!(shown_folder(Path::new("/tmp/jo@corp.test")), "[hidden]/");
+        assert_eq!(shown_folder(Path::new("/tmp/notes")), "notes/");
     }
 }

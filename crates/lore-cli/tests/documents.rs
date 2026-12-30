@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use common::{scratch, write};
 use lore_core::documents::{find_collection, find_collection_below, read, Cause, Collection};
+use lore_core::privacy::show_native_path;
 use lore_core::{Config, Date, Paths, TreePath};
 
 const SETTINGS: &str = "\
@@ -97,12 +98,14 @@ fn without_settings_the_next_step_is_named() {
     let home = scratch("documents-none").canonicalize().unwrap();
     write(&home, "notes/a.md", NOTE);
     let notes = home.join("notes");
+    // Lore hides the user name in the path of a home folder, and the scratch
+    // folder may lie in one.
     assert_eq!(
         found(&notes, &home).unwrap_err(),
         format!(
             "no lore.yaml in {} or a folder above it. Make this folder a collection with: lore \
              init",
-            notes.display()
+            show_native_path(Paths::Revealed, &notes)
         )
     );
     let error = found(&home.join("gone"), &home).unwrap_err();
@@ -115,13 +118,13 @@ fn init_3_and_init_4_old_settings_are_named() {
     write(&home, "docs/a/lore.json", "{}");
     // The nearest folder with either file decides, so the documents of an old
     // collection never pass under the settings further up.
+    let old = show_native_path(Paths::Revealed, &home.join("docs/a"));
     for start in ["docs/a", "docs/a/b"] {
         assert_eq!(
             found(&home.join(start), &home).unwrap_err(),
             format!(
-                "{} holds only lore.json. lore.json is not read any more. Write the settings \
-                 into lore.yaml, then remove lore.json.",
-                home.join("docs/a").display()
+                "{old} holds only lore.json. lore.json is not read any more. Write the settings \
+                 into lore.yaml, then remove lore.json."
             )
         );
     }

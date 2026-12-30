@@ -342,7 +342,39 @@ impl<'a> Labelled<'a> {
                     self.fault_of(field, "wrong-form", message, from);
                 }
             },
+            Form::ListOfIds => match &field.items {
+                Some(items) => {
+                    for item in items {
+                        self.id_item(field, item.text.trim(), item.line);
+                    }
+                }
+                None => {
+                    let message =
+                        format!("{key} is not a list of ids. Write it as [ADR-0001, ADR-0002].");
+                    self.fault_of(field, "wrong-form", message, from);
+                }
+            },
             Form::Path => self.paths(field),
+        }
+    }
+
+    /// Checks one identifier of a list, which stands on `line`.
+    fn id_item(&mut self, field: &Field, item: &str, line: usize) {
+        let key = field.key.as_str();
+        let at_line = Field {
+            line,
+            ..field.clone()
+        };
+        let is_id = item.chars().any(char::is_alphanumeric)
+            && item.chars().all(|c| c.is_alphanumeric() || c == '-');
+        if !is_id {
+            let message = format!(
+                "{key}{} is not an id. Use only letters, digits and hyphens.",
+                quoted(item)
+            );
+            let label = self.settings.label(key);
+            let from = label.and_then(|label| self.settings.layer_of_label(label, "form"));
+            self.fault_of(&at_line, "wrong-form", message, from);
         }
     }
 
@@ -835,7 +867,7 @@ types:
             .message
             .iter()
             .map(|part| match part {
-                Part::Text(text) | Part::Path(text) => text.as_str(),
+                Part::Text(text) | Part::Path(text) | Part::Call(text) => text.as_str(),
             })
             .collect();
         let level = match finding.level {

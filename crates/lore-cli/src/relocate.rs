@@ -13,7 +13,7 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "move",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), run),
 });
 
@@ -61,10 +61,7 @@ struct MoveArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<MoveArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let (mut leave_broken, mut write) = (false, false);
     let mut preview = PreviewArgs::default();
     let mut names = Vec::new();
@@ -76,7 +73,7 @@ fn parse(args: &[OsString]) -> Result<Parsed<MoveArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => write = true,
             (Some("--leave-broken"), None) => leave_broken = true,
             _ if iter.is_option(arg) => {

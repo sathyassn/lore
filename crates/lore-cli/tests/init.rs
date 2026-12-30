@@ -466,6 +466,16 @@ fn finishing_call(root: &Path) -> String {
     format!("lore init {folder} --set personal-affairs --write")
 }
 
+/// The finishing call as Lore prints it when `HOME` is `home`.
+fn shown_finishing_call(home: &Path, root: &Path) -> String {
+    let rel = root.strip_prefix(home).unwrap();
+    let folder = format!(
+        "~/{}",
+        lore_core::unfinished::in_quotes(&rel.to_string_lossy())
+    );
+    format!("lore init {folder} --set personal-affairs --write")
+}
+
 /// Puts the record of a stopped init into the collection `root`.
 fn leave_record(root: &Path, writes: &[(&str, bool)]) {
     let of = ("init", &["personal-affairs"][..]);
@@ -519,7 +529,7 @@ fn init_14_a_collection_that_was_moved_can_be_finished() {
     // Another set is refused, with a call that works here.
     let args = [&moved[..], &["--set", "technical-project", "--write"]].concat();
     let out = lore_in(&home, "papers/2026", &args);
-    let call = finishing_call(&home.join("papers/2026"));
+    let call = shown_finishing_call(&home, &home.join("papers/2026"));
     let expected = format!("lore: Finish the init first: {call}\n");
     assert_eq!((out.code, out.stderr), (2, expected));
 
@@ -643,16 +653,13 @@ fn init_1_a_folder_behind_a_link_is_named() {
     fs::create_dir(home.join("real")).unwrap();
     std::os::unix::fs::symlink("../affairs", home.join("real/link")).unwrap();
     let affairs = home.join("affairs");
-    let first = format!(
-        "real/link leads through a symbolic link to {}.",
-        affairs.display()
-    );
+    let first = "real/link leads through a symbolic link to ~/affairs.";
     let link = ["real/link", "--set", "personal-affairs"];
     let write = [&link[..], &["--write"]].concat();
     for args in [&link[..], &write, &link] {
         let out = init(&home, args);
         assert_eq!(out.code, 0, "{}", out.stderr);
-        assert_eq!(out.stdout.lines().next(), Some(&*first), "{args:?}");
+        assert_eq!(out.stdout.lines().next(), Some(first), "{args:?}");
     }
     assert!(affairs.join("lore.yaml").exists());
     let out = init(&home, &AFFAIRS);
@@ -716,7 +723,7 @@ fn g20_and_g21_another_call_waits_for_the_unfinished_one() {
     let home = stopped("init-g21");
     let message = &format!(
         "Finish the init first: {}",
-        finishing_call(&home.join("affairs"))
+        shown_finishing_call(&home, &home.join("affairs"))
     );
     refused(
         &home,
@@ -784,7 +791,7 @@ fn g9_and_g20_after_a_stop_the_old_preview_names_the_way_on() {
         &format!(
             "This preview does not fit the rest of the unfinished init. Nothing written. Finish \
              the init first, without --preview: {}",
-            finishing_call(&home.join("affairs"))
+            shown_finishing_call(&home, &home.join("affairs"))
         ),
     );
     // A preview of the rest can be written.
@@ -811,4 +818,406 @@ fn wrong_calls_are_refused_and_help_is_shown() {
     let out = init(&home, &["--help"]);
     assert_eq!(out.code, 0);
     assert!(out.stdout.starts_with("usage: lore init"));
+}
+
+#[cfg(unix)]
+#[test]
+fn g22_interrupted_init_with_space_in_home_gives_runnable_tilde_command() {
+    let home = outside("init-space-home");
+    let docs = home.join("my notes");
+    let elsewhere = outside("init-space-run-from");
+    fs::create_dir(&docs).unwrap();
+    let setup = init(&home, &["my notes", "--set", "personal-affairs", "--write"]);
+    assert_eq!(setup.code, 0, "{}", setup.stderr);
+    fs::remove_file(docs.join("AGENTS.md")).unwrap();
+    fs::remove_dir_all(docs.join(".claude")).unwrap();
+    fs::remove_dir_all(docs.join(".agents")).unwrap();
+    leave_record(
+        &docs,
+        &[
+            ("lore.yaml", true),
+            ("AGENTS.md", false),
+            (".claude/skills/lore/SKILL.md", false),
+            (".agents/skills/lore/SKILL.md", false),
+        ],
+    );
+
+    // Reading commands show the command with `~/'my notes'` (never `'~/my notes'`
+    // and never `[hidden]`).
+    let check_out = lore_in(&home, "my notes", &["check"]);
+    assert_eq!(
+        check_out.code, 1,
+        "{}{}",
+        check_out.stdout, check_out.stderr
+    );
+    let expected_cmd = "lore init ~/'my notes' --set personal-affairs --write";
+    assert!(
+        check_out.stdout.contains(&format!("Run: {expected_cmd}\n")),
+        "{}",
+        check_out.stdout
+    );
+    assert!(
+        !check_out.stdout.contains("[hidden]") && !check_out.stdout.contains("'~/"),
+        "{}",
+        check_out.stdout
+    );
+    let copied = check_out
+        .stdout
+        .split_once("Run: ")
+        .expect("a Run: command")
+        .1
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(copied, expected_cmd);
+
+    // Running the exact copied command in a shell from another directory with
+    // HOME set to the temporary home folder finishes the interrupted init.
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_lore")).parent().unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let finished = Command::new("sh")
+        .args(["-c", &copied])
+        .current_dir(&*elsewhere)
+        .env("HOME", &*home)
+        .env("PATH", &path)
+        .output()
+        .expect("shell runs copied command");
+    assert_eq!(
+        finished.status.code(),
+        Some(0),
+        "copied command failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&finished.stdout),
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    assert!(!docs.join(RECORD).exists());
+    assert!(docs.join("AGENTS.md").exists());
+    assert!(docs.join(".claude/skills/lore/SKILL.md").exists());
+
+    // When a private path segment cannot be abbreviated with `~`, only that
+    // segment is masked in place and Lore tells the user to fill it in by hand.
+    let other_docs = elsewhere.join("jo@corp.test").join("my notes");
+    fs::create_dir_all(&other_docs).unwrap();
+    write(
+        &other_docs,
+        "lore.yaml",
+        "types:\n  contract: {folder: contracts}\n",
+    );
+    leave_record(&other_docs, &[("lore.yaml", true), ("AGENTS.md", false)]);
+    let masked = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["due"])
+        .current_dir(&other_docs)
+        .env("HOME", &*home)
+        .output()
+        .expect("lore due runs");
+    let stderr = String::from_utf8_lossy(&masked.stderr);
+    assert!(!stderr.contains("jo@corp.test"), "{stderr}");
+    assert!(!stderr.contains("Run: [hidden]\n"), "{stderr}");
+    assert!(
+        stderr.contains("Run: lore init ")
+            && stderr.contains("[hidden]/my notes")
+            && stderr.contains("Put the hidden path in by hand."),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn g22_home_changed_literal_tilde_percent_name_and_special_chars_in_home() {
+    let top = outside("init-edge-cases");
+
+    // 1. HOME changes between the interrupted init and finishing it:
+    //    the record stores the plain path (independent of HOME), so finishing
+    //    still works after HOME changes.
+    if let Some(real_home) = std::env::home_dir() {
+        let probe_call =
+            lore_core::unfinished::call_of_init(&real_home.join("my notes"), "personal-affairs");
+        assert!(
+            !probe_call.contains('~'),
+            "call_of_init must store plain path, never tilde: {probe_call}"
+        );
+    }
+    let home_a = top.join("home a");
+    let home_b = top.join("home b");
+    let docs_a = home_a.join("my notes");
+    fs::create_dir_all(&docs_a).unwrap();
+    fs::create_dir_all(&home_b).unwrap();
+    let set = lore_edit::init::set("personal-affairs").unwrap();
+    let setup_plan = lore_edit::init::plan(&docs_a, set, None).unwrap();
+    let stored_call = {
+        let mut left = 2;
+        let mut goes_on = || {
+            left -= 1;
+            left > 0
+        };
+        let call = lore_core::unfinished::call_of_init(&docs_a, "personal-affairs");
+        assert!(
+            !call.contains('~'),
+            "record call must store plain path, not tilde: {call}"
+        );
+        let _ = setup_plan.write_while(&call, &mut goes_on);
+        call
+    };
+    let raw_record = fs::read_to_string(docs_a.join(RECORD)).unwrap();
+    assert!(
+        !raw_record.contains("~/"),
+        "record on disk must not store tilde path: {raw_record}"
+    );
+    assert!(raw_record.contains(&stored_call), "{raw_record}");
+    // Now finish under a completely different HOME=home_b.
+    let finish = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args([
+            "init",
+            docs_a.to_str().unwrap(),
+            "--set",
+            "personal-affairs",
+            "--write",
+        ])
+        .current_dir(&home_b)
+        .env("HOME", &home_b)
+        .output()
+        .unwrap();
+    assert_eq!(
+        finish.status.code(),
+        Some(0),
+        "finishing after HOME changed failed:\n{}{}",
+        String::from_utf8_lossy(&finish.stdout),
+        String::from_utf8_lossy(&finish.stderr)
+    );
+    assert!(!docs_a.join(RECORD).exists());
+
+    // 2. Folder named `~` inside a collection: copied command quotes `'./~/a.md'`
+    //    and never expands to `$HOME/a.md`.
+    let col = top.join("tilde-col");
+    write(
+        &col,
+        "lore.yaml",
+        "checks: {orphans: off}\ntypes:\n  note: {folder: notes}\n",
+    );
+    write(&col, "~/a.md", "---\ntype: note\n---\n\n# Tilde\n");
+    write(&col, "notes/keep.md", "---\ntype: note\n---\n\n# Keep\n");
+    let rec = record(
+        &col,
+        ("move", &["~/a.md", "notes/b.md"]),
+        "lore move './~/a.md' notes/b.md --write",
+        &[],
+    );
+    write(&col, RECORD, rec.to_string());
+    let chk = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["check"])
+        .current_dir(&col)
+        .env("HOME", &home_a)
+        .output()
+        .unwrap();
+    let chk_out = String::from_utf8_lossy(&chk.stdout);
+    assert!(
+        chk_out.contains("Run: lore move './~/a.md' notes/b.md --write\n"),
+        "literal tilde folder must stay quoted as './~/a.md':\n{chk_out}"
+    );
+    // Also if an older record stored `'~/a.md'`, display still outputs `'./~/a.md'`.
+    let rec_bare = record(
+        &col,
+        ("move", &["~/a.md", "notes/b.md"]),
+        "lore move '~/a.md' notes/b.md --write",
+        &[],
+    );
+    write(&col, RECORD, rec_bare.to_string());
+    let chk2 = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["check"])
+        .current_dir(&col)
+        .env("HOME", &home_a)
+        .output()
+        .unwrap();
+    let chk2_out = String::from_utf8_lossy(&chk2.stdout);
+    assert!(
+        chk2_out.contains("Run: lore move './~/a.md' notes/b.md --write\n"),
+        "bare '~/a.md' from documents must display as './~/a.md':\n{chk2_out}"
+    );
+
+    // 3. Percent-encoded private name is masked in both text and JSON reports.
+    let pct_from = "notes/%6a%6f%40corp.test.md";
+    write(&col, pct_from, "---\ntype: note\n---\n\n# Pct\n");
+    let pct_rec = record(
+        &col,
+        ("move", &[pct_from, "notes/b.md"]),
+        "lore move 'notes/%6a%6f%40corp.test.md' notes/b.md --write",
+        &[],
+    );
+    write(&col, RECORD, pct_rec.to_string());
+    for extra in [&[][..], &["--format", "json"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args(["check"])
+            .args(extra)
+            .current_dir(&col)
+            .env("HOME", &home_a)
+            .output()
+            .unwrap();
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !combined.contains("%6a") && !combined.contains("corp.test"),
+            "percent-encoded private name leaked ({extra:?}):\n{combined}"
+        );
+        assert!(
+            combined.contains(
+                "lore move 'notes/[hidden].md' notes/b.md --write. Put the hidden path in by hand."
+            ),
+            "missing in-place mask or hint ({extra:?}):\n{combined}"
+        );
+    }
+
+    // 4. HOME itself has a space, and the collection folder has a space, single
+    //    quote, dollar sign, leading dash, and a non-ASCII letter.
+    let tricky_name = "-a 'b' $c café";
+    let tricky = home_a.join(tricky_name);
+    fs::create_dir_all(&tricky).unwrap();
+    let setup_t = init(
+        &home_a,
+        &["--set", "personal-affairs", "--write", "--", tricky_name],
+    );
+    // `lore init` accepts `--` or `./` for a leading dash; use `./-a 'b' $c café`.
+    let rel_tricky = format!("./{tricky_name}");
+    if setup_t.code != 0 {
+        let setup_t2 = init(
+            &home_a,
+            &[&rel_tricky, "--set", "personal-affairs", "--write"],
+        );
+        assert_eq!(setup_t2.code, 0, "{}", setup_t2.stderr);
+    }
+    fs::remove_file(tricky.join("AGENTS.md")).unwrap();
+    fs::remove_dir_all(tricky.join(".claude")).unwrap();
+    fs::remove_dir_all(tricky.join(".agents")).unwrap();
+    leave_record(
+        &tricky,
+        &[
+            ("lore.yaml", true),
+            ("AGENTS.md", false),
+            (".claude/skills/lore/SKILL.md", false),
+            (".agents/skills/lore/SKILL.md", false),
+        ],
+    );
+    let check_t = lore_in(&home_a, tricky_name, &["check"]);
+    assert_eq!(check_t.code, 1, "{}{}", check_t.stdout, check_t.stderr);
+    let copied_t = check_t
+        .stdout
+        .split_once("Run: ")
+        .expect("Run: line")
+        .1
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        copied_t,
+        "lore init ~/'-a '\\''b'\\'' $c café' --set personal-affairs --write"
+    );
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_lore")).parent().unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run_t = Command::new("sh")
+        .args(["-c", &copied_t])
+        .current_dir(&home_b)
+        .env("HOME", &home_a)
+        .env("c", "EXPANDED_BUG")
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        run_t.status.code(),
+        Some(0),
+        "copied tricky command failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_t.stdout),
+        String::from_utf8_lossy(&run_t.stderr)
+    );
+    assert!(!tricky.join(RECORD).exists());
+    assert!(tricky.join("AGENTS.md").exists());
+}
+
+#[test]
+fn init_9_codeflow_set_notes_enforce_list_and_how_to_block() {
+    let home = home("init-codeflow-enforce");
+    write(&home, "project/.git/config", "");
+    write(&home, "project/.codeflow/project.toml", "");
+    let line = "With the set codeflow, broken links and label faults are listed, not stopped \
+                (enforce: list); add enforce: block to lore.yaml to stop on them.";
+    let preview = init(&home, &["project", "--set", "codeflow"]);
+    assert_eq!(preview.code, 0, "{}", preview.stderr);
+    has_line(&preview, line);
+    let written = init(&home, &["project", "--set", "codeflow", "--write"]);
+    assert_eq!(written.code, 0, "{}", written.stderr);
+    has_line(&written, line);
+}
+
+#[test]
+fn save_preview_masks_home_and_percent_paths_and_quotes_spaces() {
+    let top = outside("init-save-preview-mask");
+    let home_dir = top.join("Users/alex-home");
+    let project = home_dir.join("project");
+    fs::create_dir_all(&project).unwrap();
+    write(&home_dir, "project/.git/config", "");
+
+    // 1. Absolute path under current user's HOME with spaces: prints `~/'...'`
+    // and never reveals the home account name.
+    let preview_space = home_dir.join("lore preview.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args([
+            "init",
+            "--set",
+            "codeflow",
+            "--save-preview",
+            preview_space.to_str().unwrap(),
+        ])
+        .current_dir(&project)
+        .env("HOME", &home_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !stdout.contains("alex-home"),
+        "home account leaked in preview line:\n{stdout}"
+    );
+    assert!(
+        stdout.ends_with(
+            "preview saved, nothing else written yet. To write exactly this, run the same call \
+             with --preview ~/'lore preview.json' --write in place of --save-preview.\n"
+        ),
+        "{stdout}"
+    );
+
+    // 2. Percent-encoded private value inside the preview file name is masked
+    // and instructs the user to fill the hidden path in by hand.
+    let preview_priv = home_dir.join("notes%20jules%40corp.test.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args([
+            "init",
+            "--set",
+            "codeflow",
+            "--save-preview",
+            preview_priv.to_str().unwrap(),
+        ])
+        .current_dir(&project)
+        .env("HOME", &home_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !stdout.contains("alex-home") && !stdout.contains("jules") && !stdout.contains("corp.test"),
+        "private value leaked in preview line:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Put the hidden path in by hand.\n"),
+        "{stdout}"
+    );
 }

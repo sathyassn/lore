@@ -337,7 +337,9 @@ fn g22_nothing_of_a_record_that_does_not_fit_is_repeated() {
     ] {
         write(&docs, RECORD, good.to_string());
         let out = lore_in(&docs, call_of("due"));
-        let line = format!("Run: {}\n", good["call"].as_str().unwrap());
+        let shown = lore_core::unfinished::show_call(good["call"].as_str().unwrap());
+        assert!(!shown.contains("[hidden]"), "{shown}");
+        let line = format!("Run: {shown}\n");
         assert!(out.stderr.ends_with(&line), "{}", out.stderr);
     }
 }
@@ -366,7 +368,9 @@ fn g22_the_command_that_a_record_of_init_leads_to_works() {
             named = said[command..].trim_end().to_string();
         }
         if is_known {
-            assert_eq!(named, call);
+            let expected = lore_core::unfinished::show_call(&call);
+            assert!(!expected.contains("[hidden]"), "{expected}");
+            assert_eq!(named, expected);
             // The path in it may be in quotes.
             let out = lore_in(&docs, &["init", ".", "--set", set, "--write"]);
             assert_eq!(out.code, 0, "{}", out.stderr);
@@ -831,6 +835,112 @@ fn g37_paths_with_a_drive_letter_are_refused() {
     }
 }
 
+#[test]
+fn every_command_hides_home_name_on_missing_collection() {
+    let secret_user = "secretaccount99";
+    let missing = format!("/home/{secret_user}/lore-does-not-exist-dir");
+    let missing_file = format!("{missing}/a.md");
+    let missing_pdf = format!("{missing}/scan.pdf");
+    let missing_new = format!("{missing}/b.md");
+
+    // Part 1: every path-taking command hides `/home/<user>` via the same helper.
+    let path_calls: &[(&str, Vec<&str>)] = &[
+        ("check", vec!["check", &missing]),
+        ("find", vec!["find", "--folder", &missing, "hello"]),
+        ("due", vec!["due", "--folder", &missing]),
+        ("index", vec!["index", &missing]),
+        ("adopt", vec!["adopt", &missing]),
+        ("set", vec!["set", &missing_file, "title=Hello"]),
+        ("move", vec!["move", &missing_file, &missing_new]),
+        (
+            "put",
+            vec![
+                "put",
+                &missing_pdf,
+                "--type",
+                "note",
+                "--name",
+                "s",
+                "--folder",
+                &missing,
+            ],
+        ),
+        (
+            "replace",
+            vec!["replace", &missing_file, &missing_new, "--folder", &missing],
+        ),
+        ("init", vec!["init", &missing, "--set", "codeflow"]),
+        ("privacy", vec!["privacy", &missing]),
+    ];
+    for (name, args) in path_calls {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !combined.contains(secret_user),
+            "{name} leaked home user name: {combined}"
+        );
+        if *name != "move" {
+            assert!(
+                combined.contains("/home/[hidden]/"),
+                "{name} did not hide home user name consistently: {combined}"
+            );
+        }
+    }
+
+    // Part 2: every collection-searching command (including `new`) hides private
+    // path segments in its missing-lore.yaml error via the same helper.
+    let top = common::scratch("hide-collection-err");
+    let secret_segment = "jo@corp.test";
+    let empty = top.join(secret_segment).join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    write(&empty, "a.md", "# A\n");
+    write(&empty, "b.md", "# B\n");
+    write(&empty, "scan.pdf", "%PDF");
+
+    let missing_yaml_calls: &[(&str, &[&str])] = &[
+        ("check", &["check"]),
+        ("find", &["find", "hello"]),
+        ("due", &["due"]),
+        ("index", &["index"]),
+        ("adopt", &["adopt"]),
+        ("new", &["new", "note", "Hello"]),
+        ("set", &["set", "a.md", "title=Hello"]),
+        ("move", &["move", "a.md", "c.md"]),
+        ("put", &["put", "scan.pdf", "--type", "note", "--name", "s"]),
+        ("replace", &["replace", "a.md", "b.md"]),
+    ];
+    for (name, args) in missing_yaml_calls {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
+            .args(*args)
+            .current_dir(&empty)
+            .env("HOME", &top)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !combined.contains(secret_segment),
+            "{name} leaked private path segment: {combined}"
+        );
+        assert!(
+            combined.contains("[hidden]") && combined.contains("no lore.yaml in "),
+            "{name} did not format missing lore.yaml consistently: {combined}"
+        );
+    }
+}
+
 /// On Windows in Lore 0.1.0, every writing command other than `lore new` is
 /// refused as its very first step before anything on disk changes, while
 /// reading, checking, and creating new documents work.
@@ -957,4 +1067,48 @@ fn windows_writing_commands_refuse_before_touching_disk() {
         missing_out.stderr
     );
     assert!(!missing_docs.join("notes").exists());
+}
+
+#[test]
+fn init_masks_last_folder_name_when_already_a_collection_and_when_inside_one() {
+    let top = common::scratch("init-hide-home");
+    let secret_folder = "homeowner42@corp.test";
+    let col = top.join(secret_folder);
+    let sub = col.join("notes");
+    fs::create_dir_all(&sub).unwrap();
+    write(&col, "lore.yaml", SETTINGS);
+
+    // 1. Running `lore init` on a collection whose last folder name is private.
+    let already = lore_in(&col, &["init", "--set", "personal-project"]);
+    assert_eq!(already.code, 0, "{}{}", already.stdout, already.stderr);
+    assert!(
+        !already.stdout.contains(secret_folder) && !already.stderr.contains(secret_folder),
+        "lore init leaked private folder name: {}{}",
+        already.stdout,
+        already.stderr
+    );
+    assert!(
+        already
+            .stdout
+            .contains("[hidden]/ is already a collection. Nothing to do."),
+        "unexpected already-a-collection message: {}",
+        already.stdout
+    );
+
+    // 2. Running `lore init` in a subfolder of that collection.
+    let inside = lore_in(&sub, &["init", "--set", "personal-project"]);
+    assert_eq!(inside.code, 2, "{}{}", inside.stdout, inside.stderr);
+    assert!(
+        !inside.stdout.contains(secret_folder) && !inside.stderr.contains(secret_folder),
+        "lore init leaked private folder name in inside-collection error: {}{}",
+        inside.stdout,
+        inside.stderr
+    );
+    assert!(
+        inside
+            .stderr
+            .contains("[hidden]/notes lies inside the collection [hidden]/."),
+        "unexpected inside-collection message: {}",
+        inside.stderr
+    );
 }

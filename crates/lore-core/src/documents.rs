@@ -19,8 +19,8 @@ use crate::links::{
     check_links, file_name, ids_of, label_with_id, strip_extension, Between, Resolver,
 };
 use crate::markdown::{self, Body};
-use crate::privacy::{self, is_markdown_path, PrivacyOptions};
-use crate::report::{Check, Fact, Finding, Report, TreePath};
+use crate::privacy::{self, is_markdown_path, show_native_path, PrivacyOptions};
+use crate::report::{Check, Fact, Finding, Paths, Report, TreePath};
 use crate::style::{check_style, Styled};
 use crate::words::name_letters;
 use crate::{unfinished, walk, InputError};
@@ -154,19 +154,30 @@ impl Cause {
 /// settings file of earlier versions is an error. The search ends at the home
 /// folder, or at the top of the disk when `start` lies outside it.
 /// [`Config::load_from_collection`] reads the settings of the folder.
+/// Paths in errors hide home user names in the same way across all commands.
 pub fn find_collection(start: &Path) -> Result<PathBuf, InputError> {
-    find_collection_below(start, std::env::home_dir().as_deref())
+    find_collection_shown(start, Paths::Revealed)
+}
+
+/// [`find_collection`], formatting paths in errors according to `paths`.
+pub fn find_collection_shown(start: &Path, paths: Paths) -> Result<PathBuf, InputError> {
+    find_collection_below_shown(start, std::env::home_dir().as_deref(), paths)
 }
 
 /// [`find_collection`], with `home` as the home folder.
 pub fn find_collection_below(start: &Path, home: Option<&Path>) -> Result<PathBuf, InputError> {
-    let start = fs::canonicalize(start).map_err(|e| {
-        InputError(format!(
-            "cannot open {}: {}",
-            start.display(),
-            cause(e.kind())
-        ))
-    })?;
+    find_collection_below_shown(start, home, Paths::Revealed)
+}
+
+/// [`find_collection_below`], formatting paths in errors according to `paths`.
+pub fn find_collection_below_shown(
+    start: &Path,
+    home: Option<&Path>,
+    paths: Paths,
+) -> Result<PathBuf, InputError> {
+    let show = |path: &Path| show_native_path(paths, path);
+    let start = fs::canonicalize(start)
+        .map_err(|e| InputError(format!("cannot open {}: {}", show(start), cause(e.kind()))))?;
     let start = if start.is_dir() {
         start.as_path()
     } else {
@@ -178,7 +189,7 @@ pub fn find_collection_below(start: &Path, home: Option<&Path>) -> Result<PathBu
         if disk_of(folder) != disk {
             break;
         }
-        refuse_old_settings(folder, &folder.display().to_string())?;
+        refuse_old_settings(folder, &show(folder))?;
         if holds(folder, CONFIG_FILE) {
             return Ok(folder.to_path_buf());
         }
@@ -189,7 +200,7 @@ pub fn find_collection_below(start: &Path, home: Option<&Path>) -> Result<PathBu
     Err(InputError(format!(
         "no {CONFIG_FILE} in {} or a folder above it. Make this folder a collection with: lore \
          init",
-        start.display()
+        show(start)
     )))
 }
 
@@ -442,6 +453,20 @@ impl Page {
             first_line: self.first_line,
         }
     }
+}
+
+/// Reads the Markdown body of one walked file through the collection's guarded
+/// reader. Returns `None` if the file was exchanged, is unreadable, is not
+/// valid UTF-8, exceeds `max_file_bytes`, or is a generated index.
+pub(crate) fn read_body(
+    tree: &walk::Tree,
+    file: &walk::File,
+    settings: &Config,
+) -> Option<markdown::Body> {
+    read_page(tree, file, settings, false)
+        .ok()
+        .flatten()
+        .map(|page| page.body)
 }
 
 /// Reads one Markdown file, or nothing if it is an index that Lore wrote. A

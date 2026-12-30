@@ -989,3 +989,157 @@ fn put_second_try_strips_access_list_on_copy_when_source_is_unreadable() {
         );
     }
 }
+
+#[test]
+fn put_1_filed_paper_is_found_by_lore_find() {
+    let top = collection("put-find-journey");
+    let affairs = top.join("affairs");
+    let args = [
+        &CAR[..],
+        &LABELS,
+        &["title=Car insurance", "tags+=car", "--write"],
+    ]
+    .concat();
+    let put = lore_in(&affairs, &args);
+    assert_eq!((put.code, &*put.stderr), (0, ""));
+    let check = lore_in(&affairs, &["check", "--as-of", "2027-05-01"]);
+    assert_eq!(check.code, 0, "{}", check.stdout);
+    let found = lore_in(
+        &affairs,
+        &[
+            "find",
+            "--type",
+            "insurance",
+            "Car",
+            "--as-of",
+            "2027-05-01",
+        ],
+    );
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        found.stdout.contains("insurance/car.md"),
+        "lore find did not name filed paper:\n{}",
+        found.stdout
+    );
+}
+
+/// Unix only: invokes POSIX `sh` with `:`-separated `PATH`.
+#[cfg(unix)]
+#[test]
+fn g22_stopped_put_with_tilde_name_finishes_from_shown_command() {
+    let top = collection("put-tilde-name");
+    let affairs = top.join("affairs");
+    let args = [
+        &[
+            "put",
+            "inbox/scan-0412.pdf",
+            "--type",
+            "insurance",
+            "--name",
+            "~draft",
+        ][..],
+        &LABELS,
+    ]
+    .concat();
+    let names: Vec<String> = args[1..].iter().map(|name| name.to_string()).collect();
+    let call = lore_core::unfinished::call_of_filing("put", &names, None);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let writes = [
+        ("insurance/draft.pdf", false),
+        ("insurance/draft.md", false),
+        ("inbox/scan-0412.pdf", false),
+    ];
+    write(&affairs, "insurance/draft.pdf", b"%PDF \xff scan");
+    let mut record = common::record(&affairs, ("put", &refs), &call, &writes);
+    for write in record["writes"].as_array_mut().unwrap() {
+        write["sha256"] = serde_json::json!(checksum_of_the_scan());
+    }
+    if let Some((device, file)) = lore_edit::outputs::file_id(&affairs.join("insurance/draft.pdf"))
+    {
+        record["writes"][0]["device"] = serde_json::json!(device);
+        record["writes"][0]["file"] = serde_json::json!(file);
+    }
+    write(&affairs, RECORD, record.to_string());
+
+    let check = lore_in(&affairs, &["check"]);
+    assert_eq!(check.code, 1, "{}{}", check.stdout, check.stderr);
+    let shown = check
+        .stdout
+        .split_once("Run: ")
+        .expect("Run: line")
+        .1
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        shown.contains("--name '~draft'") && !shown.contains("./~draft"),
+        "non-path --name must keep '~draft', got: {shown}"
+    );
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_lore")).parent().unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let finished = Command::new("sh")
+        .args(["-c", &shown])
+        .current_dir(&affairs)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        finished.status.code(),
+        Some(0),
+        "running shown put command failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&finished.stdout),
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    assert!(!affairs.join("inbox/scan-0412.pdf").exists());
+    assert!(affairs.join("insurance/draft.pdf").exists());
+    assert!(affairs.join("insurance/draft.md").exists());
+    assert!(!affairs.join(RECORD).exists());
+}
+
+#[test]
+fn g22_stopped_put_masks_label_with_slash_and_percent_encoded_name() {
+    let top = collection("put-label-pct");
+    let affairs = top.join("affairs");
+    let args = [
+        &CAR[..],
+        &LABELS,
+        &["note=refs/jo@corp.test/%6a%6f%40corp.test"],
+    ]
+    .concat();
+    let names: Vec<String> = args[1..].iter().map(|name| name.to_string()).collect();
+    let call = lore_core::unfinished::call_of_filing("put", &names, None);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let writes = [
+        ("insurance/car.pdf", false),
+        ("insurance/car.md", false),
+        ("inbox/scan-0412.pdf", false),
+    ];
+    write(&affairs, "insurance/car.pdf", b"%PDF \xff scan");
+    let mut record = common::record(&affairs, ("put", &refs), &call, &writes);
+    for write in record["writes"].as_array_mut().unwrap() {
+        write["sha256"] = serde_json::json!(checksum_of_the_scan());
+    }
+    write(&affairs, RECORD, record.to_string());
+
+    for extra in [&[][..], &["--format", "json"][..]] {
+        let mut check_args = vec!["check"];
+        check_args.extend_from_slice(extra);
+        let out = lore_in(&affairs, &check_args);
+        let combined = format!("{}{}", out.stdout, out.stderr);
+        assert!(
+            !combined.contains("%6a") && !combined.contains("corp.test"),
+            "percent-encoded private label leaked ({extra:?}):\n{combined}"
+        );
+        assert!(
+            combined.contains("'note=refs/[hidden]/[hidden]'")
+                && combined.contains("Put the hidden path in by hand."),
+            "missing masked label or hint ({extra:?}):\n{combined}"
+        );
+    }
+}

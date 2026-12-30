@@ -17,6 +17,8 @@ without_labels:
   - decisions/template.md
   # A count made once, kept as it was written.
   - count-of-reports.md
+  # How release archives are built and checked.
+  - release.md
 
 privacy:
   # The address block 100.64.0.0/10 is public (RFC 6598). capabilities.md names it.

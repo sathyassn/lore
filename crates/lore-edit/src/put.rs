@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 
 use lore_core::frontmatter::{self, FieldValue, Split};
 use lore_core::targets::{is_page, Kind, Lead, Page, Place, Reference, Targets, Tree};
-use lore_core::unfinished::call_of_filing;
+use lore_core::unfinished::{call_of_filing, show_call};
 use lore_core::walk::{self, walk};
 use lore_core::{Config, CONFIG_FILE};
 
@@ -141,7 +141,8 @@ pub fn left_by(root: &Path, command: &str, names: &[String]) -> Result<Option<Re
     match Record::read(root)? {
         Some(record) if record.command != command || record.names != names => Err(format!(
             "Finish the {} first: {}",
-            record.command, record.call
+            record.command,
+            show_call(&record.call)
         )),
         found => Ok(found),
     }

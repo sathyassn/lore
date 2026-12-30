@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
-use args::USAGE;
+use args::top_usage;
 use command::{Command, Outcome};
 
 /// Every command. A file whose command is not built holds `None`, and its name
@@ -46,23 +46,24 @@ const COMMANDS: [Option<Command>; 12] = [
 /// value must be text.
 fn run(args: &[OsString]) -> Outcome {
     let Some((first, rest)) = args.split_first() else {
-        return Outcome::failed(&format!("missing command\n\n{USAGE}"));
+        return Outcome::failed(&format!("missing command\n\n{}", top_usage(&COMMANDS)));
     };
     let name = first.to_str();
     if let Some(command) = COMMANDS.iter().flatten().find(|c| name == Some(c.name)) {
         return match rest.first().and_then(|arg| arg.to_str()) {
-            Some("-h" | "--help") => Outcome::done(format!("{}\n", command.usage), 0),
+            Some("-h" | "--help") => Outcome::done(format!("{}\n", (command.usage)()), 0),
             _ => (command.run)(rest),
         };
     }
     match name {
-        Some("-h" | "--help" | "help") => Outcome::done(format!("{USAGE}\n"), 0),
+        Some("-h" | "--help" | "help") => Outcome::done(format!("{}\n", top_usage(&COMMANDS)), 0),
         Some("-V" | "--version") => {
             Outcome::done(concat!("lore ", env!("CARGO_PKG_VERSION"), "\n").into(), 0)
         }
         _ => Outcome::failed(&format!(
-            "unknown command `{}`\n\n{USAGE}",
-            first.to_string_lossy()
+            "unknown command `{}`\n\n{}",
+            first.to_string_lossy(),
+            top_usage(&COMMANDS)
         )),
     }
 }
