@@ -2529,21 +2529,38 @@ mod tests {
             list(&["-N"]);
         }
         let message = written.unwrap_err();
+        let rest = message
+            .strip_prefix("notes/Plan.pdf has an access list that forbids to move it. ")
+            .unwrap_or_else(|| panic!("{message}"));
+        let is_copy = rest.starts_with("Its copy ");
+        let is_copies = rest.starts_with("Its copies ");
         assert!(
-            message.starts_with(
-                "notes/Plan.pdf has an access list that forbids to move it. Its copies "
-            ),
+            (is_copy || is_copies) && rest.contains("Nothing written."),
             "{message}"
         );
-        for name in files.keys().filter(|name| is_temporary(file_of(name))) {
-            assert!(message.contains(name), "{name}: {message}");
+        let temps: Vec<_> = files
+            .keys()
+            .filter(|name| is_temporary(file_of(name)))
+            .collect();
+        assert!(
+            if is_copy {
+                temps.len() == 1
+            } else {
+                temps.len() >= 2
+            },
+            "{temps:?}: {message}"
+        );
+        for name in &temps {
+            assert!(message.contains(name.as_str()), "{name}: {message}");
             let unlocked = std::process::Command::new("/bin/chmod")
                 .arg("-N")
                 .arg(scratch.0.join(name))
                 .status();
             assert!(unlocked.unwrap().success());
         }
-        for (name, text) in Scratch::new().files() {
+        let before = Scratch::new().files();
+        assert_eq!(files.len(), before.len() + temps.len());
+        for (name, text) in before {
             assert_eq!(files.get(&name), Some(&text), "{name}");
         }
     }
