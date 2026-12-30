@@ -23,8 +23,8 @@ Every document needs `type`, `title` and `date`. `tags`, `resource` and
 
 - A decision, a guide or a reference holds while it is `stable`. A decision
   against something, such as "No phone app", is `stable` too.
-- A decision has the headings Context, Decision and Consequences. No command checks
-  that yet.
+- A decision has the headings Context, Decision and Consequences. `lore check --style`
+  (or `checks: {style: list}` or `{style: stop}` in `lore.yaml`) checks that.
 - A guide without `last_reviewed` has no recorded check. Somebody may still have
   checked it.
 - New guides go into `guides/`. The settings file also names `runbooks/` as an older

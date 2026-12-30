@@ -42,11 +42,11 @@ This is the scope of release 0.1.0, planned for 6 January 2027. The table in
   carries its labels.
 - **One settings file for each folder of documents,** `lore.yaml`. It names the
   types of documents and the labels each type needs. Ready sets exist for a
-  technical project, a personal project and personal affairs; one for CodeFlow is
-  planned.
+  technical project, a personal project, personal affairs and a CodeFlow project.
 - **Changes only after a preview.** A command that changes documents first shows
-  what it would do. One exception: `index --output` and `--manifest` write their
-  generated files without a preview.
+  what it would do. One exception: `lore index` writes its generated files
+  (`index.md` by default, or the paths given with `--output` and `--manifest`)
+  without a preview unless `--format` (without output paths) or `--check` is given.
 - **Systems:** macOS and Linux. Windows is planned for 0.1.0 and comes later if it
   is not proven by then.
 
@@ -64,5 +64,6 @@ This is the scope of release 0.1.0, planned for 6 January 2027. The table in
 - **Lore never writes the records of CodeFlow,** its specifications, epics and
   tasks. It only reads them.
 - **Lore has no undo command.** A command that changes documents shows the change
-  first, except `index --output` and `--manifest`, which write their generated
-  files at once. The user saves the earlier state, for example in Git.
+  first, except `lore index`, which writes its generated files at once unless
+  `--format` (without output paths) or `--check` is given. The user saves the
+  earlier state, for example in Git.

@@ -18,10 +18,13 @@ Any other set can be named the same way. Then you write only what is different, 
 [its page](codeflow/README.md#three-layers) shows how. The rest of this page is about the
 first three sets.
 
-**What works today.** `lore init` puts a set into a folder, and `lore new` makes a
-document. `lore check` checks the labels of the documents, the names and folders of
-their files, and the links. `lore find` answers questions about the documents, and
-`lore due` lists the dates that come due.
+**What works today.** All twelve commands are built: `lore init` sets up a folder,
+`lore adopt` takes over existing documents, `lore new` makes a document, `lore set`
+changes single labels, `lore move` moves a document with its links, `lore put` files
+a paper with its note, `lore replace` names a successor, `lore check` checks labels,
+links, dates, style and private data, `lore find` answers questions, `lore due` lists
+dates that come due, `lore index` writes an index and manifest, and `lore privacy`
+searches for private data.
 
 ## Start
 

@@ -13,7 +13,7 @@ connection.
 
 ## Status
 
-No version has been released yet. These commands are built:
+Lore 0.1.0 is for macOS (Apple silicon) and Linux (x86-64) only. These commands are built:
 
 | Command | What it does | Writes |
 |---|---|---|
@@ -30,13 +30,34 @@ No version has been released yet. These commands are built:
 | [`lore index`](#lore-index) | makes an index and a manifest | `index.md`, unless `--format` or `--check` is given |
 | [`lore privacy`](#lore-privacy) | searches for private data | never |
 
-Lore is made for macOS and Linux. So far the commands that write documents have
-been tried on macOS only. Windows is not supported and has not been tried.
+Windows support waits for a Windows machine to try it on. On Windows, reading,
+checking, and creating new documents into existing folders (`lore new --write`)
+are implemented, while creating missing folders and every other writing command
+(`lore set --write`, `lore move --write`, `lore put --write`, `lore replace --write`,
+`lore adopt --write`, `lore check --fix --write`, `lore init --write`, and writing
+`lore index` files) are refused before changing anything on disk because Rust's
+standard library cannot keep concurrent saves, roll back created folders by
+identity, or preserve Windows file access rights.
 
 ## Install
 
-There are no released binaries yet. Lore is built from a checkout of this
-repository with Rust 1.88 or later. In the folder of the checkout:
+Download the release archive for your system and `sha256.sum` from the
+[Lore releases page](https://github.com/sathyassn/lore/releases):
+
+- macOS (Apple silicon): `lore-cli-aarch64-apple-darwin.tar.xz`
+- Linux (x86-64): `lore-cli-x86_64-unknown-linux-gnu.tar.xz`
+
+Verify the checksum before unpacking, then put `lore` on your `PATH`:
+
+```text
+shasum -a 256 -c --ignore-missing sha256.sum && tar -xJf lore-cli-aarch64-apple-darwin.tar.xz
+# On Linux:
+sha256sum -c --ignore-missing sha256.sum && tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz
+```
+
+Release binaries are not code-signed. Checking `sha256.sum` downloaded from the same
+page verifies download integrity only. To build from a verified commit with Rust 1.88
+or later, run in the folder of the checkout:
 
 ```text
 cargo install --locked --path crates/lore-cli
@@ -106,6 +127,9 @@ bills/2026-12-08-electricity-for-november.md: + due: 2026-12-29 (new line 6)
 Changed 2 lines in 1 document, 0 other bytes.
 $ lore check
 2 documents checked, 0 stop, 0 listed
+$ lore find --type bill --where 'progress=open'
+1 of 1 document of the type bill match, 1 shown.
+Electricity for November | progress open | bills/2026-12-08-electricity-for-november.md
 ```
 
 Every command that writes documents works in this way:
@@ -150,7 +174,7 @@ of its types, one line in `AGENTS.md`, and a skill for Claude and Codex.
 
 ```text
 lore init [FOLDER] --set NAME [--save-preview FILE | --preview FILE] [--write]
-lore init [FOLDER] --moved [--write]
+lore init [FOLDER] --moved [--set NAME] [--save-preview FILE | --preview FILE] [--write]
 ```
 
 - The sets are `technical-project`, `personal-project`, `personal-affairs`, and
@@ -217,7 +241,7 @@ preview, nothing written yet. Run again with --write.
 Changes labels at the top of documents. Every other byte stays as it is.
 
 ```text
-lore set FILE... LABEL=VALUE... [--rename OLD=NEW]... [--save-preview FILE | --preview FILE] [--write]
+lore set FILE... [LABEL=VALUE]... [--rename OLD=NEW]... [--save-preview FILE | --preview FILE] [--write]
 ```
 
 ```console
@@ -233,7 +257,9 @@ Changed 1 line in 1 document, 0 other bytes.
 ```
 
 - `LABEL=` removes a label. `tags+=storage` adds one entry to a list, and
-  `tags-=storage` removes it. `--rename OLD=NEW` keeps the value.
+  `tags-=storage` removes it. `--rename OLD=NEW` keeps the value and may be used
+  without `LABEL=VALUE`. Behind `--`, every argument is a file, including names
+  with `=` or a leading `-`.
 - A value that `lore check` would stop at is refused, and so is a label that the
   type does not have. This includes a path in `about`, `replaced_by` or `resource`
   that leads to no file. One faulty document stops all of them.
@@ -380,6 +406,8 @@ Files a paper: the file moves to the folder of its type and gets a note with its
 ```text
 lore put FILE... --type TYPE --name NAME [LABEL=VALUE]... [--folder DIR]
          [--save-preview FILE | --preview FILE] [--write]
+lore put FILE.md [--type TYPE] [--name NAME] [--folder DIR]
+         [--save-preview FILE | --preview FILE] [--write]
 ```
 
 ```console
@@ -398,7 +426,8 @@ insurance/car.md: ends is missing. An insurance needs: type, title, date, ends.
 preview, nothing written yet. Run again with --write.
 ```
 
-- Lore does not read the paper. The call gives the type, the name and the labels.
+- Lore does not read the paper. The call gives the type, the name and the labels
+  (`LABEL=VALUE`, or `LABEL+=ENTRY` for one entry of a list).
   Without `title=` the title comes from the name.
 - Several files make one paper with one note. The first gets the name, the others
   `NAME-annex-1`, `NAME-annex-2` and so on, in the order of the call.
@@ -418,6 +447,8 @@ preview, nothing written yet. Run again with --write.
 - The new file has the rights of the old one and, on macOS, its access list. It does
   not keep the owner and the dates of the old file.
 - A key or token in an argument is refused.
+- A file larger than 64 MiB is refused with its name, size and the limit, and nothing
+  is written.
 - Exit `0`: done or shown. `2`: refused or not finished.
 
 ## `lore replace`
@@ -453,7 +484,8 @@ Answers questions about a collection by label, by words, or by both.
 
 ```text
 lore find [WORDS...] [--type TYPE]... [--where 'LABEL=WORD' [--or-missing]]... [--missing LABEL]...
-          [--all] [--limit N] [--as-of YYYY-MM-DD] [--folder DIR] [--format text|json] [--hide-paths]
+          [--LABEL-before DAY] [--LABEL-after DAY] [--all] [--limit N]
+          [--as-of YYYY-MM-DD] [--folder DIR] [--format text|json] [--hide-paths]
 ```
 
 ```console
@@ -475,9 +507,13 @@ Car insurance | insurance/car.md:20: - The first 300.00 USD of a repair are ours
   `--where 'about.progress=done'` asks the document that `about` names.
 - `--or-missing` after a `--where` also takes documents without the label;
   `--missing LABEL` takes only those.
+- Every date label has short forms `--LABEL-before DAY` (for `--where 'LABEL<DAY'`)
+  and `--LABEL-after DAY` (for `--where 'LABEL>DAY'`), writing `_` as `-`, such as
+  `--ends-before 2027-06-01` and `--cancel-by-before 2027-03-01`.
 - Words are searched in titles, tags, headings, text and the names of the files
-  that a note describes. `gebuehr` and `gebuhr` both find `Gebühr`. The text
-  inside a PDF is not searched.
+  that a note describes. `gebuehr` and `gebuhr` both find `Gebühr`. A phrase in
+  double quotes `"..."` matches the exact sequence of words, and compound terms
+  such as `4.3.0` match whole first. The text inside a PDF is not searched.
 - The first line says how many documents match. The last lines say what is not in
   the answer: replaced, ended, not labelled yet, not read. `--all` shows replaced
   and ended documents too.
@@ -534,7 +570,7 @@ searches it for private data. It opens no network connection, and it writes only
 ```text
 lore check [PATH] [--style] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--hide-paths]
 lore check --changed FILE... [--style] [--as-of YYYY-MM-DD] [--format text|json] [--config FILE] [--hide-paths]
-lore check [PATH | --changed FILE...] --fix [--accept FILE:LINE=TARGET]... [--config FILE] [--save-preview FILE | --preview FILE] [--write]
+lore check [PATH | --changed FILE...] --fix [--accept FILE:LINE=TARGET]... [--as-of YYYY-MM-DD] [--config FILE] [--save-preview FILE | --preview FILE] [--write]
 ```
 
 - Lore takes the nearest `lore.yaml` from `PATH` (default: the current folder)
@@ -578,7 +614,8 @@ ends with exit `2`. Known limits:
 that `without_labels` names and records of CodeFlow are left out.
 
 `--fix` shows, for each link that leads nowhere, the files of the collection with
-the name in it. Such a file is a candidate, not a fact: it may be another document
+the name in it (and holding its heading, when the link names one). Such a file is a
+candidate, not a fact: it may be another document
 of the same name. So Lore changes a link only if `--accept` names its place and its
 target, and shows the call to copy:
 
@@ -621,11 +658,12 @@ required, with at least one type; an unknown key is an error with its line.
 | Key | Meaning | Default |
 |---|---|---|
 | `types` | The types. Each may have `folder`, `also_in`, `required`, `optional`, `allowed`, `max_age_days`, `due_labels`, `sections`, `file_name` (`day`, `month`, `plain`, `id`), `by_folder`, `owner`, `successor`, `purpose` and `differs` | required |
+| `set` | Name of the ready set that the file was made from | none |
 | `extends` | The [ready set or file](#build-on-a-ready-set) that these settings build on | none |
-| `labels` | The labels with their `form`: `word`, `text`, `date`, `number`, `path`, `list of words`; also `meaning` and `words` | none |
+| `labels` | The labels with their `form`: `word`, `text`, `date`, `number`, `path`, `list of words`, `list of ids`; also `meaning` and `words` | none |
 | `always_optional` | Labels that every type may carry | none |
-| `tag_list` | The tags in use, each with its meaning | any tag |
-| `exclude` | Paths that Lore leaves out | none |
+| `tag_list` | The tags in use, as a list or a map with each tag's meaning | any tag |
+| `exclude` | Paths that Lore leaves out. A path left out here is not checked for private data either. | none |
 | `without_labels` | Pages without labels; only their links and private data are checked | `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md` in every folder |
 | `entry_points` | Documents that need no link to them. With the set codeflow a decision needs none either, because decisions name each other by the id | `README.md`, `index.md` at the top |
 | `matters`, `inbox` | Folders where documents of every type may lie. The inbox is for papers that wait to be filed | none, `inbox` |
@@ -826,8 +864,9 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   `PATH`. `lore index` exits `2` and keeps any other file. It does the same for
   an output that is a symbolic link, a read-only file or not a regular file. To
   use the place of such a file, move or delete the file first.
-- An output below an ordinary file is refused before the documents are read. A large
-  file that Lore did not make is not read as a whole.
+- An output below an ordinary file is refused before the documents are read. An
+  existing output larger than 64 MiB is refused without reading it whole; `lore
+  index` exits `2`, names the file and the limit, and writes nothing.
 - At the start, `lore index` checks for symbolic links, for outputs that are not
   regular files and for files that are not empty and that it does not recognize
   as its own. An empty file is replaced, whoever made it. Whether it can write an
@@ -866,9 +905,9 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   outside the collection and outside the folder where the command runs is
   reached through links on its way, as its path says. Lore looks at a
   file one last time right before it exchanges or removes it. A change in the
-  moment between that look and the step itself can be lost. A large foreign JSON
-  file that begins like a manifest (`{\n  "documents": [`) is read in full
-  before `lore index` recognises it as foreign.
+  moment between that look and the step itself can be lost. A foreign JSON file
+  up to 64 MiB that begins like a manifest (`{\n  "documents": [`) is read up to
+  that limit before `lore index` recognises it as foreign.
 - If Lore is killed between moving a changed output aside and putting it back,
   that file stays beside its place under a hidden name of Lore.
 - The index and the manifest are opened one after the other. A project folder
@@ -897,7 +936,8 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   names of the files and `lore.yaml`, not on the day and not on the times of the
   files.
 - Messages show file names. `--hide-paths` hides them, but not in errors about the
-  collection or its settings.
+  collection or its settings. `--reveal-paths` is accepted without effect for
+  compatibility with earlier versions.
 
 ### Manifest: `lore-manifest/v2`
 
@@ -953,6 +993,13 @@ stops   router.md:1: network (rfc1918-ip). Remove it, or allow it under privacy 
 - `allow_emails` (`--allow-email`) takes patterns such as `*@example.com`.
   `allow_private_ips` (`--allow-private-ip`) takes an address, a pattern or a block
   such as `10.0.0.0/24`. `allow_paths` names files that are not searched.
+- Common sample values do not stop: non-account home placeholders (`/home/<user>`),
+  `example.com`, `example.org`, `example.net` and `example.invalid` (and subdomains
+  of `example.*`), full placeholders or `[bot]` addresses at
+  `users.noreply.github.com`, documentation IP ranges (`192.0.2.0/24`,
+  `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), and exact standalone RFC
+  private-range block names (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `100.64.0.0/10`).
 - A name that holds a private value is shown as `[hidden]`. `--hide-paths` hides
   all names.
 - `--format json` gives the same as `lore-privacy/v2`.
@@ -965,7 +1012,7 @@ stops   router.md:1: network (rfc1918-ip). Remove it, or allow it under privacy 
 |---|---|---|
 | network | `tailscale-host`, `cgnat-ip`, `rfc1918-ip` | `*.ts.net` hosts, addresses in `100.64.0.0/10`, and private addresses in `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
 | path | `macos-home-path`, `linux-home-path`, `windows-home-path` | Home paths such as `/Users/<name>/`, `/home/<name>/` and `C:\Users\<name>\`; placeholders like `<name>` do not count |
-| secret | `github-token`, `gitlab-token`, `api-key-sk`, `aws-access-key`, `private-key` | Words that begin like a token (`ghp_`, `gho_`, `github_pat_`, `glpat-`, `sk-`, `AKIA`, `ASIA`), and the first line of a private key |
+| secret | `github-token`, `gitlab-token`, `api-key-sk`, `aws-access-key`, `private-key` | Words that begin like a token (GitHub: classic personal `ghp_`, fine-grained personal `github_pat_`, OAuth app `gho_`, user of a GitHub App `ghu_`, installation of a GitHub App `ghs_`, refresh `ghr_`; GitLab `glpat-`, `sk-`, `AKIA`, `ASIA`), and the first line of a private key |
 | email | `email-address` | Email addresses |
 
 ## Unfinished runs
@@ -1011,6 +1058,8 @@ end. If the run stops before that:
 - `integrations/`: the skill that `lore init` puts into a folder.
 - `docs/`: what Lore is for, how it is built and which decisions were made.
 - `schemas/`: reserved for copies of external schemas; it holds none yet.
+- `scripts/`: release archive, third-party licence collection and false-report
+  counting scripts.
 - `fixtures/`: synthetic test fixtures only.
 
 ## Development

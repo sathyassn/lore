@@ -1,201 +1,88 @@
 # Changelog
 
-What changes for someone who uses `lore`. No version has been released yet, so
-every entry is listed under Unreleased, newest work first.
+This file says what changes for the users of Lore, newest version first.
+It follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and
+[Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [Unreleased]
+
+## [0.1.0] - 2026-12-31
+
+First release of Lore for macOS (Apple silicon) and Linux (x86-64) only.
 
 ### Added
 
-- `lore check --style` lists what is wrong with the style of a document: a first heading
-  that is not the title, a second heading of level 1, a level left out, a heading with
-  nothing below it, a code block without a language, and a missing section that the type
-  needs. `checks: {style: list}` in `lore.yaml` asks for it in every run, and with
-  `stop` each of these is a fault. Without either, the style is not checked.
-- `lore adopt` takes over a folder that holds documents already. It proposes a type for
-  each folder, adds the missing labels `type`, `title` and `date`, and writes a note for
-  each PDF, photo or office file without one. No line that is there changes. Without
-  `--write` it only shows this.
-- `lore check --fix` names the files that a broken link may mean. It changes a link
-  only with `--write` and if `--accept FILE:LINE=TARGET` names its place and target.
-- `lore replace` lets a new document take the place of an old one, which stays and names
-  its successor. A new paper is filed on the way as by `lore put`. If the type has a
-  status, the old one gets its closing word. A circle of successors is refused.
-- `lore put` files a paper from the inbox or from elsewhere: the file moves to the folder
-  of its type under the name in the call, and gets a note with its labels. The old file
-  goes only after the new one was read again and written through to the disk. If the run
-  stops in the middle, the same call finishes it.
-- `lore move` moves or renames a document with the files of its note, and corrects the
-  links to it and out of it. Without `--write` it only shows them. Links that Lore may
-  not change stop it, unless the call says `--leave-broken`. If the run stops in the
-  middle, the same call finishes it.
-- `extends` in `lore.yaml` builds the settings on a ready set or on a file of the
-  collection, in at most three layers. A report names the layer of a rule.
-- The ready set `codeflow` for a project that CodeFlow manages. It gives documents
-  their type by their folder (`by_folder`), leaves records to CodeFlow (`owner`),
-  and takes names and successors by id (`file_name: id`, `successor: {form: id}`).
-- `lore init` makes a folder a collection from one of four ready sets, and keeps
-  whatever is there. It adds one line to `AGENTS.md`, and in a Git folder the line
-  `/index.md` to `.gitignore`; both stand in what it shows first. `lore new` makes a
-  document with the labels of its type. `lore set` changes, adds, removes and renames
-  single labels in one or many documents. Without `--write` they only show what they
-  would write. `--save-preview FILE` saves that in FILE, also without `--write`, and
-  with `--preview FILE --write` exactly the reviewed change is written.
-- `lore find` answers questions by label, by date and by words. It names what is
-  not in the answer, and exits `2` when a document could not be read or compared.
-- `lore due` lists the dates in the labels that come due, with what is overdue at
-  the top. It names dates that it cannot read, and exits `2` then.
-- While a run of `lore init` is not finished, every command says so and names the
-  call that finishes it. Commands that write do not start, `lore check` reports a
-  fault, and `lore index` leaves the old index. `lore init --moved` finishes it
-  after the whole folder was moved.
-- Four ready sets in `sets/`, for a technical project, a personal project, personal
-  affairs and a project that CodeFlow manages, each with a `lore.yaml` that Lore
-  reads and made-up examples that pass its check. The examples follow the Open Knowledge Format 0.2.
-- `lore check --changed FILE...` checks only the files that a hook names, and every
-  document with a link that a deleted one broke. `lore check` also takes one
-  document in the place of a folder.
-- `lore set` keeps what another program saves while it writes, and says so. It
-  needs a disk that can exchange two files in one step.
-- `lore check` lists PDFs, photos and office files that no note describes, and papers
-  that have been in the inbox for more than 7 days. `note_for`, `inbox` and
-  `checks: without_note` in `lore.yaml` change this. `lore find` and `lore due` count
-  files without a note, and `lore due` names the papers in the inbox.
-- `lore check` checks the files that the labels `about`, `replaced_by` and
-  `resource` name. It stops when a file is missing, when two documents name one
-  file in `resource`, and when documents replace each other in a circle.
-- `lore check` checks links in HTML (`href` and `src`), the heading in
-  `[[Name#Heading]]`, and `[text][name]` whose name nothing defines.
-- `lore check` lists, without stopping, links to a replaced document, block marks
-  that it does not check, and symbolic links that leave the folder.
-- The key `addresses` in `lore.yaml` maps website addresses to folders, so that
-  `lore check` finds the file behind a link such as `/docs/css/Color`.
-  `heading_space` says how a site writes the space in the address of a heading.
-- `lore check` stops on private data, also with `enforce: list`. It uses the same
-  search as `lore privacy`.
-- `lore privacy` applies `privacy: allow` and `privacy: off` of `lore.yaml`, and
-  finds private values in the names of files and folders.
+- `lore init` sets up a collection from one of four built-in sets while preserving existing files, adding a line to `AGENTS.md` and `/index.md` to `.gitignore` in Git repositories. `lore new` creates a document with the required labels for its type, and both commands preview changes before `--write`.
+- `lore adopt` proposes a type for each folder, adds missing `type`, `title`, and `date` labels, and writes notes for PDF, photo, and office files without changing existing lines. Without `--write` it only prints a preview.
+- `lore set` adds, changes, removes, and renames single labels in one or many documents while keeping every other byte as found. `--save-preview FILE` saves a preview file even without `--write`, and `--preview FILE --write` applies only the exact reviewed change.
+- `lore move` moves or renames a document with its attached files and updates links pointing to and from it after showing a preview without `--write`. Links Lore cannot rewrite stop the move unless `--leave-broken` is passed, and repeating the call finishes an interrupted run.
+- `lore put` moves a paper into its type folder with a companion note and removes the old file only after the copy is read back and flushed to disk. Repeating the same call finishes an interrupted run.
+- `lore replace` records a successor for an older document, updates the old document's closing status, and refuses circular replacement chains. When the replacement is a paper file, it files the paper and its note on the way as `lore put` does.
+- `lore find` searches documents by label, date, and words. It reports what was omitted and exits `2` when a document cannot be read or compared.
+- `lore due` lists upcoming dates from document labels with overdue items first. It names unreadable dates and exits `2` when any appear.
+- `lore check --style` lists document style issues including a wrong first heading, multiple level-1 headings, skipped heading levels, empty sections, code blocks without a language, and missing required sections. Turn it on for every run with `checks: {style: list}` or `checks: {style: stop}` in `lore.yaml`.
+- `lore check --fix` lists candidate targets for broken links. It rewrites a link only with `--write` and `--accept FILE:LINE=TARGET`.
+- `lore check --changed FILE...` checks only the named files plus any document whose links a deleted file broke. `lore check` also accepts a single document path in place of a folder.
+- `lore check` lists PDF, photo, and office files without a note and inbox papers older than 7 days, configurable with `note_for`, `inbox`, and `checks: without_note` in `lore.yaml`. `lore find` and `lore due` count unnoted files, and `lore due` lists inbox papers.
+- `lore check` verifies files named in `about`, `replaced_by`, and `resource`. It stops on missing files, duplicate `resource` notes for one file, and circular replacement chains.
+- `lore check` verifies HTML `href` and `src` links, headings in `[[Name#Heading]]`, and reference links `[text][name]` with no definition.
+- `lore check` lists without stopping links to replaced documents, unchecked block marks, and symbolic links that leave the collection. A table row that links to a replaced document alongside a visible navigable link to its successor is left out of the replaced-document hint (an image, empty link, or HTML link with `hidden` does not count).
+- `lore check` runs the same privacy scan as `lore privacy` and stops on private data even under `enforce: list`.
+- `lore privacy` applies `privacy: allow` and `privacy: off` from `lore.yaml` and scans file and folder names for private values.
+- `extends` in `lore.yaml` layers settings on a built-in set or another file in the collection up to three levels deep. Reports name the layer that supplied each rule.
+- Four built-in sets cover a technical project, a personal project, personal affairs, and a CodeFlow project, each with Open Knowledge Format 0.2 examples. The `codeflow` set assigns document types by folder, leaves CodeFlow records read-only, resolves file names and successors by id, and places generated `docs-portal/` outputs under `exclude_checks` so non-privacy checks skip them while privacy scanning stays on.
+- `addresses` in `lore.yaml` maps site URLs such as `/docs/css/Color` to collection folders for `lore check`. `heading_space` sets how a site encodes spaces in heading anchors.
+- While a `lore init` run is unfinished, commands name the call that resumes it, writing commands refuse to start, `lore check` reports a fault, and `lore index` keeps the old index. `lore init --moved` finishes an interrupted setup after the collection folder was moved.
+- `lore set` preserves edits saved by another program while writing and reports them. On macOS and Linux this requires a disk that supports atomic two-file exchange.
+- Cross-platform checks refuse backslashes, Windows drive letters, and UNC shares in portable collection paths, including `[[wikilinks]]`. Full Windows support waits for a Windows machine to try it on; on Windows, reading, checking, and `lore new --write` into existing folders are implemented while creating missing folders and all other writing commands refuse before changing anything on disk.
 
 ### Changed
 
-- A document whose `replaced_by` leads to no file no longer counts as replaced:
-  `lore find` and `lore due` keep it in the answer and say so.
-- **Breaking:** `lore index` writes `index.md` at the top of the collection. Before,
-  it printed. Use `--format markdown` or `--format json` to print.
-- **Breaking:** `lore index` makes the index also when documents have faults, and
-  names what it could not read. It exits `0` when everything was read, `2` when
-  something was not, and `1` only when `--check` finds an index out of date.
-- **Breaking:** the index has a new form with a note and its files in one row,
-  "Replaced", "Not labelled yet" and "Could not be read". The manifest is
-  `lore-manifest/v2` with tags, files and what is not labelled. Files of the first
-  form are recognised and replaced.
-- **Breaking:** `lore index` shows file names in its messages. `--hide-paths` hides
-  them; `--reveal-paths` is accepted and changes nothing.
-- `lore index` does not write a file in which only the day would change. `--check`
-  says how many documents and files changed.
-- The links of an index in another folder count from that folder. Before, they
-  counted from the top of the collection and led to nothing. A place that shares no
-  folder with the collection is refused.
-- `lore check` stops at a file whose name fits two notes, such as `car.pdf` beside
-  `car.md` and `car.markdown`.
-- `lore check` does not look for a file when a type names its successor by an id.
-- **Breaking:** the settings stand in `lore.yaml`. `lore.json` is not read any
-  more, and every command exits `2` while it is there, except `lore init`: where
-  only `lore.json` is there, it goes on, writes `lore.yaml` and leaves `lore.json`
-  as it is. Write your settings into `lore.yaml`, then remove `lore.json`.
-- **Breaking:** the type of a document is its label `type`, not its path. `include`
-  is gone: every Markdown file is a document unless `exclude` names it. Every
-  document needs `type`, `title` and `date`; other labels only where its type asks
-  for them.
-- **Breaking:** `lore check` tells faults, which stop, from hints, which are only
-  listed. An old review date and a document that nobody links to are hints now. A
-  file or folder that cannot be read gives exit `2`.
-- **Breaking:** `lore check` and `lore privacy` show file names. `--hide-paths`
-  hides them, and these two commands refuse `--reveal-paths`. The JSON report of
-  `lore check` is `lore-report/v2`.
-- **Breaking:** `lore check` can exit `1` for a folder that passed before, because
-  it checks the labels and links named under "Added". Correct what it names.
-- **Breaking:** `lore privacy` exits `2` when a file or folder could not be read.
-  Before, it exited `1`.
-- **Breaking:** the JSON of `lore privacy` is `lore-privacy/v2`. `summary.files` is
-  now `summary.documents`. What could not be read stands under `not_read` and not
-  among the findings. `paths` says `shown` or `hidden`.
-- **Breaking:** a link to a file with a closing slash, such as `guide.md/`, is
-  broken in every folder.
-- A link to a file elsewhere in the same repository passes if the file exists.
-  Before, every link out of the folder was a finding. Without a repository it is
-  listed and does not stop.
-- A link such as `/en/setup`, which begins with a slash and names no file or folder
-  of the collection, does not stop `lore check` any more. Such links are counted in
-  one line for each beginning.
-- `[[name]]` finds a page whose name differs in capitals, a page that the settings
-  exclude, and a name with a point such as `[[Release 1.2]]`. `[[1]](notes.md)`
-  counts as an ordinary link.
-- Names written in the text work as `#anchor`: `{#name}`, `id` and `<a name>`.
-- **Breaking:** `lore index` exits `2` and keeps an existing output that is
-  neither empty nor generated by Lore, also outside the checked folder. Before,
-  it replaced an ordinary file there. A file counts as generated only if its
-  whole content has the form that Lore writes now or wrote before, so an index
-  with an added line is kept too. Move or delete such a file to use its place.
-  An existing output is exchanged with the new one in one step, in the folder
-  that `lore index` opened at the start. A text that another program saved
-  there meanwhile goes back in place, and `lore index` exits `2`. Replacing an
-  output therefore needs a disk that can exchange two files, as `lore set` does
-  (TSK-005).
-- **Breaking:** every command exits `2` when it notices that its output cannot
-  be written. Before, a cut-off report could end with `0` or `1`. A closed pipe
-  keeps the exit status of the command. Known limit: a standard output that is
-  closed before the start or open only for reading is not noticed, and the
-  command ends as if it had been written (TSK-005).
-- **Breaking:** settings that are a named pipe or a device are refused with exit
-  `2`, also as `--config <(command)`. Save them as a file first (TSK-005).
-- **Breaking:** `lore index` exits `2` for an output that is a folder in the
-  place of a file, a named pipe or a device, or that lies below an ordinary
-  file, also when the documents have findings and also with `--check`. Before,
-  the findings came first with exit `1`, and `--check` called such an output
-  missing (TSK-005).
-- **Breaking:** `lore index` exits `2` when `--output` and `--manifest` lead to
-  one file, or when a new output lies on a disk without hard links (TSK-004).
-- **Breaking:** `lore privacy` exits `2` for a folder, or settings in the folder,
-  that is a symbolic link. Name the folder the link leads to, or name the settings
-  with `--config` (TSK-004).
-- **Breaking:** `lore check` and `lore index` report a link that passes through a
-  missing folder, such as `missing/../page.md`, as broken (TSK-004).
-- A link reference definition that no link uses no longer counts as a link. It
-  cannot be broken, and it no longer saves a document from being an orphan
-  (TSK-004).
+- **Breaking:** `lore index` now writes `index.md` at the top of the collection instead of printing to standard output. Pass `--format markdown` or `--format json` to print to standard output.
+- **Breaking:** `lore index` now writes the index even when documents have faults, names what it could not read, and exits `0` when all files are read, `2` when anything cannot be read, and `1` only when `--check` finds drift. Run `lore check` when a pipeline needs document faults to fail with exit `1`.
+- **Breaking:** `lore index` now writes a new Markdown layout putting each note and its attached files in one row with sections for "Replaced", "Not labelled yet", and "Could not be read", plus `lore-manifest/v2` JSON with tags, attached files, and unlabelled documents. Update manifest readers to `lore-manifest/v2`; earlier generated index files are still recognised and replaced.
+- **Breaking:** `lore index` now shows file names in its messages instead of redacting them by default. Pass `--hide-paths` to hide paths; `--reveal-paths` is accepted with no effect.
+- **Breaking:** `lore.json` is no longer read, and every command exits `2` while it is present except `lore init`, which writes `lore.yaml` beside it. Move your settings into `lore.yaml` and remove `lore.json`.
+- **Breaking:** Document types now come from the `type` label rather than file paths, `include` is removed, and every non-excluded Markdown file needs `type`, `title`, and `date`. Remove `include` from `lore.yaml` and add the required labels to your documents.
+- **Breaking:** `lore check` now separates stopping faults from non-stopping hints such as stale review dates and orphans, and exits `2` when a file or folder cannot be read. Update scripts for exit `2`, or raise specific checks to `stop` in `lore.yaml`.
+- **Breaking:** `lore check` and `lore privacy` now show file names by default, refuse `--reveal-paths`, and `lore check` emits `lore-report/v2` JSON. Remove `--reveal-paths`, pass `--hide-paths` when redaction is needed, and update JSON readers to `lore-report/v2`.
+- **Breaking:** `lore check` can now exit `1` on collections that passed before because it enforces the new label, link, and privacy checks. Fix the reported findings or set `enforce: list` where only warnings are wanted, noting that privacy findings and unfinished runs still stop.
+- **Breaking:** `lore privacy` now exits `2` instead of `1` when a file or folder cannot be read. Update callers to treat exit `2` as an unreadable input error.
+- **Breaking:** `lore privacy --format json` now emits `lore-privacy/v2`, renaming `summary.files` to `summary.documents`, moving unreadable paths to `not_read`, and setting `paths` to `shown` or `hidden`. Update JSON readers to the `lore-privacy/v2` fields.
+- **Breaking:** Links to regular files ending with a slash, such as `guide.md/`, now fail `lore check` in every folder. Remove the trailing slash from links that point to files.
+- **Breaking:** `lore index` now exits `2` instead of overwriting an existing file that is neither empty nor an unmodified Lore output (so an index with an added line is kept too), and on Linux and macOS restores any save made meanwhile using atomic file exchange. Move or delete non-generated files at the output path, and keep outputs on a supported disk.
+- **Breaking:** Every command now exits `2` instead of `0` or `1` when writing its output fails, while keeping its normal status on a closed pipe. Ensure standard output is writable in scripts; a standard output closed before start or opened only for reading is not noticed.
+- **Breaking:** Settings passed through a named pipe or device, including `--config <(command)`, now fail with exit `2`. Save the settings as a regular file before passing `--config`.
+- **Breaking:** `lore index` now exits `2` before reporting document findings or `--check` drift when an output path is a folder, named pipe, device, or lies below a regular file. Point `--output` and `--manifest` at regular file paths.
+- **Breaking:** `lore index` now exits `2` when `--output` and `--manifest` resolve to the same file or when creating a new output on a disk without hard links. Choose two distinct output paths on a disk that supports hard links.
+- **Breaking:** `lore privacy` now exits `2` when the target folder or its in-tree settings file is a symbolic link. Name the real folder the link points to, or pass settings with `--config`.
+- **Breaking:** `lore check` and `lore index` now report links that pass through a missing folder, such as `missing/../page.md`, as broken. Rewrite those links to existing relative paths.
+- `lore index` refuses an existing output larger than 64 MiB (both on write and in `--check` when the file starts with Lore's mark), exiting `2` with the file name and limit without reading the file whole or writing anything. `lore put` and other writing commands also refuse files larger than 64 MiB with the file name, size, and limit, writing nothing, and `max_file_bytes` in `lore.yaml` is capped at 64 MiB.
+- A document whose `replaced_by` target does not exist no longer counts as replaced, so `lore find` and `lore due` keep it in their results and report the missing target.
+- `lore index` skips rewriting files when only the date would change, and `--check` reports how many documents and files changed.
+- Links in an index written to another folder now resolve relative to that folder instead of the collection root, and output paths sharing no folder with the collection are refused.
+- `lore check` now stops when an attached file matches two notes, such as `car.pdf` beside both `car.md` and `car.markdown`.
+- `lore check` no longer looks for a file path when a document type names its successor by id.
+- Links to existing files elsewhere in the same repository now pass `lore check`, while links leaving a collection outside any repository are listed without stopping.
+- Links starting with `/` that match no file or folder in the collection no longer stop `lore check` and are counted once per prefix.
+- Wikilinks now match case-insensitively, find excluded pages, and accept dots in names such as `[[Release 1.2]]`, while `[[1]](notes.md)` counts as an ordinary link.
+- Anchors declared with `{#name}`, `id`, and `<a name>` now resolve as `#anchor` targets.
+- Unused link reference definitions no longer count as links, so they cannot fail as broken links or keep a document from being reported as an orphan.
 
 ### Fixed
 
-- A document, or a folder above it, that is exchanged for a symbolic link while Lore
-  reads is not followed. What Lore could not read because of it is named, with exit
-  `2`.
-- A link that goes up with `..` behind a symbolic link is followed as the disk
-  follows it.
-- `lore check` skips an index or manifest written by `lore index`, so a tree that
-  is clean without them stays clean with them. One that is larger than
-  `max_file_bytes` is still reported as not read. A document that only such an
-  index links to is now reported as an orphan (TSK-005).
-- `lore index` accepts links to the index and manifest it is about to write,
-  also through a linked folder. A `[[wikilink]]` that would match such a file and
-  another one is reported as ambiguous before anything is written (TSK-005).
-- `lore index --check` with a document as `--output` or `--manifest` reports the
-  findings of that document and of the links to it (TSK-005).
-- `lore index --check` no longer waits for ever when an output is a named pipe;
-  it exits `2` (TSK-005).
-- `lore --help` and `lore --version` no longer panic when the reader closes the
-  pipe (TSK-005).
-- `lore index` no longer overwrites the settings or a source document that is not
-  empty (TSK-004).
-- `lore index` completes each output in a temporary file and then moves it into
-  place, so an interrupted run leaves the old file whole. The new file keeps the
-  permission bits of the old one (TSK-004).
-- Links in an index that is written into a subfolder of the tree resolve from
-  that folder (TSK-004).
-- With `--hide-paths`, the errors of `lore privacy` hide paths, invalid values and
-  invalid patterns as `path#<sha256-12>`. A file or folder name that holds a
-  private value is hidden without it too, in errors and reports (TSK-004).
-- `lore privacy` finds home paths with a user name outside ASCII and Windows home
-  paths that mix `\` and `/` (TSK-004).
-- A very long pattern, or one with many wildcards, no longer exhausts the stack
-  or runs without end (TSK-004).
+- A document or parent folder replaced by a symbolic link while Lore reads is no longer followed, and what could not be read is reported with exit `2`.
+- Links using `..` behind a symbolic link now follow the path the same way the file system does.
+- `lore check` now skips index and manifest files written by `lore index` unless they exceed `max_file_bytes`, and documents linked only from such an index are still reported as orphans.
+- `lore index` now accepts links to the index and manifest it is about to write, including through linked folders, and reports an ambiguous `[[wikilink]]` before writing.
+- `lore index --check` now reports findings for a source document and links to it when that document is passed as `--output` or `--manifest`.
+- `lore index --check` no longer hangs when an output is a named pipe and now exits `2`.
+- `lore --help` and `lore --version` no longer panic when the reader closes the pipe.
+- `lore index` no longer overwrites settings or non-empty source documents.
+- `lore index` now writes each output to a temporary file before replacing the target so interrupted runs leave the old file whole and keep its permission bits.
+- With `--hide-paths`, `lore privacy` now hides paths, invalid values, and invalid patterns in error messages as `path#<sha256-12>`. Private values in file and folder names are hidden in errors and reports even without `--hide-paths`.
+- `lore privacy` now finds home paths with non-ASCII user names and Windows home paths that mix `\` and `/`.
+- Very long glob patterns and patterns with many wildcards no longer exhaust the stack or run without end.
+
+[Unreleased]: https://github.com/sathyassn/lore/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/sathyassn/lore/releases/tag/v0.1.0
