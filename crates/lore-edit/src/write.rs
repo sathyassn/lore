@@ -2473,33 +2473,33 @@ fn enter_for(
     let mut folder = top;
     for name in names {
         free_of_capitals(name, None, shown)?;
-        if platform != Platform::Unix
-            && Path::new(name)
-                .symlink_metadata()
-                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
-        {
-            let at = folder.path().join(name);
-            let inside = at.strip_prefix(root).unwrap_or(&at);
-            return Err(trouble(
-                format!(
-                    "{} does not exist, and Lore cannot create missing folders safely on this \
-                     platform in 0.1.0.",
-                    folder_name(root, inside)
-                ),
-                "Create the folder first, then run again.",
-            ));
-        }
-        let new = match fs::create_dir(name) {
-            Ok(()) => folder_id(Path::new(name)),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
-            Err(e) if is_refused(&e) => return Err(cannot_be_written(root, folder.path())),
-            Err(e) => return Err(failed(e)),
-        };
-        if new.is_some() {
-            made.0.push((name.into(), new));
+        if platform == Platform::Unix {
+            let new = match fs::create_dir(name) {
+                Ok(()) => folder_id(Path::new(name)),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                Err(e) if is_refused(&e) => return Err(cannot_be_written(root, folder.path())),
+                Err(e) => return Err(failed(e)),
+            };
+            if new.is_some() {
+                made.0.push((name.into(), new));
+            }
         }
         let next = match folder.folder(Path::new(name)) {
             Ok(next) => next,
+            Err(NotOpened::Unreadable(e))
+                if platform != Platform::Unix && e.kind() == ErrorKind::NotFound =>
+            {
+                let at = folder.path().join(name);
+                let inside = at.strip_prefix(root).unwrap_or(&at);
+                return Err(trouble(
+                    format!(
+                        "{} does not exist, and Lore cannot create missing folders safely on \
+                         this platform in 0.1.0.",
+                        folder_name(root, inside)
+                    ),
+                    "Create the folder first, then run again.",
+                ));
+            }
             Err(NotOpened::Exchanged)
                 if Path::new(name)
                     .symlink_metadata()
@@ -5021,6 +5021,39 @@ mod tests {
             assert_eq!(inside, root.join("notes"));
             assert!(made.0.is_empty());
         }
+
+        // Folder disappears between an existence check and the write: outside
+        // Unix, `enter_for` never calls `create_dir`, so it refuses and does
+        // not recreate the removed folder.
+        let ephemeral = root.join("ephemeral");
+        fs::create_dir(&ephemeral).unwrap();
+        assert!(ephemeral.is_dir());
+        {
+            let top = hold(&root).unwrap();
+            let _pinned = Pinned::into(&top).unwrap();
+            fs::remove_dir(&ephemeral).unwrap();
+            let mut made = MadeFolders(Vec::new());
+            let err = enter_for(
+                Platform::Windows,
+                &root,
+                top,
+                &[OsStr::new("ephemeral")],
+                "ephemeral/fresh.md",
+                &mut made,
+            )
+            .unwrap_err();
+            assert!(
+                err.cause.contains("ephemeral/")
+                    && err
+                        .cause
+                        .contains("cannot create missing folders safely on this platform in 0.1.0"),
+                "{}",
+                err.cause
+            );
+            assert!(made.0.is_empty());
+        }
+        assert!(!ephemeral.exists());
+        assert_eq!(before, tree_snapshot(&scratch.0));
     }
 
     #[cfg(windows)]

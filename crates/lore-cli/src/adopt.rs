@@ -93,7 +93,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<AdoptArgs>, ParseError> {
                 }
             }
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ => parsed.paths.push(PathBuf::from(arg)),

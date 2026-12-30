@@ -62,7 +62,10 @@ fn run(args: &[OsString]) -> Outcome {
         }
         _ => Outcome::failed(&format!(
             "unknown command `{}`\n\n{}",
-            first.to_string_lossy(),
+            lore_core::privacy::show_native_path(
+                lore_core::Paths::Revealed,
+                std::path::Path::new(first)
+            ),
             top_usage(&COMMANDS)
         )),
     }

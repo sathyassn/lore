@@ -47,12 +47,17 @@ Download the release archive for your system and `sha256.sum` from the
 - macOS (Apple silicon): `lore-cli-aarch64-apple-darwin.tar.xz`
 - Linux (x86-64): `lore-cli-x86_64-unknown-linux-gnu.tar.xz`
 
-Verify the checksum before unpacking, then put `lore` on your `PATH`:
+Verify the checksum for the archive you downloaded before unpacking (a missing
+line stops before unpacking), then put `lore` on your `PATH`:
 
 ```text
-shasum -a 256 -c --ignore-missing sha256.sum && tar -xJf lore-cli-aarch64-apple-darwin.tar.xz
+grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\.tar\.xz$' sha256.sum > lore.sum &&
+  shasum -a 256 --check lore.sum &&
+  tar -xJf lore-cli-aarch64-apple-darwin.tar.xz
 # On Linux:
-sha256sum -c --ignore-missing sha256.sum && tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz
+grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\.tar\.xz$' sha256.sum > lore.sum &&
+  sha256sum --check lore.sum &&
+  tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz
 ```
 
 Release binaries are not code-signed. Checking `sha256.sum` downloaded from the same
@@ -426,9 +431,9 @@ insurance/car.md: ends is missing. An insurance needs: type, title, date, ends.
 preview, nothing written yet. Run again with --write.
 ```
 
-- Lore does not read the paper. The call gives the type, the name and the labels
-  (`LABEL=VALUE`, or `LABEL+=ENTRY` for one entry of a list).
-  Without `title=` the title comes from the name.
+- Lore copies and hashes the paper without reading labels from inside it. The
+  call gives the type, the name and the labels (`LABEL=VALUE`, or `LABEL+=ENTRY`
+  for one entry of a list). Without `title=` the title comes from the name.
 - Several files make one paper with one note. The first gets the name, the others
   `NAME-annex-1`, `NAME-annex-2` and so on, in the order of the call.
 - A file may lie outside the collection. It leaves its old place all the same.

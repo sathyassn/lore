@@ -9,7 +9,10 @@ use lore_core::folder::cause;
 use lore_core::privacy::show_native_path;
 use lore_core::unfinished::{breaks_a_line, call_of_init, show_call};
 use lore_core::{Config, Paths, CONFIG_FILE};
-use lore_edit::init::{self, hook, hook_line, is_codeflow, Content, Hook, Part, Set, SKILL_FILES};
+use lore_edit::init::{
+    self, folder_has_hidden, hook, hook_line_shown, is_codeflow, Content, Hook, Part, Set,
+    SKILL_FILES,
+};
 use lore_edit::record::Record;
 
 use crate::args::{answer, take_value, Args, ParseError, Parsed, PreviewArgs};
@@ -73,7 +76,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
                 set = Some(value.to_string_lossy().into_owned());
             }
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ if folder.is_some() => return Err(failed("name one folder".to_string())),
@@ -188,9 +192,17 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
     if holds(OLD_CONFIG_FILE) {
         out += &format!("{OLD_CONFIG_FILE} is not read any more.\n");
     }
+    let hide_agents = folder_has_hidden(&root);
     for part in &setup.parts {
         out += &match (&part.kept, &part.content) {
             (Some(kept), _) => format!("{kept}\n"),
+            (None, Content::Line(_)) if part.is_agents() && hide_agents => {
+                format!(
+                    "{}: + (1 line for this collection; path hidden because it holds a private \
+                     name)\n",
+                    part.path
+                )
+            }
             (None, Content::Line(line)) => format!("{}: + {line}\n", part.path),
             (None, _) => format!("{} (new)\n", part.path),
         };
@@ -275,7 +287,8 @@ fn named_set(name: Option<&str>) -> Result<&'static Set, String> {
     match name {
         None => Err(format!("No set is named. Add --set NAME. Sets: {sets}.")),
         Some(name) => init::set(name).ok_or_else(|| {
-            format!("Set \"{name}\" is unknown. Sets: {sets}. Run again with --set NAME.")
+            let shown = crate::args::show_arg(name);
+            format!("Set \"{shown}\" is unknown. Sets: {sets}. Run again with --set NAME.")
         }),
     }
 }
@@ -353,7 +366,7 @@ fn what_to_do_next(root: &Path, has_old: bool) -> String {
     if is_codeflow(root) {
         return out;
     }
-    let line = hook_line(root);
+    let line = hook_line_shown(root);
     out += &match hook(root) {
         Hook::NoGit => "No Git here: nothing can block. The daily list comes from lore check and \
                         lore due.\n"
@@ -363,13 +376,25 @@ fn what_to_do_next(root: &Path, has_old: bool) -> String {
             "{file} calls lore check, but Git does not run it: it is not executable. Make it \
              executable, such as with chmod +x.\n"
         ),
-        Hook::Other => {
-            format!("pre-commit belongs to another tool. Add this line to it: {line}\n{STAGED}")
-        }
-        Hook::Missing(file) => format!(
-            "No Git hook checks a commit yet. If you want one, make {file} executable with these \
-             two lines:\n#!/bin/sh\n{line}\n{STAGED}"
-        ),
+        Hook::Other => match line {
+            Some(line) => {
+                format!("pre-commit belongs to another tool. Add this line to it: {line}\n{STAGED}")
+            }
+            None => format!(
+                "pre-commit belongs to another tool. The collection path holds a private name, so \
+                 no line to copy is printed here; add the lore check call by hand.\n{STAGED}"
+            ),
+        },
+        Hook::Missing(file) => match line {
+            Some(line) if !file.contains("[hidden]") => format!(
+                "No Git hook checks a commit yet. If you want one, make {file} executable with \
+                 these two lines:\n#!/bin/sh\n{line}\n{STAGED}"
+            ),
+            _ => format!(
+                "No Git hook checks a commit yet. A hook path holds a private name, so no line to \
+                 copy is printed here; configure {file} by hand.\n{STAGED}"
+            ),
+        },
     };
     out
 }

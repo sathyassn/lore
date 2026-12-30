@@ -28,11 +28,13 @@ pub const COMMAND: Option<Command> = Some(Command {
 });
 
 const USAGE: &str = "\
-usage: lore set FILE... [LABEL=VALUE]... [--rename OLD=NEW]...
-                [--save-preview FILE | --preview FILE] [--write]
+usage: lore set FILE... (LABEL=VALUE | --rename OLD=NEW)...
+                [--save-preview FILE | [--preview FILE] [--write]]
 
 Changes labels at the top of documents. Every other byte stays as it is.
-Without --write it only shows the lines that would change.
+Give at least one label change or --rename. Without --write it only shows the
+lines that would change; --save-preview cannot be combined with --preview or
+--write.
 
   LABEL=VALUE          give the label this value; it is added if it is not there
   LABEL=               remove the label; a comment behind its value stays
@@ -103,7 +105,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<SetArgs>, ParseError> {
             }
             _ if iter.is_option(arg) => {
                 // Its value may be private, so only the name is repeated.
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             // `flag` is empty behind `--`, where everything is a file.

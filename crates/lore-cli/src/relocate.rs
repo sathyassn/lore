@@ -77,7 +77,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<MoveArgs>, ParseError> {
             (Some("--write"), None) => write = true,
             (Some("--leave-broken"), None) => leave_broken = true,
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ => names.push(PathBuf::from(arg)),

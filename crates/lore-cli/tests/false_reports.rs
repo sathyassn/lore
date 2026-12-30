@@ -296,4 +296,24 @@ fn count_false_reports_script_enforces_guards_and_match_counts() {
         String::from_utf8_lossy(&header_run.stdout),
         String::from_utf8_lossy(&header_run.stderr)
     );
+
+    // 7. The real committed baseline TSV passes with every report and match preserved.
+    let real_tsv = repo.join("docs/reports/2026-12-28-baseline-true-reports.tsv");
+    let mut cmd = Command::new(&script);
+    cmd.args(["--lore", lore_bin, "--codeflow", "", "--true-list"])
+        .arg(&real_tsv);
+    let real_run = common::run_lore(&mut cmd);
+    assert_eq!(
+        real_run.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&real_run.stdout),
+        String::from_utf8_lossy(&real_run.stderr)
+    );
+    let real_out = String::from_utf8_lossy(&real_run.stdout);
+    assert!(
+        real_out.contains("29/29 reports preserved (0 missing)")
+            && real_out.contains("31/31 matches preserved (0 missing)"),
+        "{real_out}"
+    );
 }

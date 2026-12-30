@@ -250,6 +250,12 @@ fn os_from_bytes(bytes: &[u8]) -> Option<OsString> {
     std::str::from_utf8(bytes).ok().map(OsString::from)
 }
 
+/// Shows a CLI option or argument value in an error message without leaking
+/// home directories, emails, or percent-encoded private names.
+pub fn show_arg(value: &str) -> String {
+    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(value))
+}
+
 /// What is at `path` itself, even if it ends in a separator or `.`. A link is
 /// not followed.
 pub fn kind_of(path: &Path) -> Option<fs::FileType> {

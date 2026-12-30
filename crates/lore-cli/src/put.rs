@@ -4,10 +4,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use lore_core::config::TypeRule;
-use lore_core::privacy::{hidden, private_kind};
+use lore_core::privacy::{hidden, private_kind, show_native_path};
 use lore_core::targets::is_page;
 use lore_core::unfinished::{breaks_a_line, shell_native_path, show_call};
-use lore_core::{Config, PrivacyCategory, TreePath};
+use lore_core::{Config, Paths, PrivacyCategory, TreePath};
 use lore_edit::new::{self, Wanted};
 use lore_edit::put::{as_argument, left_by, name_of, plan, Paper, Plan, Wish as Filed};
 use lore_edit::record::Record;
@@ -37,8 +37,9 @@ usage: lore put FILE... --type TYPE --name NAME [LABEL=VALUE]... [--folder DIR]
 
 Files a paper: the file moves to the folder of its type under the name NAME, and
 gets a note with its labels. Several files make one paper with one note, in the
-order of the call. A file may lie outside the collection. Lore does not read the
-paper; the call says what it is. Without --write it only shows what it would do.
+order of the call. A file may lie outside the collection. Lore copies and hashes
+the paper without reading labels from inside it; the call says what it is.
+Without --write it only shows what it would do.
 
   --type TYPE          what the paper is: a type in lore.yaml
   --name NAME          the name of the note and of the file, without an ending
@@ -112,7 +113,8 @@ pub fn parse(args: &[OsString], usage: &'static str) -> Result<Parsed<Filing>, P
                 parsed.folder = Some(value.into());
             }
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             // `flag` is empty behind `--`, where everything is a file.
@@ -254,7 +256,7 @@ pub fn has_a_note(files: &[PathBuf], settings: &Config) -> Result<(), String> {
         Some(file) => Err(format!(
             "{}: this kind of file gets no note. Kinds: {}. Add its ending to note_for in \
              lore.yaml, or move it by hand.",
-            file.display(),
+            show_native_path(Paths::Revealed, file),
             settings.note_for.join(", ")
         )),
         None => Ok(()),

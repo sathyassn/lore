@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 
 use lore_core::folder::{
     cause, format_limit, read_bounded, read_path_bounded, Folder, NotOpened, ReadBounded,
-    MAX_CONTROL_BYTES, MAX_OUTPUT_BYTES,
+    MAX_CONFIG_BYTES, MAX_CONTROL_BYTES, MAX_OUTPUT_BYTES,
 };
 use lore_core::index::is_generated;
 pub use lore_core::layers::{set, Set, SETS};
+use lore_core::privacy::show_native_path;
 pub use lore_core::unfinished::in_quotes;
 use lore_core::unfinished::UNFINISHED;
-use lore_core::{Config, CONFIG_FILE};
+use lore_core::{Config, Paths, CONFIG_FILE};
 
 use crate::preview::Preview;
 use crate::record::Record;
@@ -382,7 +383,30 @@ impl Part {
             }
         };
         self.kept = there;
+        if self.kept.is_none() && !matches!(self.content, Content::Folder) {
+            let limit = self.read_limit();
+            if self.new_content().len() as u64 > limit {
+                return Err(format!(
+                    "{} would be larger than {}. Nothing written.",
+                    self.path,
+                    format_limit(limit)
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Whether this part updates `AGENTS.md`.
+    pub fn is_agents(&self) -> bool {
+        self.name == AGENTS
+    }
+
+    fn read_limit(&self) -> u64 {
+        if self.name == CONFIG_FILE {
+            MAX_CONFIG_BYTES
+        } else {
+            MAX_CONTROL_BYTES
+        }
     }
 
     /// Refuses a folder that is there in other capitals: on many disks the two
@@ -462,6 +486,21 @@ impl Part {
 
     /// Finds out, before the first write, whether this one will work.
     fn may_be_written(&self) -> Result<(), Stopped> {
+        if !matches!(self.content, Content::Folder) {
+            let limit = self.read_limit();
+            if self.new_content().len() as u64 > limit {
+                return Err(Stopped {
+                    cause: format!(
+                        "{} would be larger than {}.",
+                        self.path,
+                        format_limit(limit)
+                    ),
+                    next: "Shorten it, then run again.".to_string(),
+                    done: Vec::new(),
+                    left: Vec::new(),
+                });
+            }
+        }
         if let Some(name) = self.no_folder_on_the_way() {
             return Err(Stopped {
                 cause: format!("{name} is not a folder."),
@@ -637,7 +676,7 @@ pub fn hook(root: &Path) -> Hook {
     let file = hooks_folder(top).join("pre-commit");
     let shown = || {
         let shown = file.strip_prefix(top).unwrap_or(&file);
-        shown.display().to_string()
+        show_native_path(Paths::Revealed, shown)
     };
     match read_path_bounded(&file, MAX_CONTROL_BYTES) {
         Ok(text) if calls_lore(&String::from_utf8_lossy(&text)) => {
@@ -711,6 +750,30 @@ fn named_hooks_folder(config: &str) -> Option<&str> {
         }
     }
     found.filter(|folder| !folder.is_empty())
+}
+
+/// Whether the collection's path inside its repository holds a segment that
+/// [`show_native_path`] hides (such as an email address or a percent-encoded
+/// private folder name).
+pub fn folder_has_hidden(root: &Path) -> bool {
+    let top = repository(root).unwrap_or(root);
+    let inside = root.strip_prefix(top).unwrap_or(Path::new(""));
+    if inside.as_os_str().is_empty() {
+        return false;
+    }
+    let raw: String = inside
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    show_native_path(Paths::Revealed, Path::new(&raw)) != raw
+}
+
+/// Like [`hook_line`], but returns `None` when the collection's relative path
+/// inside its repository holds a hidden private segment so callers never print
+/// an unmasked path or a broken `[hidden]` shell command to copy.
+pub fn hook_line_shown(root: &Path) -> Option<String> {
+    (!folder_has_hidden(root)).then(|| hook_line(root))
 }
 
 /// The line that a hook needs. Git starts a hook at the top of the repository.

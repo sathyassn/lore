@@ -219,7 +219,11 @@ fn usage_lists_all_parsed_options_across_commands() {
     let set_help = lore(["set", "--help"]);
     assert_eq!(set_help.code, 0);
     let set_header = set_help.stdout.split("\n\n").next().unwrap();
-    assert!(set_header.contains("[LABEL=VALUE]..."), "{set_header}");
+    assert!(
+        set_header.contains("(LABEL=VALUE | --rename OLD=NEW)...")
+            && set_header.contains("[--save-preview FILE | [--preview FILE] [--write]]"),
+        "{set_header}"
+    );
 }
 
 #[test]
@@ -282,4 +286,116 @@ fn refusals_state_cause_and_next_command() {
             out.stderr
         );
     }
+}
+
+#[test]
+fn refusals_mask_user_name_in_put_init_set_and_unknown_args() {
+    let root = clean_tree("cli-mask-refusals");
+    let empty_dir = scratch("cli-mask-init");
+    let r = root.to_str().unwrap();
+    let e = empty_dir.to_str().unwrap();
+    let secret = "alice99secret";
+
+    // Real unsupported file under a fake HOME: exercises `put::has_a_note` masking.
+    let home_base = scratch("cli-mask-home");
+    let fake_home = home_base.join(secret);
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let home_exe = fake_home.join("file.exe");
+    std::fs::write(&home_exe, b"bin").unwrap();
+    let mut put_home_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    put_home_cmd
+        .args([
+            "put",
+            home_exe.to_str().unwrap(),
+            "--type",
+            "note",
+            "--name",
+            "a",
+            "--folder",
+            r,
+        ])
+        .env("HOME", &fake_home);
+    let put_home = common::run_lore(&mut put_home_cmd);
+    let put_home_err = String::from_utf8_lossy(&put_home.stderr);
+    assert_eq!(put_home.status.code(), Some(2), "{put_home_err}");
+    assert!(
+        put_home_err.contains("this kind of file gets no note") && !put_home_err.contains(secret),
+        "put leaked HOME user name:\n{put_home_err}"
+    );
+
+    // Real unsupported file in a private email-named folder.
+    let priv_dir = home_base.join(format!("{secret}@corp.test"));
+    std::fs::create_dir_all(&priv_dir).unwrap();
+    let priv_exe = priv_dir.join("file.exe");
+    std::fs::write(&priv_exe, b"bin").unwrap();
+    let put_priv = lore([
+        "put",
+        priv_exe.to_str().unwrap(),
+        "--type",
+        "note",
+        "--name",
+        "a",
+        "--folder",
+        r,
+    ]);
+    assert_eq!((put_priv.code, put_priv.stdout.as_str()), (2, ""));
+    assert!(
+        put_priv.stderr.contains("this kind of file gets no note")
+            && !put_priv.stderr.contains(secret),
+        "put leaked private folder name:\n{}",
+        put_priv.stderr
+    );
+
+    let bad_set = format!("/Users/{secret}/myset");
+    let bad_opt = format!("--/Users/{secret}/opt");
+    let bad_cmd = format!("/Users/{secret}/cmd");
+
+    for args in [
+        vec!["init", e, "--set", &bad_set],
+        vec!["set", "README.md", &bad_opt],
+        vec![&bad_cmd],
+    ] {
+        let out = lore(&args);
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{args:?}");
+        assert!(
+            !out.stderr.contains(secret),
+            "{args:?} leaked user name in stderr:\n{}",
+            out.stderr
+        );
+    }
+}
+
+#[test]
+fn init_preview_masks_agents_line_and_git_hook_hint_for_private_paths() {
+    let base = scratch("cli-init-mask-hints");
+    let repo = base.join("repo");
+    let secret_folder = "alice%40corp.test";
+    let other_user = "bob99other";
+    let col = repo.join(secret_folder).join("docs");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&col).unwrap();
+    std::fs::write(
+        repo.join(".git/config"),
+        format!("[core]\n\thooksPath = /home/{other_user}/hooks\n"),
+    )
+    .unwrap();
+
+    let out = lore(["init", col.to_str().unwrap(), "--set", "personal-affairs"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let combined = format!("{}{}", out.stdout, out.stderr);
+    assert!(
+        !combined.contains(secret_folder) && !combined.contains(other_user),
+        "init leaked private folder or hooksPath user:\n{combined}"
+    );
+    assert!(
+        !out.stdout.contains("#!/bin/sh"),
+        "must not print a copyable hook line when paths are hidden:\n{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("/home/[hidden]/hooks/pre-commit")
+            && out.stdout.contains("no line to copy is printed"),
+        "expected masked hook guidance:\n{}",
+        out.stdout
+    );
 }

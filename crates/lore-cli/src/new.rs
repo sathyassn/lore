@@ -74,7 +74,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<NewArgs>, ParseError> {
                 name = Some(as_text(&value)?);
             }
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ => words.push(as_text(arg)?),

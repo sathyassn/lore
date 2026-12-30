@@ -195,7 +195,7 @@ pub(crate) fn check_links(
                     let (name, heading) = wiki_parts(&link.target);
                     let target = if name.is_empty() {
                         Some(index)
-                    } else if is_windows_drive_path(name) || is_unc_path(name) {
+                    } else if is_drive_path(name) || is_unc_path(name) {
                         findings.push(link_finding("link-escapes-root", doc, link));
                         None
                     } else {

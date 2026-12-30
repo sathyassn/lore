@@ -20,11 +20,6 @@ without_labels:
   # How release archives are built and checked.
   - release.md
 
-privacy:
-  # The address block 100.64.0.0/10 is public (RFC 6598). capabilities.md names it.
-  # Any other private address stops.
-  allow_private_ips: ["100.64.0.0"]
-
 types:
   decision:
     folder: decisions

@@ -190,3 +190,23 @@ fn an_added_document_with_the_right_type_is_found_among_its_type() {
         );
     }
 }
+
+#[test]
+fn own_docs_exempts_rfc_cgnat_block_and_stops_bare_or_narrower_subnet() {
+    // Lore's own docs/ names `100.64.0.0/10` in capabilities.md with no
+    // allow_private_ips override in docs/lore.yaml.
+    let clean = lore([Path::new("check"), &docs()]);
+    assert_eq!(clean.code, 0, "{}{}", clean.stdout, clean.stderr);
+
+    // Bare `100.64.0.0` and a narrower block `100.64.0.0/24` still stop.
+    for (label, addr) in [
+        ("bare-cgnat", "100.64.0.0"),
+        ("narrow-cgnat", "100.64.0.0/24"),
+    ] {
+        let stops = stops_with(label, "capabilities.md", |text| {
+            format!("{text}\nHost {addr}.\n")
+        });
+        assert_eq!(stops.len(), 1, "{label}: {stops:?}");
+        assert!(stops[0].contains("100.[REDACTED]"), "{label}: {stops:?}");
+    }
+}
