@@ -22,6 +22,9 @@ use crate::{walk, InputError};
 pub(crate) struct Between {
     /// Whether another document links to it.
     pub inbound: Vec<bool>,
+    /// Other documents that mention this document's path in inline code spans
+    /// (does not count as a link; named on orphan reports).
+    pub cited_in_code: Vec<BTreeSet<TreePath>>,
     /// The documents it links to. Empty unless an index is made.
     pub links_out: Vec<BTreeSet<TreePath>>,
     /// The documents that link to it. Empty unless an index is made.
@@ -47,6 +50,7 @@ pub(crate) fn check_links(
         candidate_paths,
     );
     let mut inbound = vec![false; docs.len()];
+    let mut cited_in_code: Vec<BTreeSet<TreePath>> = vec![BTreeSet::new(); docs.len()];
     let mut links_out: Vec<BTreeSet<TreePath>> = if collect_index {
         vec![BTreeSet::new(); docs.len()]
     } else {
@@ -98,6 +102,8 @@ pub(crate) fn check_links(
                     .say("]. Add a line that defines it, or write the address behind the text."),
             );
         }
+        let mut resolved_links: Vec<(&Link, Option<usize>)> = Vec::new();
+        let mut row_targets: HashMap<usize, HashSet<usize>> = HashMap::new();
         for link in body.links.iter().chain(&body.html_links) {
             let target_doc = match link.kind {
                 LinkKind::Markdown => {
@@ -211,17 +217,44 @@ pub(crate) fn check_links(
             };
             if let Some(t) = target_doc {
                 if t != index {
-                    inbound[t] = true;
-                    if !in_circle[t]
-                        && !successors[t].is_empty()
-                        && successors[t].iter().all(|next| next.doc != Some(index))
-                    {
-                        to_replaced[t] += 1;
+                    for &row in &link.link_table_rows {
+                        row_targets.entry(row).or_default().insert(t);
                     }
-                    if collect_index {
-                        links_out[index].insert(docs[t].path.clone());
-                        links_in[t].insert(doc.path.clone());
-                    }
+                }
+            }
+            resolved_links.push((link, target_doc));
+        }
+        for (link, target_doc) in resolved_links {
+            let Some(t) = target_doc else { continue };
+            if t == index {
+                continue;
+            }
+            inbound[t] = true;
+            let row_links_successor = !link.has_non_table_use
+                && !link.table_rows.is_empty()
+                && link.table_rows.iter().all(|row| {
+                    row_targets.get(row).is_some_and(|targets| {
+                        successors[t]
+                            .iter()
+                            .any(|next| next.doc.is_some_and(|s| targets.contains(&s)))
+                    })
+                });
+            if !in_circle[t]
+                && !successors[t].is_empty()
+                && successors[t].iter().all(|next| next.doc != Some(index))
+                && !row_links_successor
+            {
+                to_replaced[t] += 1;
+            }
+            if collect_index {
+                links_out[index].insert(docs[t].path.clone());
+                links_in[t].insert(doc.path.clone());
+            }
+        }
+        for span in &body.code_spans {
+            if let Some(t) = resolve_code_span(dir, span, doc_index) {
+                if t != index {
+                    cited_in_code[t].insert(doc.path.clone());
                 }
             }
         }
@@ -246,6 +279,7 @@ pub(crate) fn check_links(
     }
     Between {
         inbound,
+        cited_in_code,
         links_out,
         links_in,
         in_circle,
@@ -310,6 +344,40 @@ pub fn new_faults_in_labels(
     let is_same = |a: &Finding, b: &Finding| (&a.path, &a.message) == (&b.path, &b.message);
     all.retain(|fault| is_new(&fault.path) && !old.iter().any(|old| is_same(old, fault)));
     all
+}
+
+/// Resolves a Markdown path from an inline code span against `doc_index`,
+/// checking exact collection-relative paths first and then paths relative to
+/// the citing document's parent folder `dir`.
+fn resolve_code_span(dir: &[u8], span: &str, doc_index: &HashMap<&[u8], usize>) -> Option<usize> {
+    let trimmed = span.strip_prefix('/').unwrap_or(span);
+    if let Some(&target) = doc_index.get(trimmed.as_bytes()) {
+        return Some(target);
+    }
+    if span.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&[u8]> = if dir.is_empty() {
+        Vec::new()
+    } else {
+        dir.split(|&b| b == b'/')
+            .filter(|p| !p.is_empty())
+            .collect()
+    };
+    for part in span.as_bytes().split(|&b| b == b'/') {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(&b'/');
+    doc_index.get(joined.as_slice()).copied()
 }
 
 /// The folder of the repository that `root` lies in.

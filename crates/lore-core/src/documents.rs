@@ -781,6 +781,7 @@ pub(crate) fn analyze(
     };
     let Between {
         inbound,
+        cited_in_code,
         links_out,
         links_in,
         in_circle,
@@ -831,10 +832,19 @@ pub(crate) fn analyze(
             Switch::Stop => Finding::new,
         };
         let mut finding = new(Check::Orphans, "orphan", doc.path.clone())
-            .say(
-                "no other document links to this one. Link to it, or name it under entry_points \
-                 in lore.yaml.",
-            )
+            .say("no other document links to this one");
+        let mentions = &cited_in_code[index];
+        if let Some(first) = mentions.iter().next() {
+            finding = finding
+                .say(" (mentioned in code in ")
+                .say_path(first.display());
+            if mentions.len() > 1 {
+                finding = finding.say(format!(" and {} more", mentions.len() - 1));
+            }
+            finding = finding.say(")");
+        }
+        let mut finding = finding
+            .say(". Link to it, or name it under entry_points in lore.yaml.")
             .ruled_by(config.layer_of_check("orphans"));
         if let Some(name) = doc_type {
             finding = finding.with(Fact::DocType(name.to_string()));
