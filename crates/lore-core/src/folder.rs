@@ -5,8 +5,103 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+
+/// The largest existing output or document that Lore reads back into memory
+/// when no smaller `max_file_bytes` applies: 64 MiB.
+pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Why a bounded read of an open file stopped.
+#[derive(Debug)]
+pub enum ReadBounded {
+    /// The path or open handle is not a regular file (e.g. a directory,
+    /// named pipe, or device).
+    NotRegular,
+    /// The file exceeds `limit` bytes, either by its metadata length or while
+    /// reading.
+    TooLarge {
+        size: u64,
+        limit: u64,
+    },
+    Io(io::Error),
+}
+
+/// A number of bytes in the largest binary unit that needs no fraction.
+pub fn format_limit(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    match bytes {
+        0 => "0 bytes".to_string(),
+        _ if bytes.is_multiple_of(MIB) => format!("{} MiB", bytes / MIB),
+        _ if bytes.is_multiple_of(KIB) => format!("{} KiB", bytes / KIB),
+        _ => format!("{bytes} bytes"),
+    }
+}
+
+/// Reads from `reader` into `bytes`, refusing if `reported_len` or the total
+/// bytes read exceed `limit`.
+///
+/// Checks `reported_len > limit` first so an already-oversized file is
+/// rejected without reading any bytes, then reads through
+/// `take(remaining.saturating_add(1))`: if a file grows after its metadata
+/// length was read, at most one extra probe byte past `limit` is read to
+/// detect the overflow and return [`ReadBounded::TooLarge`].
+pub fn read_bounded_from_reader<R: Read>(
+    reader: R,
+    bytes: &mut Vec<u8>,
+    reported_len: u64,
+    limit: u64,
+) -> Result<(), ReadBounded> {
+    if reported_len > limit {
+        return Err(ReadBounded::TooLarge {
+            size: reported_len,
+            limit,
+        });
+    }
+    let already = bytes.len() as u64;
+    if already > limit {
+        return Err(ReadBounded::TooLarge {
+            size: already,
+            limit,
+        });
+    }
+    let remaining = limit - already;
+    reader
+        .take(remaining.saturating_add(1))
+        .read_to_end(bytes)
+        .map_err(ReadBounded::Io)?;
+    if bytes.len() as u64 > limit {
+        return Err(ReadBounded::TooLarge {
+            size: bytes.len() as u64,
+            limit,
+        });
+    }
+    Ok(())
+}
+
+/// Reads the rest of an open `file` into `bytes`, refusing if the file's
+/// metadata length or the total bytes read exceed `limit`.
+///
+/// Checks `file.metadata()?.len() > limit` first so a huge file is rejected
+/// before allocating, then delegates to [`read_bounded_from_reader`], which
+/// reads at most one extra probe byte past `limit` to detect a file that grows
+/// while being read.
+pub fn read_bounded_into(file: &File, bytes: &mut Vec<u8>, limit: u64) -> Result<(), ReadBounded> {
+    let meta = file.metadata().map_err(ReadBounded::Io)?;
+    if !meta.is_file() {
+        return Err(ReadBounded::NotRegular);
+    }
+    read_bounded_from_reader(file, bytes, meta.len(), limit)
+}
+
+/// Reads an open `file` from its current position, refusing if it exceeds
+/// `limit` bytes.
+pub fn read_bounded(file: &File, limit: u64) -> Result<Vec<u8>, ReadBounded> {
+    let mut bytes = Vec::new();
+    read_bounded_into(file, &mut bytes, limit)?;
+    Ok(bytes)
+}
 
 /// What a folder holds under a name. A link is not followed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

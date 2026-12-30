@@ -624,24 +624,201 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
 /// Point 78: such a file may be larger than the memory.
 #[test]
 fn index_10_a_very_large_file_of_somebody_else_is_not_read() {
+    use lore_core::folder::{read_bounded_into, ReadBounded, MAX_OUTPUT_BYTES};
+    use std::io::Seek;
+
     let root = collection("index-10-large");
     let base = scratch("index-10-large-out");
-    // It takes no room on the disk, but reading it would take minutes.
-    let large = fs::File::create(base.join("large.md")).unwrap();
-    large.set_len(1 << 40).unwrap();
+    let over = MAX_OUTPUT_BYTES + 1;
     let place = base.join("large.md");
-    let place = place.to_str().unwrap();
+    let large = fs::File::create(&place).unwrap();
+    large.set_len(over).unwrap();
+    let place_str = place.to_str().unwrap();
     let begun = std::time::Instant::now();
-    assert_eq!(index(&root, &["--output", place]).code, 2);
-    let check = index(&root, &["--output", place, "--check"]);
-    assert_eq!(check.code, 1);
+    let out = index(&root, &["--output", place_str]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("large.md")
+            && out.stderr.contains("64 MiB")
+            && out.stderr.contains("Nothing written."),
+        "{}",
+        out.stderr
+    );
+    let check = index(&root, &["--output", place_str, "--check"]);
+    assert_eq!(check.code, 1, "{}", check.stderr);
     assert!(
         check.stdout.contains("is not the index"),
         "{}",
         check.stdout
     );
     assert!(begun.elapsed() < std::time::Duration::from_secs(20));
-    assert_eq!(large.metadata().unwrap().len(), 1 << 40);
+    assert_eq!(large.metadata().unwrap().len(), over);
+
+    // Prove the bounded helper refuses before reading past the limit.
+    let mut probe = fs::File::open(&place).unwrap();
+    let mut buf = Vec::new();
+    assert!(matches!(
+        read_bounded_into(&probe, &mut buf, MAX_OUTPUT_BYTES),
+        Err(ReadBounded::TooLarge { size, limit }) if size == over && limit == MAX_OUTPUT_BYTES
+    ));
+    assert!(buf.len() as u64 <= MAX_OUTPUT_BYTES);
+    assert_eq!(buf.len(), 0);
+    assert_eq!(probe.stream_position().unwrap(), 0);
+}
+
+#[test]
+fn index_10_a_very_large_file_with_lores_mark_is_refused_on_check() {
+    use lore_core::folder::{read_bounded_into, ReadBounded, MAX_OUTPUT_BYTES};
+    use std::io::{Read, Seek, Write};
+
+    let root = collection("index-10-large-marked");
+    let base = scratch("index-10-large-marked-out");
+    let over = MAX_OUTPUT_BYTES + 1;
+    let place = base.join("marked.md");
+    let mut marked = fs::File::create(&place).unwrap();
+    marked
+        .write_all(
+            b"<!-- Made by lore index on 2026-12-24 from 3 documents and 1 file. Do not edit. -->\n",
+        )
+        .unwrap();
+    marked.set_len(over).unwrap();
+    let place_str = place.to_str().unwrap();
+    let begun = std::time::Instant::now();
+    let check = index(&root, &["--output", place_str, "--check"]);
+    assert_eq!(check.code, 2, "{}", check.stderr);
+    assert!(
+        check.stderr.contains("marked.md")
+            && check.stderr.contains("64 MiB")
+            && check.stderr.contains("Nothing written."),
+        "{}",
+        check.stderr
+    );
+    let write_out = index(&root, &["--output", place_str]);
+    assert_eq!(write_out.code, 2, "{}", write_out.stderr);
+    assert!(
+        write_out.stderr.contains("marked.md")
+            && write_out.stderr.contains("64 MiB")
+            && write_out.stderr.contains("Nothing written."),
+        "{}",
+        write_out.stderr
+    );
+    assert!(begun.elapsed() < std::time::Duration::from_secs(20));
+    assert_eq!(marked.metadata().unwrap().len(), over);
+
+    // After reading the 64-byte header, the bounded continuation reads no more.
+    let mut probe = fs::File::open(&place).unwrap();
+    let mut buf = Vec::new();
+    Read::by_ref(&mut probe)
+        .take(64)
+        .read_to_end(&mut buf)
+        .unwrap();
+    assert!(matches!(
+        read_bounded_into(&probe, &mut buf, MAX_OUTPUT_BYTES),
+        Err(ReadBounded::TooLarge { size, limit }) if size == over && limit == MAX_OUTPUT_BYTES
+    ));
+    assert_eq!(buf.len(), 64);
+    assert_eq!(probe.stream_position().unwrap(), 64);
+}
+
+#[test]
+fn read_bounded_enforces_exact_limit_and_limit_plus_one() {
+    use lore_core::folder::{
+        read_bounded, read_bounded_from_reader, read_bounded_into, ReadBounded,
+    };
+    use std::io::{Read, Seek};
+
+    let base = scratch("read-bounded-helper");
+    let exact_path = base.join("exact.txt");
+    let over_path = base.join("over.txt");
+    fs::write(&exact_path, vec![b'a'; 16]).unwrap();
+    fs::write(&over_path, vec![b'b'; 17]).unwrap();
+
+    let exact = fs::File::open(&exact_path).unwrap();
+    assert_eq!(read_bounded(&exact, 16).unwrap(), vec![b'a'; 16]);
+
+    let mut over = fs::File::open(&over_path).unwrap();
+    let mut over_buf = Vec::new();
+    assert!(matches!(
+        read_bounded_into(&over, &mut over_buf, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(over_buf.len(), 0);
+    assert_eq!(over.stream_position().unwrap(), 0);
+
+    let mut exact_prefixed = fs::File::open(&exact_path).unwrap();
+    let mut buf = Vec::new();
+    Read::by_ref(&mut exact_prefixed)
+        .take(8)
+        .read_to_end(&mut buf)
+        .unwrap();
+    read_bounded_into(&exact_prefixed, &mut buf, 16).unwrap();
+    assert_eq!(buf.len(), 16);
+
+    let mut over_prefixed = fs::File::open(&over_path).unwrap();
+    let mut buf = Vec::new();
+    Read::by_ref(&mut over_prefixed)
+        .take(8)
+        .read_to_end(&mut buf)
+        .unwrap();
+    assert!(matches!(
+        read_bounded_into(&over_prefixed, &mut buf, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(buf.len(), 8);
+    assert_eq!(over_prefixed.stream_position().unwrap(), 8);
+
+    // Deterministic growth after metadata length was read: reader reports 8
+    // bytes (<= 16) but actually yields 100 bytes; read stops after 16 + 1
+    // probe byte and refuses.
+    struct CountingReader {
+        data: Vec<u8>,
+        pos: usize,
+    }
+    impl Read for CountingReader {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let left = &self.data[self.pos..];
+            let n = left.len().min(out.len());
+            out[..n].copy_from_slice(&left[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    let mut growing = CountingReader {
+        data: vec![b'g'; 100],
+        pos: 0,
+    };
+    let mut grown = Vec::new();
+    assert!(matches!(
+        read_bounded_from_reader(&mut growing, &mut grown, 8, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(grown.len(), 17);
+    assert_eq!(growing.pos, 17);
+
+    let mut growing_prefixed = CountingReader {
+        data: vec![b'p'; 50],
+        pos: 0,
+    };
+    let mut grown_prefixed = vec![b'h'; 8];
+    assert!(matches!(
+        read_bounded_from_reader(&mut growing_prefixed, &mut grown_prefixed, 8, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(grown_prefixed.len(), 17);
+    assert_eq!(growing_prefixed.pos, 9);
 }
 
 #[test]

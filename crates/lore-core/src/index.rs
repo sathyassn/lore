@@ -17,7 +17,9 @@ use crate::config::Config;
 use crate::date::Date;
 use crate::documents::{analyze, Cause, Unread};
 use crate::files::Successor;
-use crate::folder::{cause, Folder, NotOpened};
+use crate::folder::{
+    cause, format_limit, read_bounded_into, Folder, NotOpened, ReadBounded, MAX_OUTPUT_BYTES,
+};
 use crate::links::file_name;
 use crate::privacy::{is_markdown_path, show_names};
 use crate::report::{one_line, redact_bytes, Level, Paths, Report, TreePath};
@@ -701,6 +703,13 @@ pub fn check_drift(targets: &[(ArtifactKind, PathBuf, String)]) -> Result<DriftR
             Ok(Existing::Nothing) => DriftStatus::Missing,
             Ok(Existing::Foreign { .. }) => DriftStatus::Foreign,
             Ok(Existing::Own(actual)) => status_of(*kind, &actual, expected),
+            Ok(Existing::TooLarge { limit }) => {
+                return Err(InputError(format!(
+                    "cannot read output {}: larger than {}. Nothing written.",
+                    target.display(),
+                    format_limit(limit)
+                )));
+            }
             Err(e) => {
                 return Err(InputError(format!(
                     "cannot read output {}: {}",
@@ -730,10 +739,16 @@ pub enum Existing {
     Foreign {
         by_hand: bool,
     },
+    /// An existing file whose beginning looks generated (or is empty) and that
+    /// exceeds the bounded output read limit.
+    TooLarge {
+        limit: u64,
+    },
 }
 
 /// Reads the regular file at `target`, and only the beginning of one that
-/// cannot be an index: such a file may be larger than the memory.
+/// cannot be an index: such a file may be larger than the memory. A file whose
+/// beginning looks generated is also bounded by [`MAX_OUTPUT_BYTES`].
 pub fn read_existing(target: &Path) -> std::io::Result<Existing> {
     let mut file = match open_output(target) {
         Ok(file) => file,
@@ -747,8 +762,12 @@ pub fn read_existing(target: &Path) -> std::io::Result<Existing> {
     if !content.is_empty() && !begins_as_generated(&content) {
         return Ok(Existing::Foreign { by_hand: false });
     }
-    file.read_to_end(&mut content)?;
-    Ok(existing_of(content))
+    match read_bounded_into(&file, &mut content, MAX_OUTPUT_BYTES) {
+        Ok(()) => Ok(existing_of(content)),
+        Err(ReadBounded::NotRegular) => Err(ErrorKind::InvalidInput.into()),
+        Err(ReadBounded::TooLarge { limit, .. }) => Ok(Existing::TooLarge { limit }),
+        Err(ReadBounded::Io(e)) => Err(e),
+    }
 }
 
 /// What the regular file with `content` is to `lore index`.

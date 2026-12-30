@@ -6,10 +6,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use lore_core::config::IndexPlace;
-use lore_core::folder::{cause, Folder};
+use lore_core::folder::{cause, format_limit, Folder};
 use lore_core::index::{
     build as build_index, check_drift, existing_of, number_of, read_existing, show_target,
-    tree_relative_path, Existing, Place,
+    tree_relative_path, DriftReport, Existing, Place,
 };
 use lore_core::privacy::first_private_line;
 use lore_core::unfinished::UNFINISHED;
@@ -326,6 +326,18 @@ fn named(targets: &[Target], paths: Paths, message: String) -> String {
     message
 }
 
+/// `message` with `target`'s raw `Display` path replaced by its shown or
+/// redacted `target.name` (used for single-target core errors such as
+/// `check_drift`).
+fn named_raw(target: &Target, message: String) -> String {
+    let raw = target.path.display().to_string();
+    if raw != target.name {
+        message.replace(&raw, &target.name)
+    } else {
+        message
+    }
+}
+
 fn one_file(names: &[String]) -> String {
     format!(
         "{} would be the same file. Nothing written.",
@@ -386,6 +398,10 @@ fn own_content(target: &Target, existing: Existing) -> Result<Option<Vec<u8>>, S
         )),
         Existing::Foreign { by_hand: false } => Err(format!(
             "{name} was not made by Lore. Nothing written. Give another place with {option}."
+        )),
+        Existing::TooLarge { limit } => Err(format!(
+            "cannot read output {name}: larger than {}. Nothing written.",
+            format_limit(limit)
         )),
     }
 }
@@ -459,8 +475,16 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
     for (n, target) in targets.iter().enumerate() {
         if args.check {
             // A document named as an output is still a document.
-            if let Existing::Foreign { .. } = look_at(target)? {
-                continue;
+            match look_at(target)? {
+                Existing::Foreign { .. } => continue,
+                Existing::TooLarge { limit } => {
+                    return Err(format!(
+                        "cannot read output {}: larger than {}. Nothing written.",
+                        target.name,
+                        format_limit(limit)
+                    ));
+                }
+                Existing::Nothing | Existing::Own(_) => {}
             }
         } else {
             let (id, old) = match found[n].take() {
@@ -532,12 +556,13 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
             body
         }
         None if args.check => {
-            let compared: Vec<_> = targets
-                .iter()
-                .zip(rendered)
-                .map(|(target, text)| (target.kind, target.path.clone(), text))
-                .collect();
-            let drift = check_drift(&compared).map_err(|e| e.to_string())?;
+            let mut items = Vec::with_capacity(targets.len());
+            for (target, text) in targets.iter().zip(rendered) {
+                let one = check_drift(&[(target.kind, target.path.clone(), text)])
+                    .map_err(|e| named_raw(target, e.to_string()))?;
+                items.extend(one.items);
+            }
+            let drift = DriftReport { items };
             if !drift.is_up_to_date() {
                 code = code.max(1);
             }

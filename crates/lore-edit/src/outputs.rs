@@ -10,10 +10,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use lore_core::folder::{self, id_of};
+use lore_core::folder::{self, format_limit, id_of, read_bounded, ReadBounded, MAX_OUTPUT_BYTES};
 use lore_core::index::{resolve_location, show_target};
 use lore_core::{ArtifactKind, Paths};
 
@@ -486,13 +486,20 @@ fn read_at(
         Some(false) => return Err(not_a_regular_file(mode, path)),
         Some(true) => {}
     }
-    let mut file = folder.open_file(name, false).map_err(&failed)?;
+    let file = folder.open_file(name, false).map_err(&failed)?;
     let meta = file.metadata().map_err(&failed)?;
     if !meta.is_file() {
         return Err(not_a_regular_file(mode, path));
     }
-    let mut content = Vec::new();
-    file.read_to_end(&mut content).map_err(&failed)?;
+    let content = read_bounded(&file, MAX_OUTPUT_BYTES).map_err(|e| match e {
+        ReadBounded::NotRegular => not_a_regular_file(mode, path),
+        ReadBounded::TooLarge { limit, .. } => format!(
+            "cannot read output {}: larger than {}. Nothing written.",
+            show_path(mode, path),
+            format_limit(limit)
+        ),
+        ReadBounded::Io(e) => failed(e),
+    })?;
     Ok(Some((id_of(&meta), content)))
 }
 
@@ -647,14 +654,18 @@ impl<'a> Unplaced<'a> {
                 _ => cannot_write(mode, path, &e),
             })?;
         let holds = |name: &OsStr, content: &[u8]| {
+            // Never read more than `MAX_OUTPUT_BYTES` (plus one probe byte)
+            // during rollback comparison; if comparison is impossible, return
+            // `false` so both files stay preserved on disk.
+            if content.len() as u64 > MAX_OUTPUT_BYTES {
+                return false;
+            }
             place
                 .folder
                 .open_file(name, false)
-                .and_then(|mut file| {
-                    let mut now = Vec::new();
-                    file.read_to_end(&mut now).map(|_| now)
-                })
-                .is_ok_and(|now| now == content)
+                .ok()
+                .and_then(|file| read_bounded(&file, content.len() as u64).ok())
+                .is_some_and(|now| now == content)
         };
         // Rights, owner, group or access list given after the check count as
         // a change too: the old file goes back.
