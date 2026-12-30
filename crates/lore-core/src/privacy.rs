@@ -113,18 +113,29 @@ pub const SAMPLE_DOC_IPS: &[&str] = &[
     "2001:db8::/32",
 ];
 
+/// Exact IANA/RFC private-range CIDR block definitions (RFC 1918 and RFC 6598)
+/// that name a standard block rather than a host or narrower subnet.
+pub const SAMPLE_SPEC_CIDRS: &[&str] = &[
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+];
+
 /// One description of the common sample values that do not stop privacy
 /// checks, built from the single lists above and shown by `lore privacy --help`.
 pub fn sample_values_help() -> String {
     let homes = SAMPLE_HOME_PLACEHOLDERS.join(", ");
     let domains = SAMPLE_EMAIL_DOMAINS.join(", ");
     let ips = SAMPLE_DOC_IPS.join(", ");
+    let spec_cidrs = SAMPLE_SPEC_CIDRS.join(", ");
     format!(
         "Common sample values that do not stop:\n  \
          home path placeholders: {homes} (non-account placeholders only)\n  \
          email domains: {domains} (and subdomains of example.*)\n  \
          GitHub noreply: full placeholders or [bot] addresses at {GITHUB_NOREPLY_DOMAIN}\n  \
-         documentation IP ranges: {ips}"
+         documentation IP ranges: {ips}\n  \
+         RFC private-range block names: {spec_cidrs}"
     )
 }
 
@@ -1249,6 +1260,12 @@ fn scan_private_ips(line: &str, words: Words) -> Vec<LineMatch> {
                     Some(&b'.') => !bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric),
                     Some(&c) => !c.is_ascii_alphanumeric() && c != b'_',
                 };
+                if words == Words::Apart {
+                    if let Some(extra) = is_rfc_spec_cidr(line, i, ip, end) {
+                        i = end + extra;
+                        continue;
+                    }
+                }
                 let classified = classify_private_ip(ip).filter(|_| right_ok);
                 if let Some((code, redacted)) = classified {
                     out.push(LineMatch {
@@ -1266,6 +1283,64 @@ fn scan_private_ips(line: &str, words: Words) -> Vec<LineMatch> {
         i += 1;
     }
     out
+}
+
+fn is_rfc_cidr_boundary_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | '\u{2018}'
+                | '\u{2019}'
+                | '\u{201C}'
+                | '\u{201D}'
+                | '`'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '<'
+                | '>'
+                | ','
+                | ';'
+                | ':'
+                | '|'
+        )
+}
+
+fn is_rfc_spec_cidr(line: &str, start: usize, ip: [u8; 4], end: usize) -> Option<usize> {
+    let prefix: &str = match ip {
+        [10, 0, 0, 0] => "/8",
+        [172, 16, 0, 0] => "/12",
+        [192, 168, 0, 0] => "/16",
+        [100, 64, 0, 0] => "/10",
+        _ => return None,
+    };
+    let rest = line.get(end..)?;
+    let after = rest.strip_prefix(prefix)?;
+    let left_ok = match line.get(..start)?.chars().next_back() {
+        None => true,
+        Some(c) => is_rfc_cidr_boundary_char(c),
+    };
+    if !left_ok {
+        return None;
+    }
+    let mut after_chars = after.chars();
+    let right_ok = match after_chars.next() {
+        None => true,
+        Some('.') => match after_chars.next() {
+            None => true,
+            Some(next) => {
+                next.is_whitespace()
+                    || matches!(
+                        next,
+                        '"' | '\'' | '\u{2019}' | '\u{201D}' | '`' | ')' | ']' | '>'
+                    )
+            }
+        },
+        Some(c) => is_rfc_cidr_boundary_char(c),
+    };
+    right_ok.then_some(prefix.len())
 }
 
 fn is_ip_left_neighbor(b: u8) -> bool {
@@ -2562,6 +2637,59 @@ Owner: ops@example.service.test
             let findings = scan_single(&format!("{exempt}\n"), &[], &[]);
             assert!(findings.is_empty(), "{exempt}: {findings:?}");
             assert_eq!(conceal(exempt, &[]), exempt, "{exempt}");
+        }
+    }
+
+    #[test]
+    fn rfc_specification_cidr_blocks_are_exempt_while_hosts_and_subnets_still_stop() {
+        for spec_block in [
+            "10.0.0.0/8",
+            "RFC 1918 defines 10.0.0.0/8, 172.16.0.0/12, and 192.168.0.0/16.",
+            "RFC 6598 defines CGNAT `100.64.0.0/10`.",
+            "Ranges: \"10.0.0.0/8\" '172.16.0.0/12' (192.168.0.0/16) [100.64.0.0/10] <10.0.0.0/8>; 172.16.0.0/12: 192.168.0.0/16. Next",
+            "Typographic quotes: \u{201C}10.0.0.0/8\u{201D}, \u{2018}172.16.0.0/12\u{2019}, \u{201C}192.168.0.0/16.\u{201D} \u{2018}100.64.0.0/10.\u{2019}",
+            "|10.0.0.0/8|172.16.0.0/12|192.168.0.0/16|100.64.0.0/10|",
+        ] {
+            let findings = scan_single(spec_block, &[], &[]);
+            assert!(findings.is_empty(), "{spec_block}: {findings:?}");
+        }
+        // Bare network bases, narrower subnets, non-allowlisted neighbors
+        // before or after (including non-ASCII letters, hyphen, slash, equals,
+        // or a non-sentence dot), and host IPs must all remain findings.
+        for must_stop in [
+            "10.0.0.0",
+            "172.16.0.0",
+            "192.168.0.0",
+            "100.64.0.0",
+            "10.0.0.0/24",
+            "172.16.0.0/16",
+            "192.168.0.0/24",
+            "100.64.0.0/16",
+            "10.0.0.0/80",
+            "10.0.0.0/8prod",
+            "10.0.0.0/8_a",
+            "10.0.0.0/8-a",
+            "10.0.0.0/8/x",
+            "10.0.0.0/8ä",
+            "ä10.0.0.0/8",
+            "-10.0.0.0/8",
+            "/10.0.0.0/8",
+            "net=10.0.0.0/8",
+            "10.0.0.0/8=prod",
+            "10.0.0.0/8.com",
+            "10.0.0.0/8.0",
+            "-172.16.0.0/12",
+            "172.16.0.0/12ä",
+            "-192.168.0.0/16",
+            "100.64.0.0/10net",
+            "100.64.0.0/10ü",
+            "10.0.0.1",
+            "172.16.4.2",
+            "192.168.1.1",
+            "100.64.0.1",
+        ] {
+            let findings = scan_single(&format!("addr {must_stop}\n"), &[], &[]);
+            assert_eq!(findings.len(), 1, "{must_stop}: {findings:?}");
         }
     }
 }

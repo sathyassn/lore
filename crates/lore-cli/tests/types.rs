@@ -74,7 +74,7 @@ fn settings_files(folder: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn every_settings_file_of_the_repository_is_accepted() {
-    for (folder, count) in [("sets", 4), ("fixtures", 12)] {
+    for (folder, count) in [("sets", 4), ("fixtures", 14)] {
         let mut files = Vec::new();
         settings_files(&repository().join(folder), &mut files);
         assert_eq!(files.len(), count, "{files:?}");

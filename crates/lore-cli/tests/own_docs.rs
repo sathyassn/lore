@@ -157,30 +157,36 @@ fn an_added_document_with_the_right_type_is_found_among_its_type() {
         "{report}"
     );
 
-    // Existing decisions in `docs/` are also found by type.
-    let doc_type = "decision";
-    let expected = "decisions/ADR-0003-rust-workspace-and-parser-dependencies.md";
-    let out = lore([
-        "find".as_ref(),
-        "--folder".as_ref(),
-        copy_docs.as_os_str(),
-        "--type".as_ref(),
-        doc_type.as_ref(),
-        "--limit".as_ref(),
-        "1000".as_ref(),
-        "--format".as_ref(),
-        "json".as_ref(),
-    ]);
-    assert_eq!(out.code, 0, "{doc_type}: {}{}", out.stdout, out.stderr);
-    let found: serde_json::Value = serde_json::from_str(&out.stdout).expect("valid json");
-    let found_paths: Vec<&str> = found["results"]
-        .as_array()
-        .expect("results array")
-        .iter()
-        .map(|entry| entry["path"].as_str().expect("path"))
-        .collect();
-    assert!(
-        found_paths.contains(&expected),
-        "{doc_type}: {found_paths:?}"
-    );
+    // Existing decisions and reports in `docs/` are also found by type.
+    for (doc_type, expected) in [
+        (
+            "decision",
+            "decisions/ADR-0003-rust-workspace-and-parser-dependencies.md",
+        ),
+        ("report", "reports/2026-12-28-false-reports.md"),
+    ] {
+        let out = lore([
+            "find".as_ref(),
+            "--folder".as_ref(),
+            copy_docs.as_os_str(),
+            "--type".as_ref(),
+            doc_type.as_ref(),
+            "--limit".as_ref(),
+            "1000".as_ref(),
+            "--format".as_ref(),
+            "json".as_ref(),
+        ]);
+        assert_eq!(out.code, 0, "{doc_type}: {}{}", out.stdout, out.stderr);
+        let found: serde_json::Value = serde_json::from_str(&out.stdout).expect("valid json");
+        let found_paths: Vec<&str> = found["results"]
+            .as_array()
+            .expect("results array")
+            .iter()
+            .map(|entry| entry["path"].as_str().expect("path"))
+            .collect();
+        assert!(
+            found_paths.contains(&expected),
+            "{doc_type}: {found_paths:?}"
+        );
+    }
 }
