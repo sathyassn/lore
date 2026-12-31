@@ -1557,7 +1557,10 @@ Plain [text]: not-one.md
     #[test]
     fn g37_wikilink_place_keeps_a_doubled_leading_backslash() {
         let share = "\\\\server\\share\\car.md";
-        assert_eq!(wiki_places("[[\\\\server\\share\\car.md]]\n"), [Some(share)]);
+        assert_eq!(
+            wiki_places("[[\\\\server\\share\\car.md]]\n"),
+            [Some(share)]
+        );
         assert_eq!(
             wiki_places("[[\\\\server\\share\\car.md|the car]]\n"),
             [Some(share)]

@@ -20,6 +20,13 @@ without_labels:
   # How release archives are built and checked.
   - release.md
 
+# Pages that need no link to them. The first two are Lore's defaults; the roadmap
+# is entered from README.md at the top of the repository, outside docs/.
+entry_points:
+  - README.md
+  - index.md
+  - plans/roadmap.md
+
 types:
   decision:
     folder: decisions
