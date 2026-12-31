@@ -795,9 +795,14 @@ fn wiki_address(body: &str, inside: Range<usize>, target: &str) -> Option<Range<
     let lead = inside.start + (text.len() - text.trim_start().len());
     let mut start = inside.start + text.find(target)?;
     let mut end = start + target.len();
-    // The parser reads a written `\\` as one backslash, so the address as
-    // written begins with the backslashes before the text it read.
-    if body.as_bytes()[lead..start].iter().all(|b| *b == b'\\') {
+    // The parser reads a written `\\` as one backslash, so an address it read
+    // as starting with a backslash begins with the backslashes before it. A
+    // single escape such as `\!` stays out, and so do blanks the parser kept.
+    // `[[\\]]` alone still reads as one backslash.
+    if target.starts_with('\\')
+        && lead < start
+        && body.as_bytes()[lead..start].iter().all(|b| *b == b'\\')
+    {
         start = lead;
     }
     if target.ends_with('\\') && body.as_bytes().get(end) == Some(&b'|') {
@@ -1537,6 +1542,46 @@ Plain [text]: not-one.md
             .map(|l| &text[l.place.clone().expect("a place")])
             .collect();
         assert_eq!(found, ["Setup", "a\\|b.md"]);
+    }
+
+    /// The written text at the place of each wikilink in `text`.
+    fn wiki_places(text: &str) -> Vec<Option<&str>> {
+        parse(text, 1)
+            .links
+            .iter()
+            .filter(|l| l.kind == LinkKind::Wiki)
+            .map(|l| l.place.clone().map(|place| &text[place]))
+            .collect()
+    }
+
+    #[test]
+    fn g37_wikilink_place_keeps_a_doubled_leading_backslash() {
+        let share = "\\\\server\\share\\car.md";
+        assert_eq!(wiki_places("[[\\\\server\\share\\car.md]]\n"), [Some(share)]);
+        assert_eq!(
+            wiki_places("[[\\\\server\\share\\car.md|the car]]\n"),
+            [Some(share)]
+        );
+        assert_eq!(
+            wiki_places("| a |\n|---|\n| [[\\\\server\\share\\car.md]] |\n"),
+            [Some(share)]
+        );
+        // A single escape is read without its backslash, as the parser does.
+        assert_eq!(wiki_places("[[\\!car]]\n"), [Some("!car")]);
+        assert_eq!(wiki_places("[[car|car]]\n"), [Some("car")]);
+        assert_eq!(
+            wiki_places("| a |\n|---|\n| [[Über\\|wie es geht]] |\n"),
+            [Some("Über")]
+        );
+    }
+
+    #[test]
+    fn wikilink_place_after_blanks_the_parser_kept() {
+        assert_eq!(wiki_places("[[ car]]\n"), [Some("car")]);
+        assert_eq!(wiki_places("[[\u{3000}car]]\n"), [Some("car")]);
+        for place in wiki_places("[[   ]]\n").into_iter().flatten() {
+            assert_eq!(place.trim(), "");
+        }
     }
 
     #[test]

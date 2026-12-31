@@ -834,6 +834,23 @@ fn g37_paths_with_a_drive_letter_are_refused() {
 }
 
 #[test]
+fn g37_a_single_escape_in_a_wikilink_still_finds_its_page() {
+    // Every system allows `!` in a file name.
+    let top = collection("g37-single-escape");
+    let docs = top.join("docs");
+    write(&docs, "notes/!car.md", NOTE);
+    write(
+        &docs,
+        "notes/a.md",
+        "---\ntype: note\ntitle: A\ndate: 2026-06-01\n---\n\n# A\n\n[[\\!car]]\n",
+    );
+
+    let checked = lore_in(&docs, &["check"]);
+    assert_eq!(checked.code, 0, "{}{}", checked.stdout, checked.stderr);
+    assert!(checked.stdout.contains(", 0 stop, "), "{}", checked.stdout);
+}
+
+#[test]
 fn every_command_hides_home_name_on_missing_collection() {
     let secret_user = "secretaccount99";
     let missing = format!("/home/{secret_user}/lore-does-not-exist-dir");
