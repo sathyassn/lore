@@ -1062,6 +1062,7 @@ end. If the run stops before that:
   See [`sets/README.md`](sets/README.md).
 - `integrations/`: the skill that `lore init` puts into a folder.
 - `docs/`: what Lore is for, how it is built and which decisions were made.
+  [`docs/plans/roadmap.md`](docs/plans/roadmap.md) says where Lore goes next.
 - `schemas/`: reserved for copies of external schemas; it holds none yet.
 - `scripts/`: release archive, third-party licence collection and false-report
   counting scripts.
