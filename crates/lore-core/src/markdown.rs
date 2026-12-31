@@ -791,8 +791,15 @@ fn definition_address(body: &str, start: usize) -> Option<Written> {
 /// The address of `[[address]]` or `[[address|label]]` in `inside`, where the
 /// parser read `target`. The `\` of a bar in a table is not part of it.
 fn wiki_address(body: &str, inside: Range<usize>, target: &str) -> Option<Range<usize>> {
-    let start = inside.start + body.get(inside)?.find(target)?;
+    let text = body.get(inside.clone())?;
+    let lead = inside.start + (text.len() - text.trim_start().len());
+    let mut start = inside.start + text.find(target)?;
     let mut end = start + target.len();
+    // The parser reads a written `\\` as one backslash, so the address as
+    // written begins with the backslashes before the text it read.
+    if body.as_bytes()[lead..start].iter().all(|b| *b == b'\\') {
+        start = lead;
+    }
     if target.ends_with('\\') && body.as_bytes().get(end) == Some(&b'|') {
         end -= 1;
     }

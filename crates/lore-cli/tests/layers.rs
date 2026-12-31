@@ -1242,7 +1242,7 @@ fn codeflow_set_excludes_generated_docs_portal_and_keeps_privacy() {
         ("docs-portal/public/media/leak.md", "media@corp.test"),
     ];
     for (path, email) in portal_leaks {
-        write(&root, path, &format!("## Generated\n\nContact {email}.\n"));
+        write(&root, path, format!("## Generated\n\nContact {email}.\n"));
     }
 
     let priv_out = lore([
