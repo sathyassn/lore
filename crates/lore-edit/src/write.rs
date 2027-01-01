@@ -157,6 +157,8 @@ pub struct Stopped {
     /// The documents with their new content, and those without.
     pub done: Vec<String>,
     pub left: Vec<String>,
+    /// Whether an earlier version was kept aside beside a concurrent save.
+    pub(crate) kept_aside: bool,
 }
 
 impl Stopped {
@@ -179,6 +181,8 @@ struct Trouble {
     next: &'static str,
     /// Whether the new content is in place all the same.
     is_placed: bool,
+    /// Whether an earlier version was kept aside beside a concurrent save.
+    kept_aside: bool,
 }
 
 const AGAIN: &str = "Run the same command again to finish.";
@@ -188,6 +192,7 @@ fn trouble(cause: String, next: &'static str) -> Trouble {
         cause,
         next,
         is_placed: false,
+        kept_aside: false,
     }
 }
 
@@ -197,6 +202,7 @@ fn nothing_written(trouble: Trouble) -> Stopped {
         next: trouble.next.to_string(),
         done: Vec::new(),
         left: Vec::new(),
+        kept_aside: trouble.kept_aside,
     }
 }
 
@@ -464,6 +470,7 @@ fn replace_with_record_for(
             next: trouble.next.to_string(),
             done: names(done),
             left: names(left),
+            kept_aside: trouble.kept_aside,
         }
     };
     let nothing = |trouble| stop(0, trouble);
@@ -875,20 +882,13 @@ impl Seen {
     /// The file `aside` in the folder of the document, as the user reads it.
     fn beside(&self, aside: &Path) -> String {
         let folder = &self.name[..self.name.rfind('/').map_or(0, |i| i + 1)];
-        let joined = format!("{folder}{}", aside.display());
-        match joined.rfind(".lore-aside") {
-            Some(at) => {
-                let (head, tail) = joined.split_at(at);
-                let masked = lore_core::privacy::show_native_path(
-                    lore_core::Paths::Revealed,
-                    Path::new(head),
-                );
-                format!("{masked}{tail}")
-            }
-            None => {
-                lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&joined))
-            }
-        }
+        let name = aside.display().to_string();
+        let suffix = lore_aside_suffix(&name);
+        let head = &name[..name.len() - suffix.len()];
+        let joined = format!("{folder}{head}");
+        let masked =
+            lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&joined));
+        format!("{masked}{suffix}")
     }
 
     fn both_kept(&self, aside: &Path, is_placed: bool) -> Trouble {
@@ -898,6 +898,7 @@ impl Seen {
             cause: format!("{name} was saved while Lore wrote. Both are kept: {name} and {aside}."),
             next: "Compare them and keep what you need.",
             is_placed,
+            kept_aside: true,
         }
     }
 
@@ -919,6 +920,20 @@ impl Seen {
         }
         beside.to_path_buf()
     }
+}
+
+/// The `.lore-aside` or `.lore-aside-<number>` suffix of a file's own name.
+fn lore_aside_suffix(name: &str) -> &str {
+    if name.ends_with(".lore-aside") {
+        return ".lore-aside";
+    }
+    if let Some(at) = name.rfind(".lore-aside-") {
+        let rest = &name[at + ".lore-aside-".len()..];
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return &name[at..];
+        }
+    }
+    ""
 }
 
 /// Whether the current folder still has the path `folder`.

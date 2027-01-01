@@ -498,6 +498,7 @@ impl Part {
                     next: "Shorten it, then run again.".to_string(),
                     done: Vec::new(),
                     left: Vec::new(),
+                    kept_aside: false,
                 });
             }
         }
@@ -507,6 +508,7 @@ impl Part {
                 next: "Give it another name, then run again.".to_string(),
                 done: Vec::new(),
                 left: Vec::new(),
+                kept_aside: false,
             });
         }
         if let Some(seen) = &self.seen {
@@ -602,6 +604,7 @@ impl Setup {
                 next: String::new(),
                 done: Vec::new(),
                 left: Vec::new(),
+                kept_aside: false,
             };
             if goes_on() {
                 Ok(())
@@ -634,6 +637,7 @@ impl Setup {
             },
             done: names(&missing[..done]),
             left: names(&missing[done..]),
+            kept_aside: stopped.kept_aside,
         };
         for (n, part) in missing.iter().enumerate() {
             if let Err(stopped) = part.write() {

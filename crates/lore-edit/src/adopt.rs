@@ -298,6 +298,7 @@ impl Plan {
                 next: shown(&stopped.next),
                 done: stopped.done.iter().map(shown).collect(),
                 left: stopped.left.iter().map(shown).collect(),
+                kept_aside: stopped.kept_aside,
             }
         })
     }

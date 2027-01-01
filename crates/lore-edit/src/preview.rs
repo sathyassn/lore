@@ -82,6 +82,7 @@ impl Preview {
                 next: String::new(),
                 done: Vec::new(),
                 left: Vec::new(),
+                kept_aside: false,
             });
         }
         let folder = folder.unwrap_or(Path::new("."));

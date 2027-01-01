@@ -1161,6 +1161,7 @@ impl Plan {
                 next: "Then run the same command again.".to_string(),
                 done: Vec::new(),
                 left: Vec::new(),
+                kept_aside: false,
             });
         }
         if let Some(note) = &self.note {
@@ -1180,6 +1181,7 @@ impl Plan {
             next: AGAIN.to_string(),
             done: Vec::new(),
             left: Vec::new(),
+            kept_aside: false,
         })?;
         Record::end(&self.root)?;
         if outcome.changed.is_empty() {
@@ -1195,6 +1197,7 @@ impl Plan {
             next: "Compare them and keep what you need.".to_string(),
             done: Vec::new(),
             left: Vec::new(),
+            kept_aside: false,
         })
     }
 
@@ -1242,7 +1245,7 @@ impl Plan {
         let now = look_anywhere(&self.root, &self.root.join(&going.old));
         if now.is_ok_and(|now| now.content != going.content) {
             // The text that was copied may have a name of its own by now.
-            if stopped.cause.contains(".lore-aside") {
+            if stopped.kept_aside {
                 outcome.causes.push(stopped.cause);
             }
             outcome.keep_both(going);
@@ -2335,7 +2338,144 @@ mod tests {
                 message.contains(&expected_aside),
                 "expected `{expected_aside}` in message: {message}"
             );
+            // All three versions must exist on disk with their expected contents.
+            let files = scratch.files();
+            assert_eq!(
+                files["affairs/insurance/private-scan.pdf"],
+                b"first version"
+            );
+            assert_eq!(files[&format!("affairs/{private_src}")], b"second version");
+            assert_eq!(
+                files[&format!("affairs/{private_src}{expected_suffix}")],
+                b"first version"
+            );
+            if existing_aside {
+                assert_eq!(
+                    files[&format!("affairs/{private_src}.lore-aside")],
+                    b"earlier aside"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn beside_masks_private_segment_below_lore_aside_parent_and_keeps_long_name_temp_message() {
+        // Case A: parent folder name contains `.lore-aside` and a subfolder below it
+        // holds a private name; rename to `.lore-aside` fails (name > 255 bytes with
+        // `.lore-aside`), so the kept third version stays as `.lore-*.tmp` inside that
+        // folder. `beside()` must still mask the private segment below `archive.lore-aside`,
+        // and `put` must still keep the third-version message naming `.lore-` via `kept_aside`.
+        let scratch = Scratch::new();
+        let long_name = format!("{}.pdf", "a".repeat(246));
+        let private_dir = "inbox/archive.lore-aside/someone@corp.test";
+        let private_src = format!("{private_dir}/{long_name}");
+        scratch.put(&format!("affairs/{private_src}"), "first version");
+        let root = scratch.root();
+        let settings = Config::load_from_collection(&root).unwrap();
+        let names = vec![private_src.clone()];
+        let papers = vec![Paper {
+            given: root.join(&private_src),
+            old: private_src.clone(),
+            new: "insurance/long-scan.pdf".to_string(),
+        }];
+        let wish = Wish {
+            command: "put",
+            names: &names,
+            papers,
+            note: Some((
+                "insurance/long-scan.md".to_string(),
+                "---\ntype: insurance\nresource: long-scan.pdf\n---\n".to_string(),
+            )),
+            old: None,
+            write: true,
+        };
+        let plan = plan(&root, &settings, wish, None).unwrap();
+        let save = at(Step::Look, &private_src, || {
+            fs::write(root.join(&private_src), "second version")?;
+            Err(io::Error::other("concurrent save"))
+        });
+        let message = plan.write_with(&save).unwrap_err().message();
+        assert!(
+            !message.contains("someone@corp.test"),
+            "beside() leaked private folder below archive.lore-aside: {message}"
+        );
+        assert!(
+            message.contains("was saved while Lore wrote. Both are kept:"),
+            "put.rs dropped third-version message when rename to .lore-aside failed: {message}"
+        );
+        assert!(
+            message.contains("inbox/archive.lore-aside/[hidden]/.lore-"),
+            "expected masked temp path in message: {message}"
+        );
+        // All three versions must exist on disk with their expected contents.
+        let files = scratch.files();
+        assert_eq!(files["affairs/insurance/long-scan.pdf"], b"first version");
+        assert_eq!(files[&format!("affairs/{private_src}")], b"second version");
+        let temp_prefix = format!("affairs/{private_dir}/.lore-");
+        let kept_temp = files
+            .iter()
+            .find(|(k, _)| k.starts_with(&temp_prefix) && k.ends_with(".tmp"));
+        assert_eq!(
+            kept_temp.map(|(_, v)| v.as_slice()),
+            Some(&b"first version"[..]),
+            "expected third version under {temp_prefix}*.tmp"
+        );
+    }
+
+    #[test]
+    fn long_source_name_keeps_third_version_under_temp_file_and_names_it() {
+        // Without `.lore-aside` anywhere in the folder path, a 250-byte file name
+        // cannot be renamed to `<name>.lore-aside` (> 255 bytes), so the third
+        // version stays under `.lore-*.tmp` and put.rs must still include the
+        // `both_kept` message via `stopped.kept_aside`.
+        let scratch = Scratch::new();
+        let long_name = format!("{}.pdf", "b".repeat(246));
+        let src = format!("inbox/{long_name}");
+        scratch.put(&format!("affairs/{src}"), "first version");
+        let root = scratch.root();
+        let settings = Config::load_from_collection(&root).unwrap();
+        let names = vec![src.clone()];
+        let papers = vec![Paper {
+            given: root.join(&src),
+            old: src.clone(),
+            new: "insurance/long-plain.pdf".to_string(),
+        }];
+        let wish = Wish {
+            command: "put",
+            names: &names,
+            papers,
+            note: Some((
+                "insurance/long-plain.md".to_string(),
+                "---\ntype: insurance\nresource: long-plain.pdf\n---\n".to_string(),
+            )),
+            old: None,
+            write: true,
+        };
+        let plan = plan(&root, &settings, wish, None).unwrap();
+        let save = at(Step::Look, &src, || {
+            fs::write(root.join(&src), "second version")?;
+            Err(io::Error::other("concurrent save"))
+        });
+        let message = plan.write_with(&save).unwrap_err().message();
+        assert!(
+            message.contains("was saved while Lore wrote. Both are kept:"),
+            "put.rs dropped third-version message when rename to .lore-aside failed: {message}"
+        );
+        assert!(
+            message.contains("and inbox/.lore-"),
+            "expected temp file name in message: {message}"
+        );
+        let files = scratch.files();
+        assert_eq!(files["affairs/insurance/long-plain.pdf"], b"first version");
+        assert_eq!(files[&format!("affairs/{src}")], b"second version");
+        let kept_temp = files
+            .iter()
+            .find(|(k, _)| k.starts_with("affairs/inbox/.lore-") && k.ends_with(".tmp"));
+        assert_eq!(
+            kept_temp.map(|(_, v)| v.as_slice()),
+            Some(&b"first version"[..]),
+            "expected third version under affairs/inbox/.lore-*.tmp"
+        );
     }
 
     /// The hidden name of the source in the folder `folder`.

@@ -1808,6 +1808,7 @@ impl Plan {
                     next: format!("{} {again}", next.trim()).trim().to_string(),
                     done: all[..done].to_vec(),
                     left: all[done..].to_vec(),
+                    kept_aside: stopped.kept_aside,
                 }
             })
     }
@@ -2062,6 +2063,7 @@ fn stopped(cause: String) -> Stopped {
         next: "Run the same command again to finish.".to_string(),
         done: Vec::new(),
         left: Vec::new(),
+        kept_aside: false,
     }
 }
 

@@ -118,6 +118,7 @@ impl Record {
                 next: String::new(),
                 done: Vec::new(),
                 left: Vec::new(),
+                kept_aside: false,
             });
         }
         Ok(json)
