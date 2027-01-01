@@ -1686,23 +1686,52 @@ pub(crate) struct Confirmed<'a> {
     content: &'a [u8],
 }
 
+#[cfg(test)]
+type ConfirmOpenHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_CONFIRM_OPEN: std::cell::RefCell<Option<ConfirmOpenHook>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_SAME_VERIFY: std::cell::RefCell<Option<ConfirmOpenHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_confirm_open_hook(path: &Path) {
+    BEFORE_CONFIRM_OPEN.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
+}
+
+#[cfg(test)]
+fn run_same_verify_hook(path: &Path) {
+    BEFORE_SAME_VERIFY.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
+}
+
 impl Confirmed<'_> {
     /// Opens the file again and says whether it is the same one with the same
     /// bytes. To be asked directly before the other file is removed.
     pub fn is_there(&self) -> bool {
         let path = self.folder.join(&self.name);
         let is_same = || regular_file_id(&path) == self.id;
-        let holds_the_same = || -> io::Result<bool> {
-            let file = open_regular_nonblock(&path)?;
-            let meta = file.metadata()?;
-            if !meta.is_file() {
-                return Ok(false);
+        let holds_the_same = || -> Option<bool> {
+            #[cfg(test)]
+            run_confirm_open_hook(&path);
+            let folder = Folder::open(&self.folder).ok()?;
+            let file = folder.file(Path::new(&self.name)).ok()?;
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() || id_of(&meta) != self.id {
+                return Some(false);
             }
-            let id = id_of(&meta);
-            let Ok(now) = read_bounded(&file, self.content.len() as u64) else {
-                return Ok(false);
-            };
-            Ok(id == self.id && now == self.content)
+            let now = read_bounded(&file, self.content.len() as u64).ok()?;
+            Some(now == self.content)
         };
         let is_folder = self
             .folder
@@ -1849,25 +1878,14 @@ pub(crate) fn confirm_linked<'a>(
             return Err(changed());
         }
         let name = Path::new(path.file_name().unwrap_or_default());
-        match name.symlink_metadata() {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Err(gone()),
-            Err(_) => return Err(unconfirmed()),
-            Ok(meta) if meta.file_type().is_symlink() => return Err(symlink()),
-            Ok(meta) if !meta.is_file() => return Err(changed()),
-            Ok(_) => {}
-        }
-        let file = match open_regular_nonblock(name) {
+        #[cfg(test)]
+        run_confirm_open_hook(&root.join(above).join(name));
+        let file = match held.file(name) {
             Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Err(gone()),
-            Err(_) => {
-                if name
-                    .symlink_metadata()
-                    .is_ok_and(|meta| meta.file_type().is_symlink())
-                {
-                    return Err(symlink());
-                }
-                return Err(changed());
-            }
+            Err(NotOpened::Unreadable(e)) if e.kind() == ErrorKind::NotFound => return Err(gone()),
+            Err(NotOpened::Exchanged) => return Err(symlink()),
+            Err(NotOpened::NoFile) => return Err(changed()),
+            Err(NotOpened::Unreadable(_)) => return Err(unconfirmed()),
         };
         let meta = file.metadata().map_err(|_| unconfirmed())?;
         if !meta.is_file() {
@@ -1877,7 +1895,12 @@ pub(crate) fn confirm_linked<'a>(
         if require_same_id && id != seen.id {
             return Err(changed());
         }
-        if !holds(name, id, &seen.content) {
+        let bytes = match read_bounded(&file, seen.content.len() as u64) {
+            Ok(bytes) => bytes,
+            Err(ReadBounded::NotRegular | ReadBounded::TooLarge { .. }) => return Err(changed()),
+            Err(ReadBounded::Io(_)) => return Err(unconfirmed()),
+        };
+        if bytes != seen.content || regular_file_id(name) != id {
             return Err(changed());
         }
         write_through(&file).map_err(|_| unconfirmed())?;
@@ -2066,13 +2089,14 @@ fn put_with(
         seen.held()
             .and_then(|held| link_from(&held, &seen.file, file))
             .map_err(not_linked)?;
+        #[cfg(test)]
+        run_same_verify_hook(&folder.join(file));
         // Confirm the linked target without following a symbolic link.
-        let linked = Created::at(Path::new(file), &seen.content);
-        if linked.id != seen.id || !holds(Path::new(file), seen.id, &seen.content) {
-            // Another program has put a file or link there. Only a duplicate
-            // link to a file that still stands at the source name is removed.
-            let linked_id = linked.id;
-            linked.keep();
+        let linked_id = regular_file_id(Path::new(file));
+        if linked_id != seen.id {
+            // Another program has put a file or link there. Remove the new name
+            // only where the baseline did: when it is a duplicate link to what
+            // now stands at the source name.
             if linked_id.is_some() && linked_id == from_id() {
                 remove_as_judged(Path::new(file), &|f| {
                     is_file_id(f, linked_id) && from_id() == linked_id
@@ -2092,7 +2116,38 @@ fn put_with(
             }
             return Err(seen.changed());
         }
-        linked.keep();
+        // Verify the linked file through the held folder without following a
+        // link, comparing identity before reading. If the same inode was edited
+        // in place, keep both names and stop with clear words.
+        let open = match _held.file(Path::new(file)) {
+            Ok(open) => open,
+            Err(NotOpened::Exchanged) => {
+                return Err(trouble(
+                    format!(
+                        "{shown} is now a symbolic link. Source retained: {}.",
+                        seen.name
+                    ),
+                    AGAIN,
+                ));
+            }
+            Err(_) => {
+                return Err(seen.changed());
+            }
+        };
+        let meta = open.metadata().map_err(failed)?;
+        if !meta.is_file() || id_of(&meta) != seen.id {
+            return Err(seen.changed());
+        }
+        let bytes = read_bounded(&open, seen.content.len() as u64).ok();
+        if bytes.as_deref() != Some(&seen.content[..]) {
+            return Err(trouble(
+                format!(
+                    "{shown} changed while Lore was writing. Both are kept: {} and {shown}.",
+                    seen.name
+                ),
+                "Compare them and keep what you need.",
+            ));
+        }
         write_folder_through();
         made.0.clear(); // They stay.
         return Ok(Made {
@@ -5351,5 +5406,133 @@ mod tests {
             .message()
             .contains("not supported on Windows in Lore 0.1.0"));
         assert_eq!(before, tree_snapshot(&scratch.0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_placed_between_check_and_open_is_never_opened() {
+        use std::os::unix::fs::PermissionsExt;
+        struct ResetHooks;
+        impl Drop for ResetHooks {
+            fn drop(&mut self) {
+                BEFORE_CONFIRM_OPEN.with(|cell| *cell.borrow_mut() = None);
+            }
+        }
+        let _reset = ResetHooks;
+        let go: Before = &|_, _| Ok(());
+
+        // 1. In `confirm_linked`, a symlink swapped in right before open is
+        // rejected as a symbolic link (ELOOP/NOFOLLOW) without opening the
+        // target, even when the target is unreadable (0o000) or the source.
+        for target_is_unreadable in [false, true] {
+            let scratch = Scratch::with(&["a.pdf"]);
+            let root = scratch.root();
+            let paper = look(&root, &root.join("a.pdf")).unwrap();
+            put(&root, Path::new("b.pdf"), Source::Same(&paper), None, go).unwrap();
+            let link_target = if target_is_unreadable {
+                let locked = root.join("locked.pdf");
+                fs::write(&locked, "secret").unwrap();
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+                "locked.pdf"
+            } else {
+                "a.pdf"
+            };
+            let swapped = std::rc::Rc::new(Cell::new(false));
+            let swapped_in = std::rc::Rc::clone(&swapped);
+            let target_owned = link_target.to_string();
+            BEFORE_CONFIRM_OPEN.with(|cell| {
+                *cell.borrow_mut() = Some(Box::new(move |path: &Path| {
+                    if !swapped_in.get() {
+                        swapped_in.set(true);
+                        fs::remove_file(path).unwrap();
+                        std::os::unix::fs::symlink(&target_owned, path).unwrap();
+                    }
+                }));
+            });
+            let err = confirm_linked(&root, Path::new("b.pdf"), &paper, true, go)
+                .err()
+                .expect("symlink must be refused");
+            BEFORE_CONFIRM_OPEN.with(|cell| *cell.borrow_mut() = None);
+            assert!(swapped.get(), "hook did not fire");
+            assert!(
+                err.cause.contains("is now a symbolic link")
+                    && err.cause.contains("Source retained: a.pdf"),
+                "{}",
+                err.cause
+            );
+            assert_eq!(fs::read_to_string(root.join("a.pdf")).unwrap(), "old");
+            if target_is_unreadable {
+                let _ =
+                    fs::set_permissions(root.join("locked.pdf"), fs::Permissions::from_mode(0o644));
+            }
+        }
+
+        // 2. In `Confirmed::is_there`, a symlink swapped in after `is_same()`
+        // passes and right before open is never followed (`is_there` returns
+        // false).
+        let scratch = Scratch::with(&["a.pdf"]);
+        let root = scratch.root();
+        let paper = look(&root, &root.join("a.pdf")).unwrap();
+        put(&root, Path::new("b.pdf"), Source::Same(&paper), None, go).unwrap();
+        let confirmed = confirm_linked(&root, Path::new("b.pdf"), &paper, true, go).unwrap();
+        let swapped = std::rc::Rc::new(Cell::new(false));
+        let swapped_in = std::rc::Rc::clone(&swapped);
+        BEFORE_CONFIRM_OPEN.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move |path: &Path| {
+                if !swapped_in.get() {
+                    swapped_in.set(true);
+                    fs::remove_file(path).unwrap();
+                    std::os::unix::fs::symlink("a.pdf", path).unwrap();
+                }
+            }));
+        });
+        assert!(!confirmed.is_there());
+        BEFORE_CONFIRM_OPEN.with(|cell| *cell.borrow_mut() = None);
+        assert!(swapped.get(), "hook did not fire");
+        assert_eq!(fs::read_to_string(root.join("a.pdf")).unwrap(), "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_in_place_edit_after_direct_link_keeps_both_names_and_edited_text() {
+        struct ResetHooks;
+        impl Drop for ResetHooks {
+            fn drop(&mut self) {
+                BEFORE_SAME_VERIFY.with(|cell| *cell.borrow_mut() = None);
+            }
+        }
+        let _reset = ResetHooks;
+        let scratch = Scratch::with(&["a.pdf"]);
+        let root = scratch.root();
+        let paper = look(&root, &root.join("a.pdf")).unwrap();
+        let edited = std::rc::Rc::new(Cell::new(false));
+        let edited_in = std::rc::Rc::clone(&edited);
+        let source_path = root.join("a.pdf");
+        BEFORE_SAME_VERIFY.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move |_new_path: &Path| {
+                if !edited_in.get() {
+                    edited_in.set(true);
+                    fs::write(&source_path, "edited-in-place").unwrap();
+                }
+            }));
+        });
+        let go: Before = &|_, _| Ok(());
+        let err = put(&root, Path::new("b.pdf"), Source::Same(&paper), None, go).unwrap_err();
+        BEFORE_SAME_VERIFY.with(|cell| *cell.borrow_mut() = None);
+        assert!(edited.get(), "hook did not fire");
+        assert!(
+            err.cause.contains("b.pdf changed while Lore was writing")
+                && err.cause.contains("Both are kept: a.pdf and b.pdf."),
+            "{}",
+            err.cause
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("a.pdf")).unwrap(),
+            "edited-in-place"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("b.pdf")).unwrap(),
+            "edited-in-place"
+        );
     }
 }
