@@ -3267,31 +3267,42 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_temp_renamed_for_removal_in_put_with_is_cleared_on_retry() {
-        let scratch = Scratch::new();
-        let captured = std::cell::RefCell::new(None);
-        let capture = |step: Step, name: &str| {
-            if step == Step::Fill && name == NEW {
-                let text = fs::read(scratch.0.join(UNFINISHED))?;
-                let record = Record::from_json(&text).expect("valid record");
-                // `put_with` pre-notes both the temp name and its removal
-                // rename target with the same real inode.
-                assert_eq!(record.temporary.len(), 2);
-                assert_eq!(record.temporary[0].id, record.temporary[1].id);
-                assert_ne!(record.temporary[0].path, record.temporary[1].path);
-                assert_eq!(
-                    file_id(&scratch.0.join(&record.temporary[0].path)),
-                    record.temporary[0].id
-                );
-                *captured.borrow_mut() = Some(record);
-                return Err(io::Error::from(ErrorKind::StorageFull));
-            }
-            Ok(())
+        let capture_at_fill = |scratch: &Scratch| -> Record {
+            let captured = std::cell::RefCell::new(None);
+            let capture = |step: Step, name: &str| {
+                if step == Step::Fill && name == NEW {
+                    let text = fs::read(scratch.0.join(UNFINISHED))?;
+                    let record = Record::from_json(&text).expect("valid record");
+                    let planned = &moved(NEW)[NEW];
+                    // `put_with` pre-notes the temp name without `whole`, and
+                    // its removal rename target with the same inode and the
+                    // exact planned size and checksum.
+                    assert_eq!(record.temporary.len(), 2);
+                    assert_eq!(record.temporary[0].id, record.temporary[1].id);
+                    assert_ne!(record.temporary[0].path, record.temporary[1].path);
+                    assert_eq!(record.temporary[0].whole, None);
+                    assert_eq!(
+                        record.temporary[1].whole,
+                        Some((planned.len() as u64, checksum(planned.as_bytes())))
+                    );
+                    assert_eq!(
+                        file_id(&scratch.0.join(&record.temporary[0].path)),
+                        record.temporary[0].id
+                    );
+                    *captured.borrow_mut() = Some(record);
+                    return Err(io::Error::from(ErrorKind::StorageFull));
+                }
+                Ok(())
+            };
+            let _ = scratch.plan(NEW).unwrap().write_with(&capture);
+            captured.into_inner().expect("captured at Step::Fill")
         };
-        let _ = scratch.plan(NEW).unwrap().write_with(&capture);
-        let mut record = captured.into_inner().expect("captured at Step::Fill");
-        // Simulate SIGKILL after `remove_as_judged` renames temp -> removal_name
-        // and before `remove_file`: only `removal_name` sits on disk with the
-        // pre-noted identity and written bytes.
+
+        // 1. Rename done and killed before unlink: only the removal name sits
+        // on disk with the exact identity and full planned bytes -> retry
+        // removes it.
+        let scratch = Scratch::new();
+        let mut record = capture_at_fill(&scratch);
         let to = scratch.0.join(&record.temporary[1].path);
         fs::write(&to, &moved(NEW)[NEW]).unwrap();
         let id = file_id(&to);
@@ -3302,5 +3313,68 @@ mod tests {
         plan.write().unwrap();
         assert_eq!(plan.left_over().count(), 0);
         assert_eq!(scratch.files(), moved(NEW));
+
+        // 2. Both names exist (hard-linked to the same inode) and the text was
+        // shortened through the second name -> retry leaves the second name and
+        // its shortened bytes untouched.
+        let scratch = Scratch::new();
+        let mut record = capture_at_fill(&scratch);
+        let first = scratch.0.join(&record.temporary[0].path);
+        let second = scratch.0.join(&record.temporary[1].path);
+        let expected = moved(NEW);
+        let full = expected[NEW].as_bytes();
+        let shortened = &full[..12];
+        fs::write(&first, full).unwrap();
+        fs::hard_link(&first, &second).unwrap();
+        fs::write(&second, shortened).unwrap();
+        let id = file_id(&second);
+        assert_eq!(file_id(&first), id);
+        record.temporary[0].id = id;
+        record.temporary[1].id = id;
+        scratch.put(UNFINISHED, &record.to_json());
+        let plan = scratch.plan(NEW).unwrap();
+        plan.write().unwrap();
+        assert!(second.exists(), "second name must stay when both existed");
+        assert_eq!(fs::read(&second).unwrap(), shortened);
+
+        // 2b. Both names exist with the full planned bytes -> recovery still
+        // leaves the second name alone because the first name was not gone.
+        let scratch = Scratch::new();
+        let mut record = capture_at_fill(&scratch);
+        let first = scratch.0.join(&record.temporary[0].path);
+        let second = scratch.0.join(&record.temporary[1].path);
+        fs::write(&first, full).unwrap();
+        fs::hard_link(&first, &second).unwrap();
+        let id = file_id(&second);
+        record.temporary[0].id = id;
+        record.temporary[1].id = id;
+        scratch.put(UNFINISHED, &record.to_json());
+        let plan = scratch.plan(NEW).unwrap();
+        plan.write().unwrap();
+        assert!(
+            second.exists(),
+            "second name must stay while first name still exists"
+        );
+        assert_eq!(fs::read(&second).unwrap(), full);
+
+        // 3. Only the second name exists, with other bytes (prefix, empty, or
+        // unrelated edit) -> it stays untouched in every case.
+        for other_bytes in [shortened, b"".as_slice(), b"other bytes".as_slice()] {
+            let scratch = Scratch::new();
+            let mut record = capture_at_fill(&scratch);
+            let second = scratch.0.join(&record.temporary[1].path);
+            fs::write(&second, other_bytes).unwrap();
+            let id = file_id(&second);
+            record.temporary[0].id = id;
+            record.temporary[1].id = id;
+            scratch.put(UNFINISHED, &record.to_json());
+            let plan = scratch.plan(NEW).unwrap();
+            plan.write().unwrap();
+            assert!(
+                second.exists(),
+                "second name with non-matching bytes must stay"
+            );
+            assert_eq!(fs::read(&second).unwrap(), other_bytes);
+        }
     }
 }

@@ -382,13 +382,15 @@ impl Log<'_> {
     }
 
     /// Notes a new file in the making along with the pre-selected free name
-    /// used when removing its temporary link, so a `SIGKILL` between rename and
-    /// unlink still matches by exact path and identity.
+    /// used when removing its temporary link, carrying the full planned size
+    /// and checksum so recovery accepts the removal name only with that exact
+    /// whole content.
     fn note_with_removal(
         &self,
         folder: &Path,
         file: &Temporary,
         removal: &OsStr,
+        content: &[u8],
     ) -> Result<(), Trouble> {
         let inside = folder.strip_prefix(self.root).unwrap_or(folder);
         let files = [
@@ -400,7 +402,7 @@ impl Log<'_> {
             Noted {
                 path: slashed(&inside.join(removal)),
                 id: file._created.id,
-                whole: None,
+                whole: Some((content.len() as u64, checksum(content))),
             },
         ];
         self.write_noted(&files)
@@ -2008,11 +2010,19 @@ fn put_with(
         is_kept: Cell::new(false),
         removal_name: None,
     };
+    let planned: &[u8] = match source {
+        Source::Text(content) | Source::Like(content, _) => content,
+        Source::Same(_) => unreachable!(),
+    };
     if let Some(log) = log {
-        if let Ok((_, removal)) = free_name_in(Path::new(""), 0) {
-            temporary.removal_name = Some(removal.clone());
-            new._created.removal_name = Some(removal.clone());
-            log.note_with_removal(&folder, &new, &removal)?;
+        if !planned.is_empty() {
+            if let Ok((_, removal)) = free_name_in(Path::new(""), 0) {
+                temporary.removal_name = Some(removal.clone());
+                new._created.removal_name = Some(removal.clone());
+                log.note_with_removal(&folder, &new, &removal, planned)?;
+            } else {
+                log.note(&[(&folder, &new)])?;
+            }
         } else {
             log.note(&[(&folder, &new)])?;
         }
