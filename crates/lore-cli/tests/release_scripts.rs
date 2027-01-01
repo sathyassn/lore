@@ -269,18 +269,33 @@ mod unix_tests {
         let readme = fs::read_to_string(repo_root().join("README.md")).unwrap();
         let guide = fs::read_to_string(repo_root().join("docs/release.md")).unwrap();
         let mac_block = "\
-grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\\.tar\\.xz$' sha256.sum > lore.sum &&
-  shasum -a 256 --check lore.sum &&
-  tar -xJf lore-cli-aarch64-apple-darwin.tar.xz";
+(tmp=$(mktemp -d) && trap 'rm -rf \"$tmp\"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\\.tar\\.xz$' sha256.sum > \"$tmp/lore.sum\" &&
+  shasum -a 256 --check \"$tmp/lore.sum\" &&
+  tar -xJf lore-cli-aarch64-apple-darwin.tar.xz)";
         let linux_block = "\
-grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\\.tar\\.xz$' sha256.sum > lore.sum &&
-  sha256sum --check lore.sum &&
-  tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz";
+(tmp=$(mktemp -d) && trap 'rm -rf \"$tmp\"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\\.tar\\.xz$' sha256.sum > \"$tmp/lore.sum\" &&
+  sha256sum --check \"$tmp/lore.sum\" &&
+  tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz)";
+        let guide_mac_prefix = "\
+(tmp=$(mktemp -d) && trap 'rm -rf \"$tmp\"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\\.tar\\.xz$' sha256.sum > \"$tmp/lore.sum\" &&
+  shasum -a 256 --check \"$tmp/lore.sum\" &&
+  tar -xJf lore-cli-aarch64-apple-darwin.tar.xz &&";
+        let guide_linux_prefix = "\
+(tmp=$(mktemp -d) && trap 'rm -rf \"$tmp\"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\\.tar\\.xz$' sha256.sum > \"$tmp/lore.sum\" &&
+  sha256sum --check \"$tmp/lore.sum\" &&
+  tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz &&";
         assert!(readme.contains(mac_block), "README missing macOS block");
         assert!(readme.contains(linux_block), "README missing Linux block");
-        assert!(guide.contains(mac_block), "release.md missing macOS block");
         assert!(
-            guide.contains(linux_block),
+            guide.contains(guide_mac_prefix),
+            "release.md missing macOS block"
+        );
+        assert!(
+            guide.contains(guide_linux_prefix),
             "release.md missing Linux block"
         );
 
@@ -290,8 +305,11 @@ grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\\.tar\\.xz$' sha256.su
             (linux_block, "lore-cli-x86_64-unknown-linux-gnu.tar.xz")
         };
 
-        // Missing checksum line: grep stops before checksum check or tar.
+        // Missing checksum line: grep stops before checksum check or tar, and an
+        // existing lore.sum in the current folder stays untouched.
         let dir = common::scratch("readme-sum-missing");
+        let existing_sum = "existing-user-lore-sum\n";
+        fs::write(dir.join("lore.sum"), existing_sum).unwrap();
         fs::write(dir.join(archive), b"not-a-valid-tar-archive").unwrap();
         fs::write(
             dir.join("sha256.sum"),
@@ -307,6 +325,135 @@ grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\\.tar\\.xz$' sha256.su
             "tar or checker must not run when grep misses: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(fs::metadata(dir.join("lore.sum")).unwrap().len(), 0);
+        assert_eq!(
+            fs::read_to_string(dir.join("lore.sum")).unwrap(),
+            existing_sum,
+            "existing lore.sum must stay untouched when line is missing"
+        );
+
+        // Matching checksum line: verifies and unpacks, and an existing lore.sum
+        // in the current folder still stays untouched.
+        let dir_ok = common::scratch("readme-sum-ok");
+        fs::write(dir_ok.join("lore.sum"), existing_sum).unwrap();
+        let payload = dir_ok.join("payload.txt");
+        fs::write(&payload, "verified-payload\n").unwrap();
+        let mut tar_cmd = Command::new("tar");
+        tar_cmd
+            .args(["-cJf", archive, "payload.txt"])
+            .current_dir(&dir_ok);
+        let tar_res = common::run_lore(&mut tar_cmd);
+        assert!(
+            tar_res.status.success(),
+            "tar create failed: {}",
+            String::from_utf8_lossy(&tar_res.stderr)
+        );
+        fs::remove_file(&payload).unwrap();
+
+        let mut sum_cmd = if cfg!(target_os = "macos") {
+            let mut c = Command::new("shasum");
+            c.args(["-a", "256", archive]);
+            c
+        } else {
+            let mut c = Command::new("sha256sum");
+            c.arg(archive);
+            c
+        };
+        sum_cmd.current_dir(&dir_ok);
+        let sum_res = common::run_lore(&mut sum_cmd);
+        assert!(sum_res.status.success());
+        fs::write(dir_ok.join("sha256.sum"), &sum_res.stdout).unwrap();
+
+        let mut cmd_ok = Command::new("bash");
+        cmd_ok.arg("-c").arg(block).current_dir(&dir_ok);
+        let out_ok = common::run_lore(&mut cmd_ok);
+        assert!(
+            out_ok.status.success(),
+            "valid block must succeed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out_ok.stdout),
+            String::from_utf8_lossy(&out_ok.stderr)
+        );
+        assert_eq!(fs::read_to_string(&payload).unwrap(), "verified-payload\n");
+        assert_eq!(
+            fs::read_to_string(dir_ok.join("lore.sum")).unwrap(),
+            existing_sum,
+            "existing lore.sum must stay untouched on valid unpack"
+        );
+    }
+
+    #[test]
+    fn release_archive_os_replace_replaces_symlink_and_refuses_directory() {
+        let script = fs::read_to_string(repo_root().join("scripts/release-archive.sh")).unwrap();
+        let replace_line =
+            "python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' \"$staged\" \"$archive\"";
+        assert!(
+            script.contains(replace_line),
+            "release-archive.sh must place the archive via os.replace"
+        );
+        assert!(
+            !script.contains("mv -f \"$staged\" \"$archive\""),
+            "release-archive.sh must not use mv -f"
+        );
+        assert!(
+            !script.contains("if [ -L \"$archive\" ] || [ -d \"$archive\" ]; then"),
+            "release-archive.sh must remove the racy pre-move link/dir check"
+        );
+
+        // Case 1: destination is a symbolic link -> replaced with staged file, link target untouched.
+        let dir = common::scratch("release-archive-os-replace");
+        let target = dir.join("victim.txt");
+        fs::write(&target, "untouched-target\n").unwrap();
+        let staged = dir.join("staged.tar.xz");
+        fs::write(&staged, "new-archive-bytes\n").unwrap();
+        let link_dest = dir.join("out.tar.xz");
+        std::os::unix::fs::symlink(&target, &link_dest).unwrap();
+
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c")
+            .arg(replace_line)
+            .env("staged", &staged)
+            .env("archive", &link_dest);
+        let out = common::run_lore(&mut cmd);
+        assert!(
+            out.status.success(),
+            "os.replace over symlink must succeed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !fs::symlink_metadata(&link_dest)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "destination must now be a regular file, not a symlink"
+        );
+        assert_eq!(
+            fs::read_to_string(&link_dest).unwrap(),
+            "new-archive-bytes\n"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "untouched-target\n");
+        assert!(!staged.exists());
+
+        // Case 2: destination is a directory -> refused, directory and staged file untouched.
+        let staged2 = dir.join("staged2.tar.xz");
+        fs::write(&staged2, "archive-2\n").unwrap();
+        let dir_dest = dir.join("dest-dir");
+        fs::create_dir_all(&dir_dest).unwrap();
+        fs::write(dir_dest.join("keep.txt"), "keep\n").unwrap();
+
+        let mut cmd2 = Command::new("bash");
+        cmd2.arg("-c")
+            .arg(replace_line)
+            .env("staged", &staged2)
+            .env("archive", &dir_dest);
+        let out2 = common::run_lore(&mut cmd2);
+        assert!(
+            !out2.status.success(),
+            "os.replace over directory must fail"
+        );
+        assert!(dir_dest.is_dir());
+        assert_eq!(
+            fs::read_to_string(dir_dest.join("keep.txt")).unwrap(),
+            "keep\n"
+        );
+        assert_eq!(fs::read_to_string(&staged2).unwrap(), "archive-2\n");
     }
 }

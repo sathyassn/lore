@@ -250,12 +250,15 @@ fn open(root: &Path) -> Result<PathBuf, InputError> {
     let root = fs::canonicalize(root).map_err(|e| {
         InputError(format!(
             "cannot open tree {}: {}",
-            root.display(),
+            privacy::show_native_path(Paths::Revealed, root),
             cause(e.kind())
         ))
     })?;
     if !root.is_dir() {
-        return Err(InputError(format!("{} is not a directory", root.display())));
+        return Err(InputError(format!(
+            "{} is not a directory",
+            privacy::show_native_path(Paths::Revealed, &root)
+        )));
     }
     Ok(root)
 }
@@ -1190,5 +1193,20 @@ mod tests {
         ];
         assert_eq!(named, wanted);
         assert_eq!(report.exit_code(), 2);
+    }
+
+    #[test]
+    fn open_masks_home_path_on_missing_tree() {
+        let err = open(Path::new("/Users/loretestuser/missing-tree")).unwrap_err();
+        assert!(
+            !err.0.contains("loretestuser"),
+            "documents::open leaked home user: {}",
+            err.0
+        );
+        assert!(
+            err.0.contains("/Users/[hidden]/missing-tree"),
+            "expected masked home path: {}",
+            err.0
+        );
     }
 }

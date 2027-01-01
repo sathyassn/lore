@@ -1457,7 +1457,7 @@ pub fn keep_named(
     let root = &fs::canonicalize(root).map_err(|e| {
         InputError(format!(
             "cannot open {}: {}",
-            root.display(),
+            crate::privacy::show_native_path(crate::Paths::Revealed, root),
             cause(e.kind())
         ))
     })?;
@@ -1472,7 +1472,7 @@ pub fn keep_named(
                 continue;
             }
             Err(e) => {
-                let shown = name.display();
+                let shown = crate::privacy::show_native_path(crate::Paths::Revealed, name);
                 return Err(InputError(format!(
                     "cannot open {shown}: {}",
                     cause(e.kind())

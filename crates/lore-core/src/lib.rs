@@ -70,7 +70,11 @@ impl std::error::Error for InputError {}
 
 /// Reads and validates a config file.
 pub fn load_config(path: &Path) -> Result<Config, InputError> {
-    load_config_as(path, &path.display().to_string(), &str::to_string)
+    load_config_as(
+        path,
+        &privacy::show_native_path(Paths::Revealed, path),
+        &str::to_string,
+    )
 }
 
 /// [`load_config`], with errors that call the file `shown` and give the

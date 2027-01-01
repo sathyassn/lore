@@ -262,7 +262,7 @@ pub(crate) type Before<'a> = &'a dyn Fn(Step, &str) -> io::Result<()>;
 /// Reads the document at `path`. It must lie inside the folder `root`, also
 /// when a link leads to it.
 pub fn look(root: &Path, path: &Path) -> Result<Seen, Stopped> {
-    let given = path.display();
+    let given = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, path);
     let refuse = |cause: String| nothing_written(trouble(cause, ""));
     let unread = |e: io::Error| refuse(format!("{given} cannot be read: {}.", cause(e.kind())));
     let root = root.canonicalize().map_err(unread)?;
@@ -298,7 +298,7 @@ pub fn look_anywhere(root: &Path, path: &Path) -> Result<Seen, Stopped> {
 /// Reads the file `place`, a path without links, which is `inside` the folder
 /// `root` and was given as `path`.
 fn look_at(root: &Path, path: &Path, place: &Path, inside: &Path) -> Result<Seen, Stopped> {
-    let given = path.display();
+    let given = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, path);
     let refuse = |cause: String| nothing_written(trouble(cause, ""));
     let unread = |e: io::Error| refuse(format!("{given} cannot be read: {}.", cause(e.kind())));
     let not_opened = |e| match e {

@@ -342,27 +342,41 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
 fn named(targets: &[Target], paths: Paths, message: String) -> String {
     let mut message = message;
     for target in targets {
-        let written = match paths {
-            Paths::Revealed => target.path.display().to_string(),
-            Paths::Redacted => show_target(Paths::Redacted, &target.path),
-        };
-        if written != target.name {
-            message = message.replace(&written, &target.name);
+        match paths {
+            Paths::Revealed => {
+                let masked = lore_core::privacy::show_native_path(Paths::Revealed, &target.path);
+                if masked != target.name {
+                    message = message.replace(&masked, &target.name);
+                }
+                let raw = target.path.display().to_string();
+                if raw != target.name {
+                    message = message.replace(&raw, &target.name);
+                }
+            }
+            Paths::Redacted => {
+                let written = show_target(Paths::Redacted, &target.path);
+                if written != target.name {
+                    message = message.replace(&written, &target.name);
+                }
+            }
         }
     }
     message
 }
 
-/// `message` with `target`'s raw `Display` path replaced by its shown or
-/// redacted `target.name` (used for single-target core errors such as
+/// `message` with `target`'s masked or raw `Display` path replaced by its shown
+/// or redacted `target.name` (used for single-target core errors such as
 /// `check_drift`).
-fn named_raw(target: &Target, message: String) -> String {
+fn named_raw(target: &Target, mut message: String) -> String {
+    let masked = lore_core::privacy::show_native_path(Paths::Revealed, &target.path);
+    if masked != target.name {
+        message = message.replace(&masked, &target.name);
+    }
     let raw = target.path.display().to_string();
     if raw != target.name {
-        message.replace(&raw, &target.name)
-    } else {
-        message
+        message = message.replace(&raw, &target.name);
     }
+    message
 }
 
 fn one_file(names: &[String]) -> String {
@@ -536,7 +550,19 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
     }
 
     let IndexOutcome { index, report } =
-        build_index(&canonical_root, &config, as_of, &tree_outputs).map_err(|e| e.to_string())?;
+        build_index(&canonical_root, &config, as_of, &tree_outputs).map_err(|e| {
+            let said = e.to_string();
+            match args.paths {
+                Paths::Revealed => said,
+                Paths::Redacted => {
+                    let redacted = show_target(args.paths, &canonical_root);
+                    let masked =
+                        lore_core::privacy::show_native_path(Paths::Revealed, &canonical_root);
+                    said.replace(&masked, &redacted)
+                        .replace(&canonical_root.display().to_string(), &redacted)
+                }
+            }
+        })?;
 
     // A document may lie there twice until that run is finished.
     if let Some(run) = report.unfinished_run() {

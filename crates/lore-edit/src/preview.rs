@@ -75,7 +75,7 @@ impl Preview {
             return Err(Stopped {
                 cause: format!(
                     "{} ({}) is larger than the {} limit.",
-                    file.display(),
+                    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, file),
                     format_limit(text.len() as u64),
                     format_limit(MAX_CONTROL_BYTES)
                 ),
@@ -90,7 +90,7 @@ impl Preview {
 
     /// Reads the preview that an earlier call has saved.
     pub fn open(file: &Path) -> Result<Preview, String> {
-        let shown = file.display();
+        let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, file);
         let unread = |e: io::Error| {
             format!(
                 "{shown} cannot be read: {}. Nothing written.",
@@ -266,6 +266,19 @@ mod tests {
         assert_eq!(
             preview.read["a.md"],
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn open_masks_home_path() {
+        let err = Preview::open(Path::new("/Users/loretestuser/missing-preview.json")).unwrap_err();
+        assert!(
+            !err.contains("loretestuser"),
+            "Preview::open leaked home user: {err}"
+        );
+        assert!(
+            err.contains("/Users/[hidden]/missing-preview.json"),
+            "expected masked home path: {err}"
         );
     }
 }

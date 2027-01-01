@@ -1567,3 +1567,41 @@ fn index_hide_paths_masks_extra_arg_unknown_option_and_bad_values() {
         check_extra.stderr
     );
 }
+
+#[test]
+fn unknown_option_with_home_path_masks_username_without_hide_paths() {
+    for cmd in ["index", "check", "privacy", "find", "due"] {
+        let out = common::lore([cmd, "--/Users/loretestuser/notes"]);
+        assert_eq!(out.code, 2, "{cmd}: {}", out.stdout);
+        assert!(
+            !out.stderr.contains("loretestuser"),
+            "{cmd} leaked home user: {}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("--/Users/[hidden]/notes"),
+            "{cmd} missing masked option: {}",
+            out.stderr
+        );
+    }
+
+    // Invalid option values in find and due must also mask home paths.
+    for args in [
+        vec!["find", "--format", "/Users/loretestuser/notes"],
+        vec!["due", "--format", "/Users/loretestuser/notes"],
+        vec!["due", "/Users/loretestuser/notes"],
+    ] {
+        let out = common::lore(args.iter().copied());
+        assert_eq!(out.code, 2, "{args:?}: {}", out.stdout);
+        assert!(
+            !out.stderr.contains("loretestuser"),
+            "{args:?} leaked home user: {}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("/Users/[hidden]/notes"),
+            "{args:?} missing masked path: {}",
+            out.stderr
+        );
+    }
+}

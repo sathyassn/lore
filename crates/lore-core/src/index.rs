@@ -687,17 +687,12 @@ impl DriftReport {
 pub fn check_drift(targets: &[(ArtifactKind, PathBuf, String)]) -> Result<DriftReport, InputError> {
     let mut items = Vec::with_capacity(targets.len());
     for (kind, target, expected) in targets {
+        let shown = crate::privacy::show_native_path(Paths::Revealed, target);
         if is_symlink_path(target) {
-            return Err(InputError(format!(
-                "refusing symbolic link output {}",
-                target.display()
-            )));
+            return Err(InputError(format!("refusing symbolic link output {shown}")));
         }
         if is_special(target) {
-            return Err(InputError(format!(
-                "output {} is not a regular file",
-                target.display()
-            )));
+            return Err(InputError(format!("output {shown} is not a regular file")));
         }
         let status = match read_existing(target) {
             Ok(Existing::Nothing) => DriftStatus::Missing,
@@ -705,15 +700,13 @@ pub fn check_drift(targets: &[(ArtifactKind, PathBuf, String)]) -> Result<DriftR
             Ok(Existing::Own(actual)) => status_of(*kind, &actual, expected),
             Ok(Existing::TooLarge { limit }) => {
                 return Err(InputError(format!(
-                    "cannot read output {}: larger than {}. Nothing written.",
-                    target.display(),
+                    "cannot read output {shown}: larger than {}. Nothing written.",
                     format_limit(limit)
                 )));
             }
             Err(e) => {
                 return Err(InputError(format!(
-                    "cannot read output {}: {}",
-                    target.display(),
+                    "cannot read output {shown}: {}",
                     cause(e.kind())
                 )));
             }

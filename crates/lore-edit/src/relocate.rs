@@ -194,8 +194,11 @@ fn name_in(root: &Path, given: &Path) -> Result<String, String> {
     match place.strip_prefix(root) {
         Ok(inside) => as_name(given, inside),
         Err(_) => {
-            let root = root.file_name().unwrap_or_default().to_string_lossy();
-            let shown = given.display();
+            let root = lore_core::privacy::show_native_path(
+                lore_core::Paths::Revealed,
+                Path::new(root.file_name().unwrap_or_default()),
+            );
+            let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given);
             Err(format!("{shown} lies outside {root}/. Nothing written."))
         }
     }
@@ -203,7 +206,12 @@ fn name_in(root: &Path, given: &Path) -> Result<String, String> {
 
 /// The whole path of `given`, with the folders above it as [`name_in`] says.
 pub(crate) fn real_place(given: &Path) -> Result<PathBuf, String> {
-    let refuse = |cause: &str| Err(format!("{} {cause}. Nothing written.", given.display()));
+    let refuse = |cause: &str| {
+        Err(format!(
+            "{} {cause}. Nothing written.",
+            lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given)
+        ))
+    };
     let Ok(whole) = std::path::absolute(given) else {
         return refuse("is no path");
     };
@@ -229,7 +237,7 @@ pub(crate) fn as_name(given: &Path, path: &Path) -> Result<String, String> {
     let Some(parts) = parts else {
         return Err(format!(
             "{} is not UTF-8. Nothing written.",
-            given.display()
+            lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given)
         ));
     };
     // The first part of a whole path is a slash itself.
@@ -940,7 +948,7 @@ impl Planner<'_> {
                 }
                 None => format!(
                     "{}: no such file or folder. Nothing written.",
-                    given.display()
+                    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given)
                 ),
             });
         }

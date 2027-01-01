@@ -214,7 +214,11 @@ fn run_check(args: CheckArgs) -> Result<Outcome, String> {
     }
     let as_of = args.as_of.unwrap_or_else(Date::today_utc);
     // An error in Lore itself may name the folder or a name of `--changed`.
-    let hide = |said: String, path: &Path| said.replace(&path.display().to_string(), &show(path));
+    let hide = |said: String, path: &Path| {
+        let shown = show(path);
+        said.replace(&show_native_path(Paths::Revealed, path), &shown)
+            .replace(&path.display().to_string(), &shown)
+    };
     let one_file = args.changed.is_none() && args.root.is_file();
     let names = match args.changed {
         Some(names) => names,
@@ -241,7 +245,12 @@ fn run_check(args: CheckArgs) -> Result<Outcome, String> {
                 let alone = std::slice::from_ref(name);
                 let e = keep_named(&mut report.clone(), &folder, &config, &here, alone).err()?;
                 let said = e.to_string();
-                let cause = said.strip_prefix(&format!("cannot open {}: ", name.display()))?;
+                let cause = said
+                    .strip_prefix(&format!(
+                        "cannot open {}: ",
+                        show_native_path(Paths::Revealed, name)
+                    ))
+                    .or_else(|| said.strip_prefix(&format!("cannot open {}: ", name.display())))?;
                 Some(format!("cannot open {}: {cause}", show(name)))
             });
             wrong.unwrap_or_else(|| hide(e.to_string(), &folder))

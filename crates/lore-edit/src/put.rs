@@ -853,7 +853,13 @@ impl Plan {
             .map(|going| {
                 let folder = Path::new(folder_of(&going.old));
                 let leaves = match folder.file_name().filter(|_| folder.is_absolute()) {
-                    Some(folder) => format!(" (leaves {})", folder.to_string_lossy()),
+                    Some(folder) => format!(
+                        " (leaves {})",
+                        lore_core::privacy::show_native_path(
+                            lore_core::Paths::Revealed,
+                            Path::new(folder),
+                        )
+                    ),
                     None => String::new(),
                 };
                 format!("{moves} {} -> {}{leaves}", going.old, going.new)

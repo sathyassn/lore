@@ -1009,8 +1009,9 @@ stops   router.md:1: network (rfc1918-ip). Remove it, or allow it under privacy 
   `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), and exact standalone RFC
   private-range block names (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `100.64.0.0/10`).
-- A name that holds a private value is shown as `[hidden]`. `--hide-paths` hides
-  all names.
+- Even without `--hide-paths`, errors hide private values in file and folder
+  names as `[hidden]`, and reports hide the kinds that the settings search for.
+  `--hide-paths` hides all names.
 - `--format json` gives the same as `lore-privacy/v2`.
 - Exit `0`: nothing found. `1`: private data found. `2`: something could not be
   read, or the call or the settings are wrong.

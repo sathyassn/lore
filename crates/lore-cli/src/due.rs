@@ -63,7 +63,13 @@ fn wrong(message: impl Into<String>) -> ParseError {
 
 fn parse_due_args(mut iter: Args) -> Result<Parsed<DueArgs>, ParseError> {
     let paths = asked_paths(&iter);
-    let show = |text: &OsStr| show_text(paths, &text.to_string_lossy());
+    let show = |text: &OsStr| {
+        let raw = text.to_string_lossy();
+        match paths {
+            Paths::Redacted => show_text(paths, &raw),
+            Paths::Revealed => crate::args::show_arg(&raw),
+        }
+    };
     let mut args = DueArgs {
         within: Within::default(),
         all: false,

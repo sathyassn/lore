@@ -84,7 +84,10 @@ pub fn asked_paths(args: &Args) -> Paths {
 
 fn parse_find_args(mut iter: Args) -> Result<Parsed<FindArgs>, ParseError> {
     let paths = asked_paths(&iter);
-    let show = |text: &str| show_text(paths, text);
+    let show = |text: &str| match paths {
+        Paths::Redacted => show_text(paths, text),
+        Paths::Revealed => crate::args::show_arg(text),
+    };
     // The value of the option `name`, which must be text.
     let text_value = |name: &str, inline: Option<&[u8]>, iter: &mut Args| {
         let name = show(name);
@@ -232,7 +235,12 @@ fn hide_folders(folder: &Path, mut message: String) -> String {
     for path in full.ancestors().chain([folder]) {
         let shown = path.display().to_string();
         if !matches!(shown.as_str(), "" | "/" | ".") {
-            message = message.replace(&shown, &redact(&shown));
+            let redacted = redact(&shown);
+            let masked = lore_core::privacy::show_native_path(Paths::Revealed, path);
+            if !matches!(masked.as_str(), "" | "/" | "." | "~") {
+                message = message.replace(&masked, &redacted);
+            }
+            message = message.replace(&shown, &redacted);
         }
     }
     message

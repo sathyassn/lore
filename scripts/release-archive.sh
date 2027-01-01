@@ -252,9 +252,5 @@ if [ "$said" != "lore $version" ]; then
 fi
 "$started" check fixtures/check/links/pass --as-of 2026-06-30
 
-if [ -L "$archive" ] || [ -d "$archive" ]; then
-  echo "refusing to overwrite link or folder: $archive" >&2
-  exit 1
-fi
-mv -f "$staged" "$archive"
+python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$staged" "$archive"
 echo "built and verified: $name.$ending"

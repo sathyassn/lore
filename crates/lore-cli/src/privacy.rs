@@ -80,8 +80,12 @@ pub fn asked_paths(mut iter: Args, with_value: &[&str]) -> Paths {
 pub fn unknown_option(paths: Paths, arg: &OsStr) -> String {
     let arg = arg.to_string_lossy();
     let name = arg.split('=').next().unwrap_or_default();
-    if may_be_private(name) {
-        format!("unknown option `{}`", show_value(paths, name))
+    let body = name.trim_start_matches('-');
+    if may_be_private(body) {
+        match paths {
+            Paths::Redacted => format!("unknown option `{}`", show_value(paths, name)),
+            Paths::Revealed => format!("unknown option `{}`", crate::args::show_arg(name)),
+        }
     } else {
         format!("unknown option `{name}`")
     }
