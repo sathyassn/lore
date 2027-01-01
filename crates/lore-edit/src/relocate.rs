@@ -1888,24 +1888,7 @@ impl Plan {
                 continue;
             }
             if let Some(seen) = &going.seen {
-                let confirmed = match &going.how {
-                    How::Link => Some(write::confirm_linked(
-                        &self.root,
-                        Path::new(&going.new),
-                        seen,
-                        true,
-                        before,
-                    )?),
-                    How::Done if i > 0 => Some(write::confirm_linked(
-                        &self.root,
-                        Path::new(&going.new),
-                        seen,
-                        false,
-                        before,
-                    )?),
-                    _ => None,
-                };
-                write::take_away(seen, confirmed.as_ref(), None, log, before)?;
+                write::take_away(seen, None, None, log, before)?;
                 *done += 1;
                 if let (Some(made), How::Copy(content)) = (&made_files[i], &going.how) {
                     write::give_rights(
@@ -3279,92 +3262,6 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
         let _ = fs::remove_dir_all(&other);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_resource_replaced_by_symlink_or_removed_keeps_source() {
-        let old_pdf = "notes/Plan.pdf";
-        let new_pdf = "notes/idea.pdf";
-        let expected_pdf = FILES
-            .iter()
-            .find(|(name, _)| *name == old_pdf)
-            .expect("source pdf")
-            .1;
-        for (when, target_file) in [(Step::Exchange, "b.md"), (Step::Remove, old_pdf)] {
-            // Case 1: target replaced by a symbolic link pointing back to source.
-            let scratch = Scratch::new();
-            let old = scratch.0.join(old_pdf);
-            let new = scratch.0.join(new_pdf);
-            let tamper = |step: Step, name: &str| {
-                if step == when && name == target_file {
-                    fs::remove_file(&new)?;
-                    std::os::unix::fs::symlink("Plan.pdf", &new)?;
-                }
-                Ok(())
-            };
-            let stopped = scratch.plan(NEW).unwrap().write_with(&tamper).unwrap_err();
-            assert!(
-                stopped.cause.contains("is now a symbolic link")
-                    && stopped.cause.contains("Source retained: notes/Plan.pdf"),
-                "{when:?}: {}",
-                stopped.cause
-            );
-            assert!(old.symlink_metadata().unwrap().is_file(), "{when:?}");
-            assert_eq!(fs::read_to_string(&old).unwrap(), expected_pdf, "{when:?}");
-
-            // Case 2: target removed between link and source removal.
-            let scratch = Scratch::new();
-            let old = scratch.0.join(old_pdf);
-            let new = scratch.0.join(new_pdf);
-            let remove_target = |step: Step, name: &str| {
-                if step == when && name == target_file {
-                    fs::remove_file(&new)?;
-                }
-                Ok(())
-            };
-            let stopped = scratch
-                .plan(NEW)
-                .unwrap()
-                .write_with(&remove_target)
-                .unwrap_err();
-            assert!(
-                stopped.cause.contains("is gone since Lore wrote it")
-                    && stopped.cause.contains("Source retained: notes/Plan.pdf"),
-                "{when:?}: {}",
-                stopped.cause
-            );
-            assert!(old.symlink_metadata().unwrap().is_file(), "{when:?}");
-            assert_eq!(fs::read_to_string(&old).unwrap(), expected_pdf, "{when:?}");
-
-            // Case 3: target replaced by another regular file.
-            let scratch = Scratch::new();
-            let old = scratch.0.join(old_pdf);
-            let new = scratch.0.join(new_pdf);
-            let replace_target = |step: Step, name: &str| {
-                if step == when && name == target_file {
-                    let other = scratch.0.join("notes/other.pdf");
-                    fs::write(&other, "other")?;
-                    fs::rename(&other, &new)?;
-                }
-                Ok(())
-            };
-            let stopped = scratch
-                .plan(NEW)
-                .unwrap()
-                .write_with(&replace_target)
-                .unwrap_err();
-            assert!(
-                stopped.cause.contains("changed while Lore was writing")
-                    && stopped
-                        .cause
-                        .contains("Both are kept: notes/Plan.pdf and notes/idea.pdf"),
-                "{when:?}: {}",
-                stopped.cause
-            );
-            assert!(old.symlink_metadata().unwrap().is_file(), "{when:?}");
-            assert_eq!(fs::read_to_string(&old).unwrap(), expected_pdf, "{when:?}");
-        }
     }
 
     #[cfg(unix)]
