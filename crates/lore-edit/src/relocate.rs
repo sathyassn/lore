@@ -884,13 +884,8 @@ impl Planner<'_> {
             is_inside(name)
                 && (is_temporary(file_of(name)) || name.ends_with(ASIDE) && names.contains(name))
         };
-        let staging_ok = record
-            .staging
-            .as_ref()
-            .is_none_or(|file| !file.path.contains('/') && is_temporary(&file.path));
         if names.iter().all(|name| is_own(name))
             && record.temporary.iter().all(|file| is_own_temp(&file.path))
-            && staging_ok
         {
             Ok(pairs)
         } else {
@@ -1796,7 +1791,6 @@ impl Plan {
                         ..stopped
                     };
                 }
-                write::release_staging(&self.root, UNFINISHED);
                 let again = "Run the same command again to finish.";
                 let next = stopped.next.replace(again, "");
                 Stopped {
@@ -1838,10 +1832,9 @@ impl Plan {
     /// to a file at every moment, also one in the old document.
     fn write_all(&self, record: Record, before: Before, done: &mut usize) -> Result<(), Stopped> {
         let record = RefCell::new(record);
-        let text = |files: &[Temporary], staging: Option<Temporary>| {
+        let text = |files: &[Temporary]| {
             let mut record = record.borrow().clone();
             record.temporary = files.to_vec();
-            record.staging = staging;
             record.to_json()
         };
         let log = Some(&Log {
@@ -1895,7 +1888,24 @@ impl Plan {
                 continue;
             }
             if let Some(seen) = &going.seen {
-                write::take_away(seen, None, None, log, before)?;
+                let confirmed = match &going.how {
+                    How::Link => Some(write::confirm_linked(
+                        &self.root,
+                        Path::new(&going.new),
+                        seen,
+                        true,
+                        before,
+                    )?),
+                    How::Done if i > 0 => Some(write::confirm_linked(
+                        &self.root,
+                        Path::new(&going.new),
+                        seen,
+                        false,
+                        before,
+                    )?),
+                    _ => None,
+                };
+                write::take_away(seen, confirmed.as_ref(), None, log, before)?;
                 *done += 1;
                 if let (Some(made), How::Copy(content)) = (&made_files[i], &going.how) {
                     write::give_rights(
@@ -1990,7 +2000,6 @@ impl Plan {
         let mut record = Record::new("move", &names, self.call.clone(), Vec::new());
         record.writes = writes;
         record.allowed = self.allowed.clone();
-        record.staging = self.found.as_ref().and_then(|found| found.staging.clone());
         record
     }
 
@@ -2175,9 +2184,6 @@ mod tests {
             for file in &mut record.temporary {
                 file.id = id(file_id(&self.0.join(&file.path)), file.id);
             }
-            if let Some(file) = &mut record.staging {
-                file.id = id(file_id(&self.0.join(&file.path)), file.id);
-            }
             for write in &mut record.writes {
                 if write.id.is_some() {
                     write.id = id(file_id(&self.0.join(&write.path)), write.id);
@@ -2193,10 +2199,6 @@ mod tests {
             if let Some(text) = files.get_mut(UNFINISHED) {
                 let mut record = Record::from_json(text.as_bytes()).unwrap();
                 for file in &mut record.temporary {
-                    let is_own = file_id(&self.0.join(&file.path)) == file.id;
-                    file.id = if is_own { OWN } else { Some((0, 1)) };
-                }
-                if let Some(file) = &mut record.staging {
                     let is_own = file_id(&self.0.join(&file.path)) == file.id;
                     file.id = if is_own { OWN } else { Some((0, 1)) };
                 }
@@ -3277,5 +3279,131 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
         let _ = fs::remove_dir_all(&other);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_resource_replaced_by_symlink_or_removed_keeps_source() {
+        let old_pdf = "notes/Plan.pdf";
+        let new_pdf = "notes/idea.pdf";
+        let expected_pdf = FILES
+            .iter()
+            .find(|(name, _)| *name == old_pdf)
+            .expect("source pdf")
+            .1;
+        for (when, target_file) in [(Step::Exchange, "b.md"), (Step::Remove, old_pdf)] {
+            // Case 1: target replaced by a symbolic link pointing back to source.
+            let scratch = Scratch::new();
+            let old = scratch.0.join(old_pdf);
+            let new = scratch.0.join(new_pdf);
+            let tamper = |step: Step, name: &str| {
+                if step == when && name == target_file {
+                    fs::remove_file(&new)?;
+                    std::os::unix::fs::symlink("Plan.pdf", &new)?;
+                }
+                Ok(())
+            };
+            let stopped = scratch.plan(NEW).unwrap().write_with(&tamper).unwrap_err();
+            assert!(
+                stopped.cause.contains("is now a symbolic link")
+                    && stopped.cause.contains("Source retained: notes/Plan.pdf"),
+                "{when:?}: {}",
+                stopped.cause
+            );
+            assert!(old.symlink_metadata().unwrap().is_file(), "{when:?}");
+            assert_eq!(fs::read_to_string(&old).unwrap(), expected_pdf, "{when:?}");
+
+            // Case 2: target removed between link and source removal.
+            let scratch = Scratch::new();
+            let old = scratch.0.join(old_pdf);
+            let new = scratch.0.join(new_pdf);
+            let remove_target = |step: Step, name: &str| {
+                if step == when && name == target_file {
+                    fs::remove_file(&new)?;
+                }
+                Ok(())
+            };
+            let stopped = scratch
+                .plan(NEW)
+                .unwrap()
+                .write_with(&remove_target)
+                .unwrap_err();
+            assert!(
+                stopped.cause.contains("is gone since Lore wrote it")
+                    && stopped.cause.contains("Source retained: notes/Plan.pdf"),
+                "{when:?}: {}",
+                stopped.cause
+            );
+            assert!(old.symlink_metadata().unwrap().is_file(), "{when:?}");
+            assert_eq!(fs::read_to_string(&old).unwrap(), expected_pdf, "{when:?}");
+
+            // Case 3: target replaced by another regular file.
+            let scratch = Scratch::new();
+            let old = scratch.0.join(old_pdf);
+            let new = scratch.0.join(new_pdf);
+            let replace_target = |step: Step, name: &str| {
+                if step == when && name == target_file {
+                    let other = scratch.0.join("notes/other.pdf");
+                    fs::write(&other, "other")?;
+                    fs::rename(&other, &new)?;
+                }
+                Ok(())
+            };
+            let stopped = scratch
+                .plan(NEW)
+                .unwrap()
+                .write_with(&replace_target)
+                .unwrap_err();
+            assert!(
+                stopped.cause.contains("changed while Lore was writing")
+                    && stopped
+                        .cause
+                        .contains("Both are kept: notes/Plan.pdf and notes/idea.pdf"),
+                "{when:?}: {}",
+                stopped.cause
+            );
+            assert!(old.symlink_metadata().unwrap().is_file(), "{when:?}");
+            assert_eq!(fs::read_to_string(&old).unwrap(), expected_pdf, "{when:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temp_renamed_for_removal_in_put_with_is_cleared_on_retry() {
+        let scratch = Scratch::new();
+        let captured = std::cell::RefCell::new(None);
+        let capture = |step: Step, name: &str| {
+            if step == Step::Fill && name == NEW {
+                let text = fs::read(scratch.0.join(UNFINISHED))?;
+                let record = Record::from_json(&text).expect("valid record");
+                // `put_with` pre-notes both the temp name and its removal
+                // rename target with the same real inode.
+                assert_eq!(record.temporary.len(), 2);
+                assert_eq!(record.temporary[0].id, record.temporary[1].id);
+                assert_ne!(record.temporary[0].path, record.temporary[1].path);
+                assert_eq!(
+                    file_id(&scratch.0.join(&record.temporary[0].path)),
+                    record.temporary[0].id
+                );
+                *captured.borrow_mut() = Some(record);
+                return Err(io::Error::from(ErrorKind::StorageFull));
+            }
+            Ok(())
+        };
+        let _ = scratch.plan(NEW).unwrap().write_with(&capture);
+        let mut record = captured.into_inner().expect("captured at Step::Fill");
+        // Simulate SIGKILL after `remove_as_judged` renames temp -> removal_name
+        // and before `remove_file`: only `removal_name` sits on disk with the
+        // pre-noted identity and written bytes.
+        let to = scratch.0.join(&record.temporary[1].path);
+        fs::write(&to, &moved(NEW)[NEW]).unwrap();
+        let id = file_id(&to);
+        record.temporary[0].id = id;
+        record.temporary[1].id = id;
+        scratch.put(UNFINISHED, &record.to_json());
+        let plan = scratch.plan(NEW).unwrap();
+        plan.write().unwrap();
+        assert_eq!(plan.left_over().count(), 0);
+        assert_eq!(scratch.files(), moved(NEW));
     }
 }

@@ -42,9 +42,6 @@ pub struct Unfinished {
     /// The files that the run has just made for a moment or moved to a hidden
     /// name, each with its identity.
     pub temporary: Vec<Temporary>,
-    /// The pre-recorded staging file used to renew the record in place via
-    /// atomic exchange on disks without unnamed temporary files.
-    pub staging: Option<Temporary>,
 }
 
 /// A file that a run has made for a moment or moved to a hidden name.
@@ -206,20 +203,6 @@ impl Unfinished {
             None => Vec::new(),
             Some(files) => files.as_array()?.iter().map(file).collect::<Option<_>>()?,
         };
-        let staging = match record.get("staging") {
-            None => None,
-            Some(entry) => {
-                let staged = file(entry)?;
-                if staged.whole.is_some()
-                    || staged.path.is_empty()
-                    || staged.path.contains('/')
-                    || matches!(&*staged.path, "." | "..")
-                {
-                    return None;
-                }
-                Some(staged)
-            }
-        };
         let run = Unfinished {
             command: text(&record["command"])?,
             names: names.collect::<Option<_>>()?,
@@ -228,7 +211,6 @@ impl Unfinished {
             collection: text(&record["collection"])?,
             may_break,
             temporary,
-            staging,
         };
         let is_known = match (&*run.command, &*run.names) {
             ("init", [set]) => is_word(set),

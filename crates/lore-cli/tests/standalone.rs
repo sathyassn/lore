@@ -162,14 +162,13 @@ fn sources_have_no_write_network_or_process_calls() {
             &[
                 ("OpenOptions", 4),     // its import, a check, a new file and its mode
                 ("fclonefileat", 2),    // macOS: the new file as a clone of the document
-                ("fs::rename", 3),      // `renew`, Linux O_TMPFILE renew, and another spelling
-                ("hard_link", 5),       // new doc, journal fallback, trial, second name; elsewhere
+                ("fs::rename", 2),      // `renew`, and another spelling of a name
+                ("hard_link", 4),       // a new document, a trial, a second name; elsewhere
                 ("renameat", 3),        // its import, the exchange, a name that is free
                 ("RenameFlags", 3),     // the same
                 ("OFlags::CREATE", 1),  // the try whether a folder can be written
-                ("OFlags::RDWR", 1),    // verify and rewrite a recorded journal staging file
-                ("OFlags::WRONLY", 3),  // the try, the clone, and Linux O_TMPFILE journal
-                ("linkat", 6),          // `unlinkat` twice; second name; Linux O_TMPFILE publish
+                ("OFlags::WRONLY", 2),  // the same, and the clone
+                ("linkat", 4),          // `unlinkat` twice; a second name of an open file
                 ("set_permissions", 1), // through the open file only
                 ("removexattr", 1),     // Linux: no access list from the folder
                 ("fchown", 1),          // the new file keeps the group of the document

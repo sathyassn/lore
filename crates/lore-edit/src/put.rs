@@ -378,11 +378,6 @@ impl Planner<'_> {
                 return damaged(&file.path);
             }
         }
-        if let Some(file) = &record.staging {
-            if file.path.contains('/') || !is_temporary(&file.path) {
-                return damaged(&file.path);
-            }
-        }
         Ok(())
     }
 
@@ -987,7 +982,6 @@ impl Plan {
                         ..stopped
                     };
                 }
-                write::release_staging(&self.root, UNFINISHED);
                 let steps = self.steps();
                 Stopped {
                     done: steps[..done].to_vec(),
@@ -1053,10 +1047,9 @@ impl Plan {
     /// when all of that is on the disk do the old files go.
     fn write_all(&self, record: Record, before: Before, done: &mut usize) -> Result<(), Stopped> {
         let record = RefCell::new(record);
-        let text = |files: &[Temporary], staging: Option<Temporary>| {
+        let text = |files: &[Temporary]| {
             let mut record = record.borrow().clone();
             record.temporary = files.to_vec();
-            record.staging = staging;
             record.to_json()
         };
         let log = Some(&Log {
@@ -1294,7 +1287,6 @@ impl Plan {
         let mut record = Record::new(&self.command, &[], call, Vec::new());
         record.names = self.names.clone();
         record.writes = writes;
-        record.staging = self.found.as_ref().and_then(|found| found.staging.clone());
         record
     }
 
@@ -1529,9 +1521,6 @@ mod tests {
         fn note_ids(&self, text: &[u8], of: impl Fn(FileId, FileId) -> FileId) -> Vec<u8> {
             let mut record = Record::from_json(text).unwrap();
             for file in &mut record.temporary {
-                file.id = of(file_id(&self.root().join(&file.path)), file.id);
-            }
-            if let Some(file) = &mut record.staging {
                 file.id = of(file_id(&self.root().join(&file.path)), file.id);
             }
             for write in &mut record.writes {

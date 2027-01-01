@@ -360,9 +360,8 @@ pub(crate) struct Log<'a> {
     /// The folder of the record, without links.
     pub root: &'a Path,
     pub name: &'a str,
-    /// The record with these files, each with its path from `root`, and the
-    /// optional journal staging partner for the renewed file.
-    pub text: &'a dyn Fn(&[Noted], Option<Noted>) -> String,
+    /// The record with these files, each with its path from `root`.
+    pub text: &'a dyn Fn(&[Noted]) -> String,
 }
 
 impl Log<'_> {
@@ -423,18 +422,24 @@ impl Log<'_> {
     }
 
     fn write_noted(&self, files: &[Noted]) -> Result<(), Trouble> {
+        let text = (self.text)(files);
+        if text.len() as u64 > MAX_CONTROL_BYTES {
+            return Err(trouble(
+                format!(
+                    "{} ({}) is larger than the {} limit.",
+                    self.name,
+                    format_limit(text.len() as u64),
+                    format_limit(MAX_CONTROL_BYTES)
+                ),
+                "",
+            ));
+        }
         let failed = |e: io::Error| could_not_write(self.name, &e);
         let here = env::current_dir().map_err(failed)?;
         let back = hold(Path::new(".")).map_err(failed)?;
         let place = place_of_own(self.root, self.name).map_err(failed)?;
         go_into(&hold(self.root).map_err(failed)?).map_err(failed)?;
-        let renewed = renew_journal_here(
-            place,
-            self.name,
-            MAX_CONTROL_BYTES,
-            "log-note-renew-after-temp",
-            &|staging| (self.text)(files, staging),
-        );
+        let renewed = renew_here(place, self.name, text.as_bytes());
         let is_back = go_into(&back).is_ok();
         renewed?;
         let inside = here.strip_prefix(self.root).unwrap_or(&here);
@@ -1336,10 +1341,17 @@ fn remove_as_judged_with(
     })
 }
 
+/// The identity of a regular file, without following a symbolic link.
+fn regular_file_id(file: &Path) -> FileId {
+    file.symlink_metadata()
+        .ok()
+        .filter(|meta| meta.is_file())
+        .and_then(|meta| id_of(&meta))
+}
+
 /// Whether `file` is the regular file `id`, without following a link.
 fn is_file_id(file: &Path, id: FileId) -> bool {
-    file.symlink_metadata()
-        .is_ok_and(|meta| meta.is_file() && id_of(&meta) == id)
+    regular_file_id(file).is_some_and(|now| Some(now) == id)
 }
 
 /// What the disk does in one step, so that no other program comes in between.
@@ -1679,9 +1691,7 @@ impl Confirmed<'_> {
     /// bytes. To be asked directly before the other file is removed.
     pub fn is_there(&self) -> bool {
         let path = self.folder.join(&self.name);
-        let is_same = || {
-            path.symlink_metadata().is_ok_and(|meta| meta.is_file()) && file_id(&path) == self.id
-        };
+        let is_same = || regular_file_id(&path) == self.id;
         let holds_the_same = || -> io::Result<bool> {
             let file = open_regular_nonblock(&path)?;
             let meta = file.metadata()?;
@@ -1707,6 +1717,10 @@ impl Confirmed<'_> {
     fn lost(&self, kept: &str) -> Trouble {
         let shown = &self.shown;
         match self.folder.join(&self.name).symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => trouble(
+                format!("{shown} is now a symbolic link. Source retained: {kept}."),
+                AGAIN,
+            ),
             Ok(_) => trouble(
                 format!("{shown} changed while Lore was writing. Both are kept: {kept} and {shown}."),
                 "Compare them, remove the one that you do not need, then run the same command again.",
@@ -1773,6 +1787,113 @@ pub(crate) fn confirm<'a>(
         Err(_) => format!("It could not be confirmed that {shown} is on the disk."),
     };
     Err(nothing_written(trouble(cause, AGAIN)))
+}
+
+/// Confirms that the target `path` of a moved resource stands in `root` as a
+/// regular file (never following a symbolic link) with the expected bytes and,
+/// when `require_same_id` is set, the same identity as `seen`.
+pub(crate) fn confirm_linked<'a>(
+    root: &Path,
+    path: &Path,
+    seen: &'a Seen,
+    require_same_id: bool,
+    before: Before,
+) -> Result<Confirmed<'a>, Stopped> {
+    let shown = slashed(path);
+    let above = path.parent().unwrap_or(Path::new(""));
+    let gone = || {
+        trouble(
+            format!(
+                "{shown} is gone since Lore wrote it. Source retained: {}.",
+                seen.name
+            ),
+            AGAIN,
+        )
+    };
+    let symlink = || {
+        trouble(
+            format!(
+                "{shown} is now a symbolic link. Source retained: {}.",
+                seen.name
+            ),
+            AGAIN,
+        )
+    };
+    let changed = || {
+        trouble(
+            format!(
+                "{shown} changed while Lore was writing. Both are kept: {} and {shown}.",
+                seen.name
+            ),
+            "Compare them, remove the one that you do not need, then run the same command again.",
+        )
+    };
+    let unconfirmed = || {
+        trouble(
+            format!(
+                "It could not be confirmed that {shown} is on the disk. Source retained: {}.",
+                seen.name
+            ),
+            AGAIN,
+        )
+    };
+    let check = || -> Result<Confirmed<'a>, Trouble> {
+        before(Step::Confirm, &shown).map_err(|_| unconfirmed())?;
+        let held = match hold_below(root, above) {
+            Ok(held) => held,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(gone()),
+            Err(_) => return Err(unconfirmed()),
+        };
+        let _pinned = Pinned::into(&held).map_err(|_| unconfirmed())?;
+        if !stands_in(&root.join(above)) {
+            return Err(changed());
+        }
+        let name = Path::new(path.file_name().unwrap_or_default());
+        match name.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(gone()),
+            Err(_) => return Err(unconfirmed()),
+            Ok(meta) if meta.file_type().is_symlink() => return Err(symlink()),
+            Ok(meta) if !meta.is_file() => return Err(changed()),
+            Ok(_) => {}
+        }
+        let file = match open_regular_nonblock(name) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(gone()),
+            Err(_) => {
+                if name
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+                {
+                    return Err(symlink());
+                }
+                return Err(changed());
+            }
+        };
+        let meta = file.metadata().map_err(|_| unconfirmed())?;
+        if !meta.is_file() {
+            return Err(changed());
+        }
+        let id = id_of(&meta);
+        if require_same_id && id != seen.id {
+            return Err(changed());
+        }
+        if !holds(name, id, &seen.content) {
+            return Err(changed());
+        }
+        write_through(&file).map_err(|_| unconfirmed())?;
+        for folder in above.ancestors() {
+            let dir = open_dir_nonblock(&root.join(folder)).map_err(|_| unconfirmed())?;
+            write_through(&dir).map_err(|_| unconfirmed())?;
+        }
+        Ok(Confirmed {
+            folder: root.join(above),
+            name: path.file_name().unwrap_or_default().to_os_string(),
+            shown: shown.clone(),
+            id,
+            content: &seen.content,
+        })
+    };
+    check().map_err(nothing_written)
 }
 
 /// Gives the file `aside`, which a stopped run took out of its place, its name
@@ -1945,17 +2066,29 @@ fn put_with(
         seen.held()
             .and_then(|held| link_from(&held, &seen.file, file))
             .map_err(not_linked)?;
+        // Confirm the linked target without following a symbolic link.
         let linked = Created::at(Path::new(file), &seen.content);
-        if linked.id != seen.id {
-            // Another program has put a file there. If it was put where the
-            // first name leads, that name still holds it, so only the duplicate
-            // link goes.
+        if linked.id != seen.id || !holds(Path::new(file), seen.id, &seen.content) {
+            // Another program has put a file or link there. Only a duplicate
+            // link to a file that still stands at the source name is removed.
             let linked_id = linked.id;
             linked.keep();
-            if linked_id == from_id() {
+            if linked_id.is_some() && linked_id == from_id() {
                 remove_as_judged(Path::new(file), &|f| {
                     is_file_id(f, linked_id) && from_id() == linked_id
                 });
+            }
+            if Path::new(file)
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Err(trouble(
+                    format!(
+                        "{shown} is now a symbolic link. Source retained: {}.",
+                        seen.name
+                    ),
+                    AGAIN,
+                ));
             }
             return Err(seen.changed());
         }
@@ -2085,7 +2218,7 @@ fn put_with(
         // name leads, that name still holds it, so only the duplicate link goes.
         let linked_id = linked.id;
         linked.keep();
-        if linked_id == from_id() {
+        if linked_id.is_some() && linked_id == from_id() {
             remove_as_judged(Path::new(file), &|f| {
                 is_file_id(f, linked_id) && from_id() == linked_id
             });
@@ -2392,24 +2525,11 @@ fn may_be_exchanged(seen: &Seen, what: &str) -> Result<(), Stopped> {
     tried.map_err(nothing_written)
 }
 
-#[derive(Clone, Debug)]
-struct OwnStaging {
-    name: OsString,
-    id: FileId,
-    content: Vec<u8>,
-}
-
-struct OwnFileState {
-    id: FileId,
-    content: Vec<u8>,
-    staging: Option<OwnStaging>,
-}
-
 /// The files of Lore's own that this program wrote or read, each by its real
 /// path and as it was then. Only such a file is renewed or removed.
-static OWN: Mutex<BTreeMap<PathBuf, OwnFileState>> = Mutex::new(BTreeMap::new());
+static OWN: Mutex<BTreeMap<PathBuf, (FileId, Vec<u8>)>> = Mutex::new(BTreeMap::new());
 
-fn own_files() -> MutexGuard<'static, BTreeMap<PathBuf, OwnFileState>> {
+fn own_files() -> MutexGuard<'static, BTreeMap<PathBuf, (FileId, Vec<u8>)>> {
     OWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -2417,69 +2537,16 @@ fn place_of_own(root: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(root.canonicalize()?.join(name))
 }
 
-/// Remembers what this program read in a file of Lore's own, optionally with
-/// its verified journal staging partner. The identity `id` was taken before the
-/// file was read, so that a file which came in between is not taken for the one
-/// that was read.
-pub(crate) fn has_read_own_with_staging(
-    root: &Path,
-    name: &str,
-    id: FileId,
-    content: &[u8],
-    staging: Option<(OsString, FileId, Vec<u8>)>,
-) {
-    if let Ok(place) = place_of_own(root, name) {
-        let staging = staging.map(|(name, id, content)| OwnStaging { name, id, content });
-        own_files().insert(
-            place,
-            OwnFileState {
-                id,
-                content: content.to_vec(),
-                staging,
-            },
-        );
-    }
-}
-
-#[cfg(test)]
+/// Remembers what this program read in a file of Lore's own. The identity
+/// `id` was taken before the file was read, so that a file which came in
+/// between is not taken for the one that was read.
 pub(crate) fn has_read_own(root: &Path, name: &str, id: FileId, content: &[u8]) {
-    has_read_own_with_staging(root, name, id, content, None);
-}
-
-/// Whether `(path, id)` is currently held as the active journal staging file
-/// for `name` in `root`, so [`Record::clear`] keeps it for reuse and final
-/// removal in [`remove`].
-pub(crate) fn is_active_staging(root: &Path, name: &str, path: &str, id: FileId) -> bool {
-    let Ok(place) = place_of_own(root, name) else {
-        return false;
-    };
-    let own = own_files();
-    own.get(&place)
-        .and_then(|state| state.staging.as_ref())
-        .is_some_and(|staged| staged.name == OsStr::new(path) && staged.id == id)
-}
-
-/// Reads an existing journal staging file in `root` without following links,
-/// verifying its identity and content before reusing it on a resumed run.
-pub(crate) fn read_reusable_staging(
-    root: &Path,
-    path: &str,
-    expected_id: FileId,
-    is_valid: &dyn Fn(&[u8]) -> bool,
-) -> Option<Vec<u8>> {
-    expected_id?;
-    let root = root.canonicalize().ok()?;
-    let open = Folder::open(&root).ok()?.file(Path::new(path)).ok()?;
-    let meta = open.metadata().ok()?;
-    if !meta.is_file() || id_of(&meta) != expected_id {
-        return None;
+    if let Ok(place) = place_of_own(root, name) {
+        own_files().insert(place, (id, content.to_vec()));
     }
-    let bytes = read_bounded(&open, MAX_CONTROL_BYTES).ok()?;
-    is_valid(&bytes).then_some(bytes)
 }
 
 /// [`create`] for a file of Lore's own in the folder `root`.
-#[cfg(test)]
 pub(crate) fn create_own(
     root: &Path,
     name: &str,
@@ -2487,234 +2554,8 @@ pub(crate) fn create_own(
     before: Before,
 ) -> Result<(), Stopped> {
     let made = put_with(root, Path::new(name), Source::Text(content), None, before);
-    has_read_own_with_staging(root, name, made.map_err(nothing_written)?.id, content, None);
+    has_read_own(root, name, made.map_err(nothing_written)?.id, content);
     Ok(())
-}
-
-/// Checks a serialized journal against `limit`.
-fn check_journal_size(name: &str, len: usize, limit: u64) -> Result<(), Trouble> {
-    if len as u64 > limit {
-        return Err(trouble(
-            format!(
-                "{name} ({}) is larger than the {} limit.",
-                format_limit(len as u64),
-                format_limit(limit)
-            ),
-            "",
-        ));
-    }
-    Ok(())
-}
-
-/// Creates an unnamed temporary file in the current folder, fills it with
-/// `content`, and flushes it to disk. Returns `Ok(None)` when the filesystem
-/// does not support `O_TMPFILE`.
-#[cfg(target_os = "linux")]
-fn create_unnamed_filled(content: &[u8]) -> io::Result<Option<File>> {
-    use rustix::fs::{openat, Mode, OFlags, CWD};
-    let flags = OFlags::WRONLY | OFlags::TMPFILE | OFlags::CLOEXEC;
-    let fd = match openat(CWD, ".", flags, Mode::from_raw_mode(0o666)) {
-        Ok(fd) => fd,
-        Err(
-            rustix::io::Errno::OPNOTSUPP
-            | rustix::io::Errno::INVAL
-            | rustix::io::Errno::ISDIR
-            | rustix::io::Errno::NOENT
-            | rustix::io::Errno::ACCES,
-        ) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let mut file = File::from(fd);
-    file.write_all(content)?;
-    write_through(&file)?;
-    Ok(Some(file))
-}
-
-/// Publishes an unnamed `O_TMPFILE` into the current folder at `target`.
-#[cfg(target_os = "linux")]
-fn link_unnamed(file: &File, target: &OsStr) -> io::Result<()> {
-    use rustix::fs::{linkat, AtFlags, CWD};
-    use std::os::fd::AsRawFd;
-    let proc_fd = format!("/proc/self/fd/{}", file.as_raw_fd());
-    Ok(linkat(
-        CWD,
-        proc_fd.as_str(),
-        CWD,
-        target,
-        AtFlags::SYMLINK_FOLLOW,
-    )?)
-}
-
-/// Creates the unfinished-run journal `name` in `root`.
-///
-/// On Linux with `O_TMPFILE`, the bytes stay unnamed until complete and are
-/// linked straight to `name`, leaving no temporary name behind. Elsewhere on
-/// macOS and Linux, a staging partner is created and recorded inside the
-/// journal so every subsequent renewal overwrites that recorded inode and swaps
-/// it into place via atomic exchange.
-pub(crate) fn create_own_journal(
-    root: &Path,
-    name: &str,
-    limit: u64,
-    use_staging: bool,
-    before: Before,
-    make_json: &dyn Fn(Option<Noted>) -> String,
-) -> Result<Option<Noted>, Stopped> {
-    create_own_journal_inner(root, name, limit, use_staging, before, make_json)
-        .map_err(nothing_written)
-}
-
-fn create_own_journal_inner(
-    root: &Path,
-    name: &str,
-    limit: u64,
-    use_staging: bool,
-    before: Before,
-    make_json: &dyn Fn(Option<Noted>) -> String,
-) -> Result<Option<Noted>, Trouble> {
-    write_support_trouble(Platform::current(), WriteKind::NewDocument)?;
-    let path = Path::new(name);
-    let shown = slashed(path);
-    let failed = |e: io::Error| could_not_write(&shown, &e);
-    let whole = std::path::absolute(root.join(path)).map_err(failed)?;
-    let root_canon = root.canonicalize().map_err(failed)?;
-    let mut names = names_in(&root_canon, path)?;
-    let Some(file) = names.pop() else {
-        return Err(trouble("A new file needs a name.".to_string(), ""));
-    };
-    let top = hold(&root_canon).map_err(failed)?;
-    let _pinned = Pinned::into(&top).map_err(failed)?;
-    let mut made = MadeFolders(Vec::new());
-    let (folder, _held) = enter(&root_canon, top, &names, &shown, &mut made)?;
-    if let Some(next) = way_of_codeflow(&whole, &folder.join(file)) {
-        return Err(of_codeflow(&shown, next));
-    }
-    free_of_capitals(file, None, &shown)?;
-    let exists = || trouble(format!("{shown} exists."), "Give another name.");
-    if Path::new(file).symlink_metadata().is_ok() {
-        return Err(exists());
-    }
-    let refused = |e: io::Error| {
-        if is_refused(&e) {
-            cannot_be_written(&root_canon, &folder)
-        } else {
-            failed(e)
-        }
-    };
-    let not_linked = |e: io::Error| match e.kind() {
-        _ if Path::new(file).symlink_metadata().is_ok() => exists(),
-        ErrorKind::StorageFull => failed(e),
-        _ => is_unprotected(),
-    };
-
-    #[cfg(target_os = "linux")]
-    {
-        let json = make_json(None);
-        check_journal_size(name, json.len(), limit)?;
-        before(Step::Fill, &shown).map_err(failed)?;
-        if let Some(unnamed) = create_unnamed_filled(json.as_bytes()).map_err(refused)? {
-            #[cfg(feature = "test-stops")]
-            test_stop("journal-begin-after-temp");
-            let id = unnamed.metadata().ok().and_then(|m| id_of(&m));
-            before(Step::Link, &shown).map_err(not_linked)?;
-            if !stands_in(&folder) {
-                let inside = folder.strip_prefix(&root_canon).unwrap_or(&folder);
-                return Err(exchanged(&folder, &folder_name(&root_canon, inside)));
-            }
-            link_unnamed(&unnamed, file).map_err(not_linked)?;
-            let linked = Created::at(Path::new(file), json.as_bytes());
-            if linked.id != id {
-                linked.keep();
-                return Err(trouble(
-                    format!("{shown} changed while Lore was writing."),
-                    AGAIN,
-                ));
-            }
-            linked.keep();
-            write_folder_through();
-            made.0.clear();
-            has_read_own_with_staging(&root_canon, name, id, json.as_bytes(), None);
-            return Ok(None);
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    let (mut staging, staging_noted) = if use_staging {
-        let mut s = Temporary::new(&folder, false).map_err(refused)?;
-        s.close();
-        let noted = Noted {
-            path: s.name.to_string_lossy().into_owned(),
-            id: s._created.id,
-            whole: None,
-        };
-        (Some(s), Some(noted))
-    } else {
-        (None, None)
-    };
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-    let (mut staging, staging_noted): (Option<Temporary>, Option<Noted>) = {
-        let _ = use_staging;
-        (None, None)
-    };
-
-    let json = make_json(staging_noted.clone());
-    check_journal_size(name, json.len(), limit)?;
-    let mut new = Temporary::new(&folder, false).map_err(refused)?;
-    let mut temporary = Created {
-        path: PathBuf::from(&new.name),
-        id: new._created.id,
-        content: new._created.content.clone(),
-        is_kept: Cell::new(false),
-        removal_name: None,
-    };
-    before(Step::Fill, &shown).map_err(failed)?;
-    new.fill(json.as_bytes()).map_err(failed)?;
-    temporary.set_content(json.as_bytes());
-    new.close();
-    before(Step::Link, &shown).map_err(not_linked)?;
-    if !stands_in(&folder) {
-        let inside = folder.strip_prefix(&root_canon).unwrap_or(&folder);
-        return Err(exchanged(&folder, &folder_name(&root_canon, inside)));
-    }
-    match in_one_step::rename_to_free(Path::new(&new.name), Path::new(file)) {
-        Ok(()) => {
-            temporary.keep();
-            new._created.keep();
-        }
-        Err(e) if e.kind() == ErrorKind::Unsupported => {
-            fs::hard_link(&new.name, file).map_err(not_linked)?;
-        }
-        Err(e) => return Err(not_linked(e)),
-    }
-    let linked = Created::at(Path::new(file), json.as_bytes());
-    if linked.id != temporary.id {
-        let linked_id = linked.id;
-        linked.keep();
-        if linked_id == file_id(Path::new(&new.name)) {
-            remove_as_judged(Path::new(file), &|f| {
-                is_file_id(f, linked_id) && file_id(Path::new(&new.name)) == linked_id
-            });
-        }
-        return Err(trouble(
-            format!("{shown} changed while Lore was writing."),
-            AGAIN,
-        ));
-    }
-    linked.keep();
-    let own_staging = staging.take().map(|s| {
-        s._created.keep();
-        (s.name, s._created.id, Vec::new())
-    });
-    write_folder_through();
-    made.0.clear();
-    has_read_own_with_staging(
-        &root_canon,
-        name,
-        temporary.id,
-        json.as_bytes(),
-        own_staging,
-    );
-    Ok(staging_noted)
 }
 
 /// Checks, in its folder, that a file of Lore's own is still what this program
@@ -2724,7 +2565,7 @@ fn compare_own(place: &Path, name: &str) -> Result<(), Trouble> {
     let own = own_files();
     let is_same = own
         .get(place)
-        .is_some_and(|state| holds(file, state.id, &state.content));
+        .is_some_and(|(id, content)| holds(file, *id, content));
     let changed = || trouble(format!("{name} changed while Lore was writing."), AGAIN);
     is_same.then_some(()).ok_or_else(changed)
 }
@@ -2749,151 +2590,6 @@ fn renew_for(platform: Platform, root: &Path, name: &str, content: &[u8]) -> Res
     renew().map_err(nothing_written)
 }
 
-/// Renews the journal `name` in `root`, returning the active staging entry
-/// embedded in the renewed journal (if any).
-pub(crate) fn renew_journal(
-    root: &Path,
-    name: &str,
-    limit: u64,
-    make_json: &dyn Fn(Option<Noted>) -> String,
-) -> Result<Option<Noted>, Stopped> {
-    check_write_support(Platform::current(), WriteKind::EditExisting)?;
-    let renew = || {
-        let failed = |e: io::Error| could_not_write(name, &e);
-        let place = place_of_own(root, name).map_err(failed)?;
-        let _pinned = Pinned::into(&hold(root).map_err(failed)?).map_err(failed)?;
-        renew_journal_here(place, name, limit, "journal-renew-after-temp", make_json)
-    };
-    renew().map_err(nothing_written)
-}
-
-/// Renews the journal `place` (`name` in the current folder).
-///
-/// On Linux with `O_TMPFILE`, writes the new JSON to an unnamed inode, syncs,
-/// links it to a free temporary name (born complete and recognizable by retry),
-/// and renames it over `name`. Elsewhere when a pre-recorded staging partner is
-/// held in `OWN`, overwrites that recorded inode in place and swaps it with
-/// `name` via `in_one_step::exchange`, so no unrecorded temporary file is ever
-/// created during renewal.
-fn renew_journal_here(
-    place: PathBuf,
-    name: &str,
-    limit: u64,
-    stop_point: &str,
-    make_json: &dyn Fn(Option<Noted>) -> String,
-) -> Result<Option<Noted>, Trouble> {
-    let failed = |e: io::Error| could_not_write(name, &e);
-    #[cfg(not(feature = "test-stops"))]
-    let _ = stop_point;
-
-    #[cfg(target_os = "linux")]
-    {
-        let json = make_json(None);
-        check_journal_size(name, json.len(), limit)?;
-        if let Some(unnamed) = create_unnamed_filled(json.as_bytes()).map_err(failed)? {
-            #[cfg(feature = "test-stops")]
-            test_stop(stop_point);
-            let id = unnamed.metadata().ok().and_then(|m| id_of(&m));
-            compare_own(&place, name)?;
-            let (temp, ()) = with_free_name(|temp| link_unnamed(&unnamed, temp)).map_err(failed)?;
-            let created = Created::at(Path::new(&temp), json.as_bytes());
-            fs::rename(&temp, name).map_err(failed)?;
-            created.keep();
-            let old_staging = {
-                let mut own = own_files();
-                let prev = own.get(&place).and_then(|s| s.staging.clone());
-                own.insert(
-                    place,
-                    OwnFileState {
-                        id,
-                        content: json.into_bytes(),
-                        staging: None,
-                    },
-                );
-                prev
-            };
-            if let Some(staged) = old_staging {
-                remove_as_judged(Path::new(&staged.name), &|f| {
-                    holds(f, staged.id, &staged.content)
-                });
-            }
-            write_folder_through();
-            return Ok(None);
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    {
-        let snapshot = {
-            let own = own_files();
-            own.get(&place)
-                .and_then(|s| Some((s.id, s.content.clone(), s.staging.clone()?)))
-        };
-        if let Some((cur_id, cur_content, staged)) = snapshot {
-            use rustix::fs::{openat, Mode, OFlags, CWD};
-            use std::io::Seek;
-            let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            if let Ok(fd) = openat(CWD, &staged.name, flags, Mode::empty()) {
-                let mut file = File::from(fd);
-                let verified = file
-                    .metadata()
-                    .ok()
-                    .is_some_and(|m| m.is_file() && id_of(&m) == staged.id)
-                    && read_bounded(&file, MAX_CONTROL_BYTES)
-                        .is_ok_and(|bytes| bytes == staged.content);
-                if verified {
-                    let next_noted = Noted {
-                        path: staged.name.to_string_lossy().into_owned(),
-                        id: cur_id,
-                        whole: None,
-                    };
-                    let json = make_json(Some(next_noted.clone()));
-                    check_journal_size(name, json.len(), limit)?;
-                    file.set_len(0).map_err(failed)?;
-                    file.seek(io::SeekFrom::Start(0)).map_err(failed)?;
-                    #[cfg(feature = "test-stops")]
-                    test_stop(stop_point);
-                    file.write_all(json.as_bytes()).map_err(failed)?;
-                    write_through(&file).map_err(failed)?;
-                    if let Some(state) = own_files().get_mut(&place) {
-                        if let Some(s) = state.staging.as_mut() {
-                            s.content = json.as_bytes().to_vec();
-                        }
-                    }
-                    compare_own(&place, name)?;
-                    match in_one_step::exchange(&staged.name, name) {
-                        Ok(()) => {
-                            own_files().insert(
-                                place,
-                                OwnFileState {
-                                    id: staged.id,
-                                    content: json.into_bytes(),
-                                    staging: Some(OwnStaging {
-                                        name: staged.name,
-                                        id: cur_id,
-                                        content: cur_content,
-                                    }),
-                                },
-                            );
-                            write_folder_through();
-                            return Ok(Some(next_noted));
-                        }
-                        Err(e) if e.kind() == ErrorKind::Unsupported => {
-                            // Disk lacks atomic exchange: fall through to rename.
-                        }
-                        Err(e) => return Err(failed(e)),
-                    }
-                }
-            }
-        }
-    }
-
-    let json = make_json(None);
-    check_journal_size(name, json.len(), limit)?;
-    renew_here(place, name, json.as_bytes())?;
-    Ok(None)
-}
-
 /// [`renew`] for the file `place`, which has `name` in the current folder.
 fn renew_here(place: PathBuf, name: &str, content: &[u8]) -> Result<(), Trouble> {
     let failed = |e: io::Error| could_not_write(name, &e);
@@ -2904,52 +2600,9 @@ fn renew_here(place: PathBuf, name: &str, content: &[u8]) -> Result<(), Trouble>
     compare_own(&place, name)?;
     fs::rename(&new.name, name).map_err(failed)?;
     new._created.keep();
-    let old_staging = {
-        let mut own = own_files();
-        let prev = own.get(&place).and_then(|s| s.staging.clone());
-        own.insert(
-            place,
-            OwnFileState {
-                id: new._created.id,
-                content: content.to_vec(),
-                staging: None,
-            },
-        );
-        prev
-    };
-    if let Some(staged) = old_staging {
-        remove_as_judged(Path::new(&staged.name), &|f| {
-            holds(f, staged.id, &staged.content)
-        });
-    }
+    own_files().insert(place, (new._created.id, content.to_vec()));
     write_folder_through();
     Ok(())
-}
-
-/// Removes the idle journal staging partner on a clean error stop so no
-/// temporary file sits beside `.lore-unfinished.json` while the run waits.
-/// On `SIGKILL` this does not run, and the journal already records the staging
-/// partner's identity so retry recognises and removes it.
-pub(crate) fn release_staging(root: &Path, name: &str) {
-    let Ok(place) = place_of_own(root, name) else {
-        return;
-    };
-    let staged = own_files()
-        .get_mut(&place)
-        .and_then(|state| state.staging.take());
-    let Some(staged) = staged else {
-        return;
-    };
-    let Ok(top) = hold(root) else {
-        return;
-    };
-    let Ok(_pinned) = Pinned::into(&top) else {
-        return;
-    };
-    remove_as_judged(Path::new(&staged.name), &|file| {
-        holds(file, staged.id, &staged.content)
-    });
-    write_folder_through();
 }
 
 /// Removes a file of Lore's own from the folder `root`, if it is the one that
@@ -2965,19 +2618,13 @@ fn remove_for(platform: Platform, root: &Path, name: &str) -> Result<(), Stopped
         let failed = |e: io::Error| kept(e.kind());
         let place = place_of_own(root, name).map_err(failed)?;
         let _pinned = Pinned::into(&hold(root).map_err(failed)?).map_err(failed)?;
-        let staged = own_files().get(&place).and_then(|s| s.staging.clone());
-        if let Some(staged) = staged {
-            remove_as_judged(Path::new(&staged.name), &|file| {
-                holds(file, staged.id, &staged.content)
-            });
-        }
         let is_there = || Path::new(name).symlink_metadata().is_ok();
         if is_there() {
             compare_own(&place, name)?;
             let is_own = |file: &Path| {
                 let own = own_files();
                 own.get(&place)
-                    .is_some_and(|state| holds(file, state.id, &state.content))
+                    .is_some_and(|(id, content)| holds(file, *id, content))
             };
             if remove_as_judged(Path::new(name), &is_own).is_some() {
                 let cause = format!("{name} changed while Lore was writing.");
@@ -3303,7 +2950,7 @@ impl Created {
     fn at(path: &Path, content: &[u8]) -> Created {
         Created {
             path: path.to_path_buf(),
-            id: file_id(path),
+            id: regular_file_id(path),
             content: content.to_vec(),
             is_kept: Cell::new(false),
             removal_name: None,
