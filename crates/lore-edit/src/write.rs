@@ -381,33 +381,6 @@ impl Log<'_> {
         self.write_noted(&files)
     }
 
-    /// Notes a new file in the making along with the pre-selected free name
-    /// used when removing its temporary link, carrying the full planned size
-    /// and checksum so recovery accepts the removal name only with that exact
-    /// whole content.
-    fn note_with_removal(
-        &self,
-        folder: &Path,
-        file: &Temporary,
-        removal: &OsStr,
-        content: &[u8],
-    ) -> Result<(), Trouble> {
-        let inside = folder.strip_prefix(self.root).unwrap_or(folder);
-        let files = [
-            Noted {
-                path: slashed(&inside.join(&file.name)),
-                id: file._created.id,
-                whole: None,
-            },
-            Noted {
-                path: slashed(&inside.join(removal)),
-                id: file._created.id,
-                whole: Some((content.len() as u64, checksum(content))),
-            },
-        ];
-        self.write_noted(&files)
-    }
-
     /// Notes existing files before they are moved to hidden names, each with
     /// its device, inode, size and content checksum only.
     fn note_moved(&self, files: &[(&Path, &OsStr, FileId, &[u8])]) -> Result<(), Trouble> {
@@ -1066,7 +1039,6 @@ impl Replacement {
             id,
             content: self.content.clone(),
             is_kept: Cell::new(false),
-            removal_name: None,
         };
         before(Step::CompareAgain, &seen.name).map_err(failed)?;
         // The rights, the owner and the group of the open document, never of
@@ -1248,22 +1220,12 @@ fn remove_trial_link(second: &Path, id: FileId) -> bool {
 }
 
 /// Removes `path` only if it can be read as the regular file `id` holding
-/// exactly `content`, moving to `preferred` first when given. Returns whether
-/// it is gone.
-fn remove_if_exact_with(
-    path: &Path,
-    id: FileId,
-    content: &[u8],
-    preferred: Option<&OsStr>,
-) -> bool {
+/// exactly `content`. Returns whether it is gone.
+fn remove_if_exact(path: &Path, id: FileId, content: &[u8]) -> bool {
     if !holds(path, id, content) {
         return path.symlink_metadata().is_err();
     }
-    remove_as_judged_with(path, &|file| holds(file, id, content), preferred, &|_| {
-        Ok(())
-    })
-    .unwrap_or(None)
-    .is_none()
+    remove_as_judged(path, &|file| holds(file, id, content)).is_none()
 }
 
 /// Reads all bytes of an already-open file from its start, bounded by `limit`.
@@ -2008,24 +1970,9 @@ fn put_with(
         id: new._created.id,
         content: new._created.content.clone(),
         is_kept: Cell::new(false),
-        removal_name: None,
-    };
-    let planned: &[u8] = match source {
-        Source::Text(content) | Source::Like(content, _) => content,
-        Source::Same(_) => unreachable!(),
     };
     if let Some(log) = log {
-        if !planned.is_empty() {
-            if let Ok((_, removal)) = free_name_in(Path::new(""), 0) {
-                temporary.removal_name = Some(removal.clone());
-                new._created.removal_name = Some(removal.clone());
-                log.note_with_removal(&folder, &new, &removal, planned)?;
-            } else {
-                log.note(&[(&folder, &new)])?;
-            }
-        } else {
-            log.note(&[(&folder, &new)])?;
-        }
+        log.note(&[(&folder, &new)])?;
     }
     before(Step::Fill, &shown).map_err(failed)?;
     match source {
@@ -2825,7 +2772,6 @@ struct Created {
     id: FileId,
     content: Vec<u8>,
     is_kept: Cell<bool>,
-    removal_name: Option<OsString>,
 }
 
 impl Created {
@@ -2835,7 +2781,6 @@ impl Created {
             id: file_id(path),
             content: content.to_vec(),
             is_kept: Cell::new(false),
-            removal_name: None,
         }
     }
 
@@ -2856,24 +2801,14 @@ impl Created {
             return false;
         }
         self.is_kept.set(true);
-        remove_if_exact_with(
-            &self.path,
-            self.id,
-            &self.content,
-            self.removal_name.as_deref(),
-        )
+        remove_if_exact(&self.path, self.id, &self.content)
     }
 }
 
 impl Drop for Created {
     fn drop(&mut self) {
         if !self.is_kept.get() {
-            remove_if_exact_with(
-                &self.path,
-                self.id,
-                &self.content,
-                self.removal_name.as_deref(),
-            );
+            remove_if_exact(&self.path, self.id, &self.content);
         }
     }
 }

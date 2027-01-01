@@ -83,11 +83,12 @@ First release of Lore for macOS (Apple silicon) and Linux (x86-64) only.
 - With `--hide-paths`, `lore privacy` now hides paths, invalid values, and invalid patterns in error messages as `path#<sha256-12>`. Private values in file and folder names are hidden in errors and reports even without `--hide-paths`.
 - `lore privacy` now finds home paths with non-ASCII user names and Windows home paths that mix `\` and `/`.
 - Very long glob patterns and patterns with many wildcards no longer exhaust the stack or run without end.
-- `lore move` no longer leaves behind an empty `.lore-*.tmp` file at the destination when killed while linking an attached file.
+- `lore move` now links an unchanged attached file directly to the destination instead of creating a temporary file beside it first.
 
 ### Known limits
 
 - A kill while Lore writes or renews its own unfinished-run record can leave a `.lore-*.tmp` file; no document text is lost.
+- When Lore is killed in the short moment between renaming its own temporary file for removal and removing it, that hidden `.lore-*.tmp` file can stay; no file of the user is changed.
 - Do not let another program change the same files while `lore move` runs: Lore checks files before acting on them, not in the same instant.
 
 [Unreleased]: https://github.com/sathyassn/lore/compare/v0.1.0...HEAD

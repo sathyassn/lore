@@ -201,14 +201,6 @@ impl Record {
         let writes = found.iter().flat_map(|record| &record.writes);
         let sums: BTreeSet<&str> = writes.filter_map(|w| w.checksum.as_deref()).collect();
         let noted: Vec<_> = found.iter().flat_map(|r| &r.temporary).collect();
-        // Record which primary temporary names (those without `whole`) exist
-        // before cleanup begins, so a pre-noted removal name for the same
-        // identity is only considered when the first name is already gone.
-        let present_primaries: BTreeSet<&str> = noted
-            .iter()
-            .filter(|file| file.whole.is_none() && root.join(&file.path).symlink_metadata().is_ok())
-            .map(|file| file.path.as_str())
-            .collect();
         // The record itself, also one of a call from another folder.
         let is_record = |content: &[u8]| {
             Record::from_json(content).is_some_and(|other| {
@@ -239,14 +231,7 @@ impl Record {
                             content.is_empty() || is_beginning || is_whole()
                         }
                         Some((size, sum)) => {
-                            let primary_present = noted.iter().any(|other| {
-                                other.whole.is_none()
-                                    && other.id == file.id
-                                    && other.path != file.path
-                                    && present_primaries.contains(other.path.as_str())
-                            });
-                            !primary_present
-                                && content.len() as u64 == *size
+                            content.len() as u64 == *size
                                 && checksum(content) == *sum
                                 && is_whole()
                                 && may_go(name, content)
