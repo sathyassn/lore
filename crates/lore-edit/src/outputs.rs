@@ -1472,7 +1472,10 @@ mod tests {
         let result = write_outputs_with(opened(&rendered), &rendered, &[None, None], &any, &saved);
         let error = result.unwrap_err();
         assert!(error.starts_with(ONE_FILE), "{error}");
-        assert!(error.contains(&index.display().to_string()), "{error}");
+        assert!(
+            error.contains(&show_path(Paths::Revealed, &index)),
+            "{error}"
+        );
         assert_eq!(fs::read_to_string(&index).unwrap(), "saved meanwhile\n");
         assert_eq!(scratch.names(""), ["index.md"]);
     }

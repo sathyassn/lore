@@ -4039,7 +4039,8 @@ mod tests {
         for path in ["out.md", "out/b.md", "../out.md"] {
             let path = root.join(path);
             let stopped = look(&root, &path).unwrap_err();
-            let message = format!("{} lies outside affairs/. Nothing written.", path.display());
+            let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, &path);
+            let message = format!("{shown} lies outside affairs/. Nothing written.");
             assert_eq!(stopped.message(), message);
         }
         let new = create(&root, Path::new("out/new.md"), b"new").unwrap_err();

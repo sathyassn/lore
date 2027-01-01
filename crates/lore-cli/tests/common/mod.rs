@@ -271,6 +271,12 @@ pub fn check(root: &Path, extra: &[&str]) -> Output {
     lore(args)
 }
 
+/// How Lore shows a native path in stdout and stderr messages under the
+/// current `HOME` (`~` prefix when inside `HOME`).
+pub fn shown_path(path: &Path) -> String {
+    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, path)
+}
+
 /// The repository's `fixtures/` folder.
 pub fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")

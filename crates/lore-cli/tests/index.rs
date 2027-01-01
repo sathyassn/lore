@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::{
-    copy_tree, doc, fixtures, lore, note_reviewed, scratch, snapshot, write, AS_OF, CONFIG,
+    copy_tree, doc, fixtures, lore, note_reviewed, scratch, shown_path, snapshot, write, AS_OF,
+    CONFIG,
 };
 
 /// What a run says about the faults of a collection without one.
@@ -227,6 +228,7 @@ fn output_directory_and_single_file_modes_and_drift_check() {
     let root = valid_tree("index-output-modes");
     let out_dir = scratch("index-output-dir").join("generated");
     let out_dir_str = out_dir.to_str().unwrap();
+    let out_dir_shown = shown_path(&out_dir);
 
     // --check before generating reports missing files and writes nothing.
     let missing = index_cmd(&root, &["--output", out_dir_str, "--check"]);
@@ -238,8 +240,8 @@ fn output_directory_and_single_file_modes_and_drift_check() {
     assert_eq!(
         missing.stdout,
         format!(
-            "{out_dir_str}/index.md is missing. Run lore index.\n\
-             {out_dir_str}/manifest.json is missing. Run lore index.\n{NONE}"
+            "{out_dir_shown}/index.md is missing. Run lore index.\n\
+             {out_dir_shown}/manifest.json is missing. Run lore index.\n{NONE}"
         )
     );
 
@@ -252,7 +254,8 @@ fn output_directory_and_single_file_modes_and_drift_check() {
     let missing_hidden = index_cmd(&root, &["--output", out_dir_str, "--check", "--hide-paths"]);
     assert_eq!(missing_hidden.code, 1);
     assert!(
-        !missing_hidden.stdout.contains(out_dir_str),
+        !missing_hidden.stdout.contains(out_dir_str)
+            && !missing_hidden.stdout.contains(&out_dir_shown),
         "drift output must hide paths if asked to: {}",
         missing_hidden.stdout
     );
@@ -263,7 +266,7 @@ fn output_directory_and_single_file_modes_and_drift_check() {
     assert_eq!(
         wrote.stdout,
         format!(
-            "wrote {out_dir_str}/index.md and {out_dir_str}/manifest.json (3 documents)\n{NONE}"
+            "wrote {out_dir_shown}/index.md and {out_dir_shown}/manifest.json (3 documents)\n{NONE}"
         )
     );
     assert!(out_dir.join("index.md").is_file());
@@ -286,7 +289,7 @@ fn output_directory_and_single_file_modes_and_drift_check() {
     assert_eq!(
         clean.stdout,
         format!(
-            "{out_dir_str}/index.md is up to date.\n{out_dir_str}/manifest.json is up to date.\n\
+            "{out_dir_shown}/index.md is up to date.\n{out_dir_shown}/manifest.json is up to date.\n\
              {NONE}"
         )
     );
@@ -917,7 +920,7 @@ fn a_link_on_the_way_to_an_output_is_refused_with_its_name() {
             assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
             let refused = format!(
                 "refusing to write through symbolic link {}",
-                named.join("out").display()
+                shown_path(&named.join("out"))
             );
             assert!(out.stderr.contains(&refused), "{}", out.stderr);
             assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
@@ -969,6 +972,7 @@ fn index_generate_drift_regenerate_journey() {
     let root = scratch("index-journey-tree");
     let out_dir = scratch("index-journey-out").join("index");
     let out_str = out_dir.to_str().unwrap();
+    let out_shown = shown_path(&out_dir);
     copy_tree(&fixtures().join("journey/before"), &root);
 
     // 1. The faults of an invalid tree are counted.
@@ -987,7 +991,7 @@ fn index_generate_drift_regenerate_journey() {
     );
     assert_eq!(
         generated.stdout,
-        format!("wrote {out_str}/index.md and {out_str}/manifest.json (5 documents)\n{NONE}")
+        format!("wrote {out_shown}/index.md and {out_shown}/manifest.json (5 documents)\n{NONE}")
     );
     let md = fs::read_to_string(out_dir.join("index.md")).unwrap();
     assert!(md.contains(NONE), "{md}");
@@ -1023,8 +1027,8 @@ fn index_generate_drift_regenerate_journey() {
     assert_eq!(
         drifted.stdout,
         format!(
-            "{out_str}/index.md is out of date: 1 document changed.\n\
-             {out_str}/manifest.json is out of date: 1 document changed.\n{NONE}"
+            "{out_shown}/index.md is out of date: 1 document changed.\n\
+             {out_shown}/manifest.json is out of date: 1 document changed.\n{NONE}"
         )
     );
     assert_eq!(
@@ -1428,7 +1432,7 @@ fn a_private_value_from_a_document_never_goes_into_the_index() {
         (&[], "index.md:".to_string()),
         (
             &["--output", file.to_str().unwrap()],
-            format!("{}:", file.display()),
+            format!("{}:", shown_path(&file)),
         ),
     ];
     for (extra, place) in calls {
@@ -1467,7 +1471,7 @@ fn a_check_refuses_a_link_on_the_way_as_writing_does() {
     assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
     let refused = format!(
         "refusing to write through symbolic link {}",
-        root.join("out").display()
+        shown_path(&root.join("out"))
     );
     assert!(out.stderr.contains(&refused), "{}", out.stderr);
     assert!(out.stdout.is_empty(), "{}", out.stdout);

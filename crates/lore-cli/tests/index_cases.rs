@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{lore, scratch, snapshot, write, Output};
+use common::{lore, scratch, shown_path, snapshot, write, Output};
 
 const SETTINGS: &str = "\
 checks: {orphans: off}
@@ -486,8 +486,9 @@ fn index_8_check_says_how_much_has_changed() {
     assert_eq!(snapshot(&root).len(), before.len() + 1);
 
     // A manifest is compared in the same way.
-    let place = scratch("index-8-out");
-    let place = place.to_str().unwrap();
+    let place_path = scratch("index-8-out");
+    let place = place_path.to_str().unwrap();
+    let place_shown = shown_path(&place_path);
     assert_eq!(index(&root, &["--output", place]).code, 0);
     write(
         &root,
@@ -496,8 +497,8 @@ fn index_8_check_says_how_much_has_changed() {
     );
     let old = index(&root, &["--output", place, "--check"]);
     let expected = format!(
-        "{place}/index.md is out of date: 1 document changed.\n\
-         {place}/manifest.json is out of date: 1 document changed.\n{NONE}"
+        "{place_shown}/index.md is out of date: 1 document changed.\n\
+         {place_shown}/manifest.json is out of date: 1 document changed.\n{NONE}"
     );
     assert_eq!((old.code, old.stdout), (1, expected));
 
@@ -539,16 +540,19 @@ fn index_10_an_output_below_an_ordinary_file_is_refused_before_the_documents_are
     let base = scratch("index-10-out");
     write(&base, "plain.txt", "text");
     let before = snapshot(&base);
-    let plain = base.join("plain.txt").display().to_string();
+    let plain_path = base.join("plain.txt");
+    let plain = plain_path.display().to_string();
+    let plain_shown = shown_path(&plain_path);
     for below in ["index.md", "deeper/index.md"] {
         for extra in [&[][..], &["--check"]] {
             let output = format!("{plain}/{below}");
+            let output_shown = shown_path(&plain_path.join(below));
             let mut args = vec!["--output", output.as_str()];
             args.extend(extra);
             let out = index(&root, &args);
             let expected = format!(
-                "lore: {output}: {plain} is a file. Nothing written. Give another path with \
-                 --output or --manifest.\n"
+                "lore: {output_shown}: {plain_shown} is a file. Nothing written. Give another path \
+                 with --output or --manifest.\n"
             );
             assert_eq!((out.code, out.stderr), (2, expected));
             assert_eq!(out.stdout, "");
@@ -852,7 +856,7 @@ fn index_14_the_manifest_has_tags_files_and_what_is_not_labelled() {
     write(&root, "notes/latin.md", b"caf\xe9\n");
     let place = scratch("index-14-out");
     write(&place, "manifest.json", OLD_MANIFEST);
-    let shown = place.display();
+    let shown = shown_path(&place);
     let out = index(&root, &["--output", place.to_str().unwrap()]);
     assert_eq!(out.code, 2);
     assert_eq!(
@@ -904,11 +908,12 @@ fn index_14_the_manifest_has_tags_files_and_what_is_not_labelled() {
 #[test]
 fn index_15_two_outputs_that_are_one_file_are_refused() {
     let root = collection("index-15");
-    let place = scratch("index-15-out").join("one.md");
-    let place = place.to_str().unwrap();
+    let place_path = scratch("index-15-out").join("one.md");
+    let place = place_path.to_str().unwrap();
+    let shown = shown_path(&place_path);
     let out = index(&root, &["--output", place, "--manifest", place]);
     let expected = format!(
-        "lore: {place} and {place} would be the same file. Nothing written. Give two different \
+        "lore: {shown} and {shown} would be the same file. Nothing written. Give two different \
          paths with --output and --manifest.\n"
     );
     assert_eq!((out.code, out.stderr), (2, expected));
@@ -1460,13 +1465,14 @@ fn every_link_leads_to_its_file_whatever_signs_the_name_has() {
 #[test]
 fn index_8_a_file_that_comes_to_a_note_is_counted() {
     let root = collection("index-8-file");
-    let place = scratch("index-8-file-out");
-    let place = place.to_str().unwrap();
+    let place_path = scratch("index-8-file-out");
+    let place = place_path.to_str().unwrap();
+    let shown = shown_path(&place_path);
     assert_eq!(index(&root, &["--output", place]).code, 0);
     write(&root, "insurance/car.jpg", "paper");
     let old = index(&root, &["--output", place, "--check"]);
     let changed = "is out of date: 1 document and 1 file changed.";
-    let expected = format!("{place}/index.md {changed}\n{place}/manifest.json {changed}\n{NONE}");
+    let expected = format!("{shown}/index.md {changed}\n{shown}/manifest.json {changed}\n{NONE}");
     assert_eq!((old.code, old.stdout), (1, expected));
 
     // Another title of the note changes nothing about its files.
@@ -1475,7 +1481,7 @@ fn index_8_a_file_that_comes_to_a_note_is_counted() {
     write(&root, "insurance/car.md", car);
     let old = index(&root, &["--output", place, "--check"]);
     let changed = "is out of date: 1 document changed.";
-    let expected = format!("{place}/index.md {changed}\n{place}/manifest.json {changed}\n{NONE}");
+    let expected = format!("{shown}/index.md {changed}\n{shown}/manifest.json {changed}\n{NONE}");
     assert_eq!((old.code, old.stdout), (1, expected));
 }
 
