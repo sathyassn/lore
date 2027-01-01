@@ -3300,4 +3300,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_folder_moved_before_direct_link_stops_before_linking() {
+        let scratch = Scratch::new();
+        let record = scratch.0.join(UNFINISHED);
+        let notes = scratch.0.join("notes");
+        let moved_notes = scratch.0.join("notes-moved");
+        let moved = std::cell::Cell::new(false);
+        let move_folder = |step: Step, name: &str| {
+            if step == Step::Link && name == "notes/idea.pdf" && record.exists() && !moved.get() {
+                moved.set(true);
+                fs::rename(&notes, &moved_notes)?;
+                fs::create_dir(&notes)?;
+            }
+            Ok(())
+        };
+        let stopped = scratch
+            .plan(NEW)
+            .unwrap()
+            .write_with(&move_folder)
+            .unwrap_err();
+        assert!(moved.get(), "hook did not fire");
+        assert!(
+            stopped
+                .cause
+                .contains("was moved or exchanged while Lore was writing"),
+            "{}",
+            stopped.cause
+        );
+        assert!(!notes.join("idea.pdf").exists());
+        assert!(!moved_notes.join("idea.pdf").exists());
+    }
 }

@@ -1927,13 +1927,15 @@ fn put_with(
             _ => is_unprotected(),
         };
         before(Step::Link, &shown).map_err(not_linked)?;
+        // Check the journal before `stands_in`, so nothing stands between the
+        // final check on the folder and `link_from`.
+        if let Some(log) = log {
+            log.check()?;
+        }
         // Only a folder that is moved between this look and the link is missed.
         if !stands_in(&folder) {
             let inside = folder.strip_prefix(&root).unwrap_or(&folder);
             return Err(exchanged(&folder, &folder_name(&root, inside)));
-        }
-        if let Some(log) = log {
-            log.check()?;
         }
         seen.held()
             .and_then(|held| link_from(&held, &seen.file, file))

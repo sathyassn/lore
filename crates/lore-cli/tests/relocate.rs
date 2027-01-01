@@ -699,45 +699,43 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
     )
     .is_err());
 
-    // Real non-regular entry on disk (Unix domain socket) with an allowed name
-    // must be classified as non-regular by `snapshot` and rejected by
-    // `check_killed_run_snapshot` via both snapshot kind and live
-    // `symlink_metadata`.
+    // Real non-regular entry on disk (named pipe) with an allowed name in an
+    // exclusively created scratch folder must be classified as non-regular by
+    // `snapshot` and rejected by `check_killed_run_snapshot` via both snapshot
+    // kind and live `symlink_metadata`.
     #[cfg(unix)]
     {
-        use std::os::unix::net::UnixListener;
-        let dir = std::env::temp_dir().join(format!(
-            "ls-{}-{:x}",
-            std::process::id(),
-            std::time::UNIX_EPOCH.elapsed().unwrap().subsec_nanos() & 0xffff
-        ));
-        fs::create_dir_all(dir.join("docs/insurance")).unwrap();
-        fs::create_dir_all(dir.join("docs/guides")).unwrap();
-        fs::write(dir.join("docs/insurance/car-2026.md"), &planned_doc).unwrap();
-        fs::write(dir.join("docs/guides/10.md"), &planned_guide).unwrap();
-        let sock_rel = PathBuf::from(format!("docs/.lore-{pid}-0.tmp"));
-        let _listener = UnixListener::bind(dir.join(&sock_rel)).unwrap();
-        let snap: Vec<(PathBuf, String, Vec<u8>)> = snapshot(&dir)
+        let scratch = outside("move-non-regular");
+        let dir: &Path = &scratch;
+        write(dir, "docs/insurance/car-2026.md", &planned_doc);
+        write(dir, "docs/guides/10.md", &planned_guide);
+        let pipe_rel = PathBuf::from(format!("docs/.lore-{pid}-0.tmp"));
+        let status = Command::new("mkfifo")
+            .arg(dir.join(&pipe_rel))
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo failed");
+        let snap: Vec<(PathBuf, String, Vec<u8>)> = snapshot(dir)
             .into_iter()
             .map(|(path, (kind, _, _, text))| {
-                (path.strip_prefix(&dir).unwrap().to_path_buf(), kind, text)
+                (path.strip_prefix(dir).unwrap().to_path_buf(), kind, text)
             })
             .collect();
-        let sock_kind = snap
+        let pipe_kind = snap
             .iter()
-            .find(|(p, _, _)| p == &sock_rel)
+            .find(|(p, _, _)| p == &pipe_rel)
             .map(|(_, k, _)| k.as_str());
-        assert_eq!(sock_kind, Some("other"));
+        assert_eq!(pipe_kind, Some("other"));
         assert!(check_killed_run_snapshot(
             &snap,
             &expected,
             pid,
             &allowed_folders,
             &planned_contents,
-            Some(&dir),
+            Some(dir),
         )
         .is_err());
-        // Even if a synthetic snapshot labeled the socket as "file", the live
+        // Even if a synthetic snapshot labeled the pipe as "file", the live
         // `symlink_metadata` check rejects it.
         assert!(check_killed_run_snapshot(
             &with_empty,
@@ -745,11 +743,9 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
             pid,
             &allowed_folders,
             &planned_contents,
-            Some(&dir),
+            Some(dir),
         )
         .is_err());
-        drop(_listener);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Missing user file fails even when no leftover is present.
