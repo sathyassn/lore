@@ -5,7 +5,7 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{outside, record, snapshot, write, Outside};
@@ -372,6 +372,321 @@ fn move_7_and_g27_a_file_or_folder_without_the_right_to_write() {
     project.moves(&[OLD, NEW]);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct AllowedLeftover {
+    pattern: String,
+    size: usize,
+    kind: &'static str,
+}
+
+/// Checks a post-recovery snapshot from a killed `lore move` run.
+///
+/// Every expected user entry must be present with exact kind and bytes. At most
+/// one extra entry is permitted, and only if it is a regular file named
+/// `.lore-<killed_pid>-<number>.tmp` inside a folder the move works in, holding
+/// either zero bytes or the exact planned new bytes of one moved/rewritten file.
+fn check_killed_run_snapshot(
+    actual: &[(PathBuf, String, Vec<u8>)],
+    expected: &[(PathBuf, String, Vec<u8>)],
+    killed_pid: u32,
+    allowed_folders: &[&Path],
+    planned_contents: &[&[u8]],
+) -> Result<Option<AllowedLeftover>, String> {
+    let expected_map: std::collections::BTreeMap<&Path, (&str, &[u8])> = expected
+        .iter()
+        .map(|(p, k, c)| (p.as_path(), (k.as_str(), c.as_slice())))
+        .collect();
+    let actual_map: std::collections::BTreeMap<&Path, (&str, &[u8])> = actual
+        .iter()
+        .map(|(p, k, c)| (p.as_path(), (k.as_str(), c.as_slice())))
+        .collect();
+
+    for (path, (exp_kind, exp_bytes)) in &expected_map {
+        match actual_map.get(path) {
+            None => return Err(format!("missing expected entry: {}", path.display())),
+            Some((act_kind, act_bytes)) if act_kind != exp_kind || act_bytes != exp_bytes => {
+                return Err(format!(
+                    "entry differs at {}: expected ({exp_kind}, {} bytes), got ({act_kind}, {} bytes)",
+                    path.display(),
+                    exp_bytes.len(),
+                    act_bytes.len()
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+
+    let extras: Vec<(&Path, &str, &[u8])> = actual_map
+        .iter()
+        .filter(|(path, _)| !expected_map.contains_key(*path))
+        .map(|(path, (kind, bytes))| (*path, *kind, *bytes))
+        .collect();
+
+    if extras.is_empty() {
+        return Ok(None);
+    }
+    if extras.len() > 1 {
+        let names: Vec<String> = extras
+            .iter()
+            .map(|(p, _, _)| p.display().to_string())
+            .collect();
+        return Err(format!(
+            "more than one leftover entry ({}): {}",
+            extras.len(),
+            names.join(", ")
+        ));
+    }
+
+    let (path, kind, bytes) = extras[0];
+    if kind != "file" {
+        return Err(format!(
+            "leftover {} is not a regular file (kind={kind})",
+            path.display()
+        ));
+    }
+    let parent = path.parent().unwrap_or(Path::new(""));
+    if !allowed_folders.contains(&parent) {
+        return Err(format!(
+            "leftover {} is outside move folders",
+            path.display()
+        ));
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("leftover {} has non-UTF-8 name", path.display()))?;
+    let prefix = format!(".lore-{killed_pid}-");
+    let seq = name
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| {
+            format!(
+                "leftover {} does not match .lore-{killed_pid}-<number>.tmp",
+                path.display()
+            )
+        })?;
+    let content_kind = if bytes.is_empty() {
+        "empty"
+    } else if planned_contents.contains(&bytes) {
+        "planned content"
+    } else {
+        return Err(format!(
+            "leftover {} has unexpected content ({} bytes)",
+            path.display(),
+            bytes.len()
+        ));
+    };
+    let pattern = if parent.as_os_str().is_empty() {
+        format!(".lore-<pid>-{seq}.tmp")
+    } else {
+        format!(
+            "{}/.lore-<pid>-{seq}.tmp",
+            parent.to_string_lossy().replace('\\', "/")
+        )
+    };
+    Ok(Some(AllowedLeftover {
+        pattern,
+        size: bytes.len(),
+        kind: content_kind,
+    }))
+}
+
+#[test]
+fn move_8_killed_run_check_rejects_disallowed_leftovers() {
+    let planned_doc = b"---\ntype: insurance\ntitle: A\n---\n\n# Car\n".to_vec();
+    let planned_guide = b"[a](/insurance/car-2026.md)\n".to_vec();
+    let expected = vec![
+        (PathBuf::from("docs"), "dir".to_string(), Vec::new()),
+        (
+            PathBuf::from("docs/insurance"),
+            "dir".to_string(),
+            Vec::new(),
+        ),
+        (
+            PathBuf::from("docs/insurance/car-2026.md"),
+            "file".to_string(),
+            planned_doc.clone(),
+        ),
+        (PathBuf::from("docs/guides"), "dir".to_string(), Vec::new()),
+        (
+            PathBuf::from("docs/guides/10.md"),
+            "file".to_string(),
+            planned_guide.clone(),
+        ),
+    ];
+    let allowed_folders = [
+        Path::new("docs"),
+        Path::new("docs/insurance"),
+        Path::new("docs/guides"),
+    ];
+    let planned_contents: [&[u8]; 2] = [&planned_doc, &planned_guide];
+    let pid = 42424;
+
+    // Exact match passes with no leftover.
+    assert_eq!(
+        check_killed_run_snapshot(
+            &expected,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents
+        ),
+        Ok(None)
+    );
+
+    // One allowed empty journal temp file passes.
+    let mut with_empty = expected.clone();
+    with_empty.push((
+        PathBuf::from(format!("docs/.lore-{pid}-0.tmp")),
+        "file".to_string(),
+        Vec::new(),
+    ));
+    assert_eq!(
+        check_killed_run_snapshot(
+            &with_empty,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents
+        ),
+        Ok(Some(AllowedLeftover {
+            pattern: "docs/.lore-<pid>-0.tmp".to_string(),
+            size: 0,
+            kind: "empty",
+        }))
+    );
+
+    // One allowed planned-content removal temp file passes.
+    let mut with_planned = expected.clone();
+    with_planned.push((
+        PathBuf::from(format!("docs/insurance/.lore-{pid}-1.tmp")),
+        "file".to_string(),
+        planned_doc.clone(),
+    ));
+    assert_eq!(
+        check_killed_run_snapshot(
+            &with_planned,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents
+        ),
+        Ok(Some(AllowedLeftover {
+            pattern: "docs/insurance/.lore-<pid>-1.tmp".to_string(),
+            size: planned_doc.len(),
+            kind: "planned content",
+        }))
+    );
+
+    // Stray file with another name fails.
+    let mut wrong_name = expected.clone();
+    wrong_name.push((
+        PathBuf::from("docs/insurance/stray.tmp"),
+        "file".to_string(),
+        Vec::new(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &wrong_name,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents
+    )
+    .is_err());
+
+    // Stray file with half of a planned content fails.
+    let mut half_content = expected.clone();
+    half_content.push((
+        PathBuf::from(format!("docs/insurance/.lore-{pid}-1.tmp")),
+        "file".to_string(),
+        planned_doc[..planned_doc.len() / 2].to_vec(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &half_content,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents
+    )
+    .is_err());
+
+    // Stray file with the pid of another run fails.
+    let mut wrong_pid = expected.clone();
+    wrong_pid.push((
+        PathBuf::from(format!("docs/insurance/.lore-{}-1.tmp", pid + 1)),
+        "file".to_string(),
+        planned_doc.clone(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &wrong_pid,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents
+    )
+    .is_err());
+
+    // Two otherwise-valid files at once fail.
+    let mut two_files = with_empty.clone();
+    two_files.push((
+        PathBuf::from(format!("docs/insurance/.lore-{pid}-1.tmp")),
+        "file".to_string(),
+        planned_doc.clone(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &two_files,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents
+    )
+    .is_err());
+
+    // File in a folder outside the move fails.
+    let mut wrong_folder = expected.clone();
+    wrong_folder.push((
+        PathBuf::from(format!("docs/other/.lore-{pid}-0.tmp")),
+        "file".to_string(),
+        Vec::new(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &wrong_folder,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents
+    )
+    .is_err());
+
+    // Non-regular entry (symlink) with an allowed name fails.
+    let mut symlink_entry = expected.clone();
+    symlink_entry.push((
+        PathBuf::from(format!("docs/.lore-{pid}-0.tmp")),
+        "link->car-2026.md".to_string(),
+        Vec::new(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &symlink_entry,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents
+    )
+    .is_err());
+
+    // Missing user file fails even when no leftover is present.
+    let missing_user = expected[..expected.len() - 1].to_vec();
+    assert!(check_killed_run_snapshot(
+        &missing_user,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents
+    )
+    .is_err());
+}
+
 #[test]
 fn move_8_a_killed_run_is_finished_by_the_same_call() {
     let names: Vec<String> = (10..40).map(|n| format!("guides/{n}.md")).collect();
@@ -390,6 +705,20 @@ fn move_8_a_killed_run_is_finished_by_the_same_call() {
     };
     let whole = project("8-whole");
     whole.moves(&[OLD, NEW]);
+    let whole_texts = texts(&whole);
+    let allowed_folders = [
+        Path::new("docs"),
+        Path::new("docs/insurance"),
+        Path::new("docs/guides"),
+    ];
+    let planned_contents: Vec<&[u8]> = whole_texts
+        .iter()
+        .filter(|(path, kind, _)| {
+            kind == "file"
+                && (path.starts_with("docs/insurance/") || path.starts_with("docs/guides/"))
+        })
+        .map(|(_, _, bytes)| bytes.as_slice())
+        .collect();
     // The run is killed as soon as this file holds the new name.
     for (n, seen) in [".lore-unfinished.json", NEW, "guides/12.md", "guides/25.md"]
         .iter()
@@ -435,7 +764,22 @@ fn move_8_a_killed_run_is_finished_by_the_same_call() {
             let out = project.lore(&["move", OLD, NEW, "--write"]);
             assert_eq!((out.code, &*out.stderr), (0, ""), "{seen}");
         }
-        assert_eq!(texts(&project), texts(&whole), "killed at {seen}");
+        match check_killed_run_snapshot(
+            &texts(&project),
+            &whole_texts,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+        ) {
+            Ok(None) => {}
+            Ok(Some(left)) => {
+                println!(
+                    "ALLOWED_LEFTOVER killed_at={seen} pattern={} size={} kind={}",
+                    left.pattern, left.size, left.kind
+                );
+            }
+            Err(err) => panic!("killed at {seen}: {err}"),
+        }
     }
 }
 

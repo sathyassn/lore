@@ -87,8 +87,7 @@ First release of Lore for macOS (Apple silicon) and Linux (x86-64) only.
 
 ### Known limits
 
-- A kill while Lore writes or renews its own unfinished-run record can leave a `.lore-*.tmp` file; no document text is lost.
-- When Lore is killed in the short moment between renaming its own temporary file for removal and removing it, that hidden `.lore-*.tmp` file can stay; no file of the user is changed.
+- A kill while Lore writes or renews its unfinished-run record, or in the moment between renaming its own temporary file for removal and removing it, can leave a hidden `.lore-*.tmp` file behind; no document or user file is lost or changed. Lore does not remove that file on a later run, and it can be deleted by hand.
 - Do not let another program change the same files while `lore move` runs: Lore checks files before acting on them, not in the same instant.
 
 [Unreleased]: https://github.com/sathyassn/lore/compare/v0.1.0...HEAD
