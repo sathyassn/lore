@@ -6,7 +6,7 @@ It follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
-## [0.1.0] - 2027-01-01
+## [0.1.0] - 2027-01-02
 
 First release of Lore for macOS (Apple silicon) and Linux (x86-64) only.
 
