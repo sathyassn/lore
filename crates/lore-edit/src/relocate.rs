@@ -3263,4 +3263,41 @@ mod tests {
         assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
         let _ = fs::remove_dir_all(&other);
     }
+
+    #[test]
+    fn a_missing_record_stops_before_linking_an_attachment() {
+        for when in [Step::Fill, Step::Link] {
+            let scratch = Scratch::new();
+            let before = scratch.files();
+            let record = scratch.0.join(UNFINISHED);
+            let new_pdf = scratch.0.join("notes/idea.pdf");
+            let removed = std::cell::Cell::new(false);
+            let take_record = |step: Step, name: &str| {
+                if step == when && name == "notes/idea.pdf" && record.exists() && !removed.get() {
+                    removed.set(true);
+                    fs::remove_file(&record)?;
+                }
+                Ok(())
+            };
+            let stopped = scratch
+                .plan(NEW)
+                .unwrap()
+                .write_with(&take_record)
+                .unwrap_err();
+            assert!(removed.get(), "{when:?}: hook did not fire");
+            assert_eq!(
+                stopped.cause, ".lore-unfinished.json changed while Lore was writing.",
+                "{when:?}"
+            );
+            assert!(
+                !new_pdf.exists(),
+                "{when:?}: attachment was published at new name without journal"
+            );
+            assert_eq!(
+                scratch.files(),
+                before,
+                "{when:?}: user files changed after journal disappeared"
+            );
+        }
+    }
 }

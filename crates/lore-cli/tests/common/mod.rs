@@ -420,8 +420,10 @@ fn collect(dir: &Path, out: &mut Snapshot) {
             )
         } else if meta.is_dir() {
             "dir".to_string()
-        } else {
+        } else if meta.is_file() {
             "file".to_string()
+        } else {
+            "other".to_string()
         };
         let content = if meta.is_file() {
             fs::read(&path).expect("read")

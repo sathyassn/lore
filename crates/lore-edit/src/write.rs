@@ -421,6 +421,23 @@ impl Log<'_> {
         let moved = || exchanged(&here, &folder_name(self.root, inside));
         is_back.then_some(()).ok_or_else(moved)
     }
+
+    /// Checks that the record is still there and still what this program wrote
+    /// or read last, without writing a temporary file. The program stands in a
+    /// pinned folder and does so again afterwards.
+    fn check(&self) -> Result<(), Trouble> {
+        let failed = |e: io::Error| could_not_write(self.name, &e);
+        let here = env::current_dir().map_err(failed)?;
+        let back = hold(Path::new(".")).map_err(failed)?;
+        let place = place_of_own(self.root, self.name).map_err(failed)?;
+        go_into(&hold(self.root).map_err(failed)?).map_err(failed)?;
+        let checked = compare_own(&place, self.name);
+        let is_back = go_into(&back).is_ok();
+        checked?;
+        let inside = here.strip_prefix(self.root).unwrap_or(&here);
+        let moved = || exchanged(&here, &folder_name(self.root, inside));
+        is_back.then_some(()).ok_or_else(moved)
+    }
 }
 
 /// [`replace_with`], with a record of the files that it makes for a moment.
@@ -1895,6 +1912,9 @@ fn put_with(
         }
     };
     if let Source::Same(seen) = source {
+        if let Some(log) = log {
+            log.check()?;
+        }
         before(Step::Fill, &shown).map_err(failed)?;
         #[cfg(feature = "test-stops")]
         test_stop("same-before-link");
@@ -1911,6 +1931,9 @@ fn put_with(
         if !stands_in(&folder) {
             let inside = folder.strip_prefix(&root).unwrap_or(&folder);
             return Err(exchanged(&folder, &folder_name(&root, inside)));
+        }
+        if let Some(log) = log {
+            log.check()?;
         }
         seen.held()
             .and_then(|held| link_from(&held, &seen.file, file))

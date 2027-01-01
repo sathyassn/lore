@@ -391,6 +391,7 @@ fn check_killed_run_snapshot(
     killed_pid: u32,
     allowed_folders: &[&Path],
     planned_contents: &[&[u8]],
+    project_root: Option<&Path>,
 ) -> Result<Option<AllowedLeftover>, String> {
     let expected_map: std::collections::BTreeMap<&Path, (&str, &[u8])> = expected
         .iter()
@@ -443,6 +444,20 @@ fn check_killed_run_snapshot(
             "leftover {} is not a regular file (kind={kind})",
             path.display()
         ));
+    }
+    if let Some(root) = project_root {
+        let meta = fs::symlink_metadata(root.join(path)).map_err(|e| {
+            format!(
+                "could not read metadata of leftover {}: {e}",
+                path.display()
+            )
+        })?;
+        if !meta.is_file() {
+            return Err(format!(
+                "leftover {} is not a regular file according to symlink_metadata",
+                path.display()
+            ));
+        }
     }
     let parent = path.parent().unwrap_or(Path::new(""));
     if !allowed_folders.contains(&parent) {
@@ -530,7 +545,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
             &expected,
             pid,
             &allowed_folders,
-            &planned_contents
+            &planned_contents,
+            None,
         ),
         Ok(None)
     );
@@ -548,7 +564,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
             &expected,
             pid,
             &allowed_folders,
-            &planned_contents
+            &planned_contents,
+            None,
         ),
         Ok(Some(AllowedLeftover {
             pattern: "docs/.lore-<pid>-0.tmp".to_string(),
@@ -570,7 +587,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
             &expected,
             pid,
             &allowed_folders,
-            &planned_contents
+            &planned_contents,
+            None,
         ),
         Ok(Some(AllowedLeftover {
             pattern: "docs/insurance/.lore-<pid>-1.tmp".to_string(),
@@ -591,7 +609,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
         &expected,
         pid,
         &allowed_folders,
-        &planned_contents
+        &planned_contents,
+        None,
     )
     .is_err());
 
@@ -607,7 +626,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
         &expected,
         pid,
         &allowed_folders,
-        &planned_contents
+        &planned_contents,
+        None,
     )
     .is_err());
 
@@ -623,7 +643,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
         &expected,
         pid,
         &allowed_folders,
-        &planned_contents
+        &planned_contents,
+        None,
     )
     .is_err());
 
@@ -639,7 +660,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
         &expected,
         pid,
         &allowed_folders,
-        &planned_contents
+        &planned_contents,
+        None,
     )
     .is_err());
 
@@ -655,7 +677,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
         &expected,
         pid,
         &allowed_folders,
-        &planned_contents
+        &planned_contents,
+        None,
     )
     .is_err());
 
@@ -671,9 +694,63 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
         &expected,
         pid,
         &allowed_folders,
-        &planned_contents
+        &planned_contents,
+        None,
     )
     .is_err());
+
+    // Real non-regular entry on disk (Unix domain socket) with an allowed name
+    // must be classified as non-regular by `snapshot` and rejected by
+    // `check_killed_run_snapshot` via both snapshot kind and live
+    // `symlink_metadata`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!(
+            "ls-{}-{:x}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().subsec_nanos() & 0xffff
+        ));
+        fs::create_dir_all(dir.join("docs/insurance")).unwrap();
+        fs::create_dir_all(dir.join("docs/guides")).unwrap();
+        fs::write(dir.join("docs/insurance/car-2026.md"), &planned_doc).unwrap();
+        fs::write(dir.join("docs/guides/10.md"), &planned_guide).unwrap();
+        let sock_rel = PathBuf::from(format!("docs/.lore-{pid}-0.tmp"));
+        let _listener = UnixListener::bind(dir.join(&sock_rel)).unwrap();
+        let snap: Vec<(PathBuf, String, Vec<u8>)> = snapshot(&dir)
+            .into_iter()
+            .map(|(path, (kind, _, _, text))| {
+                (path.strip_prefix(&dir).unwrap().to_path_buf(), kind, text)
+            })
+            .collect();
+        let sock_kind = snap
+            .iter()
+            .find(|(p, _, _)| p == &sock_rel)
+            .map(|(_, k, _)| k.as_str());
+        assert_eq!(sock_kind, Some("other"));
+        assert!(check_killed_run_snapshot(
+            &snap,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            Some(&dir),
+        )
+        .is_err());
+        // Even if a synthetic snapshot labeled the socket as "file", the live
+        // `symlink_metadata` check rejects it.
+        assert!(check_killed_run_snapshot(
+            &with_empty,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            Some(&dir),
+        )
+        .is_err());
+        drop(_listener);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     // Missing user file fails even when no leftover is present.
     let missing_user = expected[..expected.len() - 1].to_vec();
@@ -682,7 +759,8 @@ fn move_8_killed_run_check_rejects_disallowed_leftovers() {
         &expected,
         pid,
         &allowed_folders,
-        &planned_contents
+        &planned_contents,
+        None,
     )
     .is_err());
 }
@@ -770,6 +848,7 @@ fn move_8_a_killed_run_is_finished_by_the_same_call() {
             pid,
             &allowed_folders,
             &planned_contents,
+            Some(&project.0),
         ) {
             Ok(None) => {}
             Ok(Some(left)) => {
