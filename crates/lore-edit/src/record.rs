@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use lore_core::folder::{format_limit, MAX_CONTROL_BYTES};
+use lore_core::folder::MAX_CONTROL_BYTES;
 use lore_core::unfinished::{
     call_of_init, mark_of, read_record, Unclear, Unfinished, SCHEMA, UNFINISHED as FILE,
 };
@@ -36,6 +36,9 @@ pub struct Record {
     /// The files that the run has just made for a moment or moved to a hidden
     /// name, each with its identity.
     pub temporary: Vec<Temporary>,
+    /// The staging partner used to renew this record via atomic exchange when
+    /// unnamed temporary files are unavailable.
+    pub(crate) staging: Option<Temporary>,
     /// Stands for the collection of the record. Empty until it is written.
     collection: String,
 }
@@ -55,6 +58,7 @@ impl Record {
             writes: paths.into_iter().map(open).collect(),
             allowed: Vec::new(),
             temporary: Vec::new(),
+            staging: None,
             collection: String::new(),
         }
     }
@@ -103,33 +107,41 @@ impl Record {
     /// Writes the record before the first write of the run. Fails if another
     /// run has left or made one.
     pub fn begin(&self, root: &Path) -> Result<(), Stopped> {
-        self.begin_with(root, &|_, _| Ok(()))
-    }
-
-    fn bounded_json(&self, limit: u64) -> Result<String, Stopped> {
-        let json = self.to_json();
-        if json.len() as u64 > limit {
-            return Err(Stopped {
-                cause: format!(
-                    "{FILE} ({}) is larger than the {} limit.",
-                    format_limit(json.len() as u64),
-                    format_limit(limit)
-                ),
-                next: String::new(),
-                done: Vec::new(),
-                left: Vec::new(),
-            });
-        }
-        Ok(json)
-    }
-
-    pub(crate) fn begin_with(&self, root: &Path, before: Before) -> Result<(), Stopped> {
         let mut record = self.clone();
         record.bind(root);
+        let _ = write::create_own_journal(
+            root,
+            FILE,
+            MAX_CONTROL_BYTES / 2,
+            false,
+            &|_, _| Ok(()),
+            &|staging| {
+                let mut copy = record.clone();
+                copy.staging = staging;
+                copy.to_json()
+            },
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn begin_with(&mut self, root: &Path, before: Before) -> Result<(), Stopped> {
+        self.bind(root);
         // Leave half the control-file ceiling as headroom for per-file metadata
         // added during renewals once edits begin.
-        let json = record.bounded_json(MAX_CONTROL_BYTES / 2)?;
-        write::create_own(root, FILE, json.as_bytes(), before)
+        let staging = write::create_own_journal(
+            root,
+            FILE,
+            MAX_CONTROL_BYTES / 2,
+            true,
+            before,
+            &|staging| {
+                let mut record = self.clone();
+                record.staging = staging;
+                record.to_json()
+            },
+        )?;
+        self.staging = staging;
+        Ok(())
     }
 
     /// Notes that the run has written `path`. Fails, as [`Record::end`] does,
@@ -145,8 +157,13 @@ impl Record {
     /// read last.
     pub(crate) fn renew(&mut self, root: &Path) -> Result<(), Stopped> {
         self.bind(root);
-        let json = self.bounded_json(MAX_CONTROL_BYTES)?;
-        write::renew(root, FILE, json.as_bytes())
+        let staging = write::renew_journal(root, FILE, MAX_CONTROL_BYTES, &|staging| {
+            let mut record = self.clone();
+            record.staging = staging;
+            record.to_json()
+        })?;
+        self.staging = staging;
+        Ok(())
     }
 
     /// Removes the record after the last write.
@@ -201,6 +218,9 @@ impl Record {
         let writes = found.iter().flat_map(|record| &record.writes);
         let sums: BTreeSet<&str> = writes.filter_map(|w| w.checksum.as_deref()).collect();
         let noted: Vec<_> = found.iter().flat_map(|r| &r.temporary).collect();
+        let staging = found.and_then(|r| r.staging.as_ref());
+        let self_json = self.to_json();
+        let found_json = found.map(Record::to_json);
         // The record itself, also one of a call from another folder.
         let is_record = |content: &[u8]| {
             Record::from_json(content).is_some_and(|other| {
@@ -209,6 +229,21 @@ impl Record {
         };
         for name in leftovers {
             let is_ours = |id: FileId, content: &[u8]| {
+                if let Some(staged) = staging.filter(|s| s.path == *name) {
+                    if id.is_some() && staged.id == id {
+                        if write::is_active_staging(root, FILE, name, id) {
+                            return false;
+                        }
+                        if is_staging_content(
+                            content,
+                            &self_json,
+                            found_json.as_deref(),
+                            &is_record,
+                        ) {
+                            return true;
+                        }
+                    }
+                }
                 let mut ids = noted.iter().filter(|file| file.path == *name);
                 if name.contains(".lore-aside") {
                     // A file set aside goes only if a record names it with its
@@ -287,8 +322,49 @@ impl Record {
         if !temporary.is_empty() {
             value["temporary"] = json!(temporary);
         }
+        if let Some(staging) = &self.staging {
+            if let Some((device, inode)) = staging.id {
+                value["staging"] = json!({"path": staging.path, "device": device, "file": inode});
+            }
+        }
         format!("{value:#}\n")
     }
+}
+
+/// The fixed leading lines of a serialized record (`call`, `collection`, and
+/// `command`), which are immutable across renewals of the same run.
+fn record_header(json: &str) -> Option<&str> {
+    let at = json.find("\n  \"command\": ")?;
+    let end = json[at + 1..].find('\n')?;
+    Some(&json[..at + 1 + end + 1])
+}
+
+/// Whether `content` in a file whose exact `(device, inode)` matches a
+/// recorded journal staging partner is safe to treat as Lore's own journal
+/// bytes (empty, a complete record of this run, or a partial write of one).
+fn is_staging_content(
+    content: &[u8],
+    self_json: &str,
+    found_json: Option<&str>,
+    is_record: &dyn Fn(&[u8]) -> bool,
+) -> bool {
+    if content.is_empty() || is_record(content) {
+        return true;
+    }
+    if content.len() as u64 > MAX_CONTROL_BYTES {
+        return false;
+    }
+    for reference in std::iter::once(self_json).chain(found_json) {
+        if reference.as_bytes().starts_with(content) {
+            return true;
+        }
+        if let Some(header) = record_header(reference) {
+            if content.starts_with(header.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Reads the record in the folder `root`, and remembers it as a file that this
@@ -299,7 +375,23 @@ fn read_run(root: &Path) -> Result<Option<Unfinished>, Unclear> {
         return Ok(None);
     };
     let run = Unfinished::parse(&text)?;
-    write::has_read_own(root, FILE, id, text.as_bytes());
+    let active_staging = run.staging.as_ref().and_then(|staged| {
+        if staged.path.contains('/') || !write::is_temporary(&staged.path) {
+            return None;
+        }
+        let is_same_run = |bytes: &[u8]| {
+            Record::from_json(bytes).is_some_and(|other| {
+                other.command == run.command
+                    && other.names == run.names
+                    && other.collection == run.collection
+            })
+        };
+        let bytes = write::read_reusable_staging(root, &staged.path, staged.id, &|bytes| {
+            is_staging_content(bytes, &text, None, &is_same_run)
+        })?;
+        Some((std::ffi::OsString::from(&staged.path), staged.id, bytes))
+    });
+    write::has_read_own_with_staging(root, FILE, id, text.as_bytes(), active_staging);
     Ok(Some(run))
 }
 
@@ -312,6 +404,7 @@ impl From<Unfinished> for Record {
             writes: run.writes,
             allowed: run.may_break,
             temporary: run.temporary,
+            staging: run.staging,
             collection: run.collection,
         }
     }
@@ -451,5 +544,72 @@ mod tests {
         record.clear(&root, &leftovers, Some(&found), &known, &|_, _| true);
         assert!(!hidden.exists());
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn staging_file_goes_only_with_matching_identity_and_journal_bytes() {
+        let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("lore-staging-{}-{time}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut record = Record::new(
+            "move",
+            &["a.md", "b.md"],
+            "lore move a.md b.md --write".into(),
+            Vec::new(),
+        );
+        record.bind(&root);
+        let name = ".lore-77-0.tmp".to_string();
+        let path = root.join(&name);
+        let leftovers = [name.clone()];
+        let full_json = record.to_json();
+        let header = record_header(&full_json).unwrap();
+
+        // Unrecorded empty file with a Lore-like name stays.
+        std::fs::write(&path, "").unwrap();
+        record.clear(&root, &leftovers, Some(&record.clone()), &[], &|_, _| true);
+        assert!(path.exists());
+
+        // Recorded staging file with user text stays even when identity matches.
+        std::fs::write(&path, "user text").unwrap();
+        let mut found = record.clone();
+        found.staging = Some(Temporary {
+            path: name.clone(),
+            id: file_id(&path),
+            whole: None,
+        });
+        assert_eq!(
+            Record::from_json(found.to_json().as_bytes()),
+            Some(found.clone())
+        );
+        record.clear(&root, &leftovers, Some(&found), &[], &|_, _| true);
+        assert!(path.exists());
+
+        // Recorded staging file replaced by another inode stays even when empty.
+        let other = root.join("other");
+        std::fs::write(&other, "").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        record.clear(&root, &leftovers, Some(&found), &[], &|_, _| true);
+        assert!(path.exists());
+
+        // Recorded staging file with matching identity goes when empty, short
+        // prefix, partial write past header, or full record JSON.
+        let partial_after_header = format!("{header}  \"names\": [\"a.md");
+        for bytes in [
+            b"".as_slice(),
+            &full_json.as_bytes()[..12],
+            partial_after_header.as_bytes(),
+            full_json.as_bytes(),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            found.staging.as_mut().unwrap().id = file_id(&path);
+            record.clear(&root, &leftovers, Some(&found), &[], &|_, _| true);
+            assert!(
+                !path.exists(),
+                "should remove {:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

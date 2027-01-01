@@ -83,6 +83,7 @@ First release of Lore for macOS (Apple silicon) and Linux (x86-64) only.
 - With `--hide-paths`, `lore privacy` now hides paths, invalid values, and invalid patterns in error messages as `path#<sha256-12>`. Private values in file and folder names are hidden in errors and reports even without `--hide-paths`.
 - `lore privacy` now finds home paths with non-ASCII user names and Windows home paths that mix `\` and `/`.
 - Very long glob patterns and patterns with many wildcards no longer exhaust the stack or run without end.
+- `lore move` no longer leaves behind an empty temporary file when killed right before linking an attached file or while renewing its unfinished-run record; repeating the command finishes the move cleanly.
 
 [Unreleased]: https://github.com/sathyassn/lore/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/sathyassn/lore/releases/tag/v0.1.0

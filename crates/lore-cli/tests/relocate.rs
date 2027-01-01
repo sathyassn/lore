@@ -435,7 +435,94 @@ fn move_8_a_killed_run_is_finished_by_the_same_call() {
             let out = project.lore(&["move", OLD, NEW, "--write"]);
             assert_eq!((out.code, &*out.stderr), (0, ""), "{seen}");
         }
-        assert!(texts(&project) == texts(&whole), "killed at {seen}");
+        assert_eq!(texts(&project), texts(&whole), "killed at {seen}");
+    }
+}
+
+#[test]
+fn move_8_killed_at_fixed_stop_leaves_nothing_behind() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let names: Vec<String> = (10..40).map(|n| format!("guides/{n}.md")).collect();
+    let make_project = |name: &str| {
+        let project = Project::new(name, &[car(), paper()]);
+        for name in &names {
+            project.put(name, guide("", "[a](/insurance/car.md)").1);
+        }
+        project
+    };
+    let texts = |project: &Project| -> Vec<_> {
+        let all = snapshot(&project.0).into_iter();
+        let inside = |path: PathBuf| path.strip_prefix(&*project.0).unwrap().to_path_buf();
+        all.map(|(path, (kind, _, _, text))| (inside(path), kind, text))
+            .collect()
+    };
+    let whole = make_project("8-stop-whole");
+    whole.moves(&[OLD, NEW]);
+
+    let mut stops: Vec<(&str, bool)> = vec![
+        ("same-before-link", true),
+        ("journal-renew-after-temp", true),
+    ];
+    if cfg!(target_os = "linux") {
+        stops.push(("journal-begin-after-temp", false));
+    }
+    for (stop, expects_record) in stops {
+        let project = make_project(&format!("8-stop-{stop}"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["move", OLD, NEW, "--write"])
+            .current_dir(project.root())
+            .env("LORE_TEST_STOP", stop)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = common::spawn_lore(&mut cmd);
+        let pid = child.id();
+        let stderr = child.stderr.take().expect("piped stderr");
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        let marker = format!("LORE_TEST_STOP:{stop}");
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).expect("read stderr");
+            if n == 0 {
+                common::kill_process_group(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child exited before reaching {marker}");
+            }
+            if line.trim_end() == marker {
+                break;
+            }
+        }
+        common::kill_process_group(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert_eq!(
+            project.has(".lore-unfinished.json"),
+            expects_record,
+            "{stop}"
+        );
+        if expects_record {
+            let check = project.lore(&["check"]);
+            assert_eq!(check.code, 1, "{stop}: {}", check.stdout);
+        }
+        let out = project.lore(&["move", OLD, NEW, "--write"]);
+        assert_eq!(
+            (out.code, &*out.stderr),
+            (0, ""),
+            "{stop}: stdout={}",
+            out.stdout
+        );
+        assert!(
+            !out.stdout.contains("Not removed:"),
+            "{stop}: unexpected leftover notice:\n{}",
+            out.stdout
+        );
+        assert_eq!(texts(&project), texts(&whole), "killed at {stop}");
+        let check = project.lore(&["check"]);
+        assert_eq!(check.code, 0, "{stop}: {}{}", check.stdout, check.stderr);
     }
 }
 

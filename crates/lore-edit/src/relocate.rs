@@ -884,8 +884,13 @@ impl Planner<'_> {
             is_inside(name)
                 && (is_temporary(file_of(name)) || name.ends_with(ASIDE) && names.contains(name))
         };
+        let staging_ok = record
+            .staging
+            .as_ref()
+            .is_none_or(|file| !file.path.contains('/') && is_temporary(&file.path));
         if names.iter().all(|name| is_own(name))
             && record.temporary.iter().all(|file| is_own_temp(&file.path))
+            && staging_ok
         {
             Ok(pairs)
         } else {
@@ -1791,6 +1796,7 @@ impl Plan {
                         ..stopped
                     };
                 }
+                write::release_staging(&self.root, UNFINISHED);
                 let again = "Run the same command again to finish.";
                 let next = stopped.next.replace(again, "");
                 Stopped {
@@ -1832,9 +1838,10 @@ impl Plan {
     /// to a file at every moment, also one in the old document.
     fn write_all(&self, record: Record, before: Before, done: &mut usize) -> Result<(), Stopped> {
         let record = RefCell::new(record);
-        let text = |files: &[Temporary]| {
+        let text = |files: &[Temporary], staging: Option<Temporary>| {
             let mut record = record.borrow().clone();
             record.temporary = files.to_vec();
+            record.staging = staging;
             record.to_json()
         };
         let log = Some(&Log {
@@ -1983,6 +1990,7 @@ impl Plan {
         let mut record = Record::new("move", &names, self.call.clone(), Vec::new());
         record.writes = writes;
         record.allowed = self.allowed.clone();
+        record.staging = self.found.as_ref().and_then(|found| found.staging.clone());
         record
     }
 
@@ -2167,6 +2175,9 @@ mod tests {
             for file in &mut record.temporary {
                 file.id = id(file_id(&self.0.join(&file.path)), file.id);
             }
+            if let Some(file) = &mut record.staging {
+                file.id = id(file_id(&self.0.join(&file.path)), file.id);
+            }
             for write in &mut record.writes {
                 if write.id.is_some() {
                     write.id = id(file_id(&self.0.join(&write.path)), write.id);
@@ -2182,6 +2193,10 @@ mod tests {
             if let Some(text) = files.get_mut(UNFINISHED) {
                 let mut record = Record::from_json(text.as_bytes()).unwrap();
                 for file in &mut record.temporary {
+                    let is_own = file_id(&self.0.join(&file.path)) == file.id;
+                    file.id = if is_own { OWN } else { Some((0, 1)) };
+                }
+                if let Some(file) = &mut record.staging {
                     let is_own = file_id(&self.0.join(&file.path)) == file.id;
                     file.id = if is_own { OWN } else { Some((0, 1)) };
                 }
