@@ -62,10 +62,11 @@ system. Each block unpacks and runs `lore` only if the checksum matches.
 macOS on Apple processors:
 
 ```sh
-grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\.tar\.xz$' sha256.sum > lore.sum &&
-  shasum -a 256 --check lore.sum &&
+(tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\.tar\.xz$' sha256.sum > "$tmp/lore.sum" &&
+  shasum -a 256 --check "$tmp/lore.sum" &&
   tar -xJf lore-cli-aarch64-apple-darwin.tar.xz &&
-  ./lore-cli-aarch64-apple-darwin/lore --version
+  ./lore-cli-aarch64-apple-darwin/lore --version)
 ```
 
 Because the binary is unsigned, macOS may block a browser download with a
@@ -73,20 +74,22 @@ quarantine attribute. After verifying the checksum, remove the attribute before
 starting `lore`:
 
 ```sh
-grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\.tar\.xz$' sha256.sum > lore.sum &&
-  shasum -a 256 --check lore.sum &&
+(tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\.tar\.xz$' sha256.sum > "$tmp/lore.sum" &&
+  shasum -a 256 --check "$tmp/lore.sum" &&
   tar -xJf lore-cli-aarch64-apple-darwin.tar.xz &&
   xattr -d com.apple.quarantine lore-cli-aarch64-apple-darwin/lore &&
-  ./lore-cli-aarch64-apple-darwin/lore --version
+  ./lore-cli-aarch64-apple-darwin/lore --version)
 ```
 
 Linux on x86-64:
 
 ```sh
-grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\.tar\.xz$' sha256.sum > lore.sum &&
-  sha256sum --check lore.sum &&
+(tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\.tar\.xz$' sha256.sum > "$tmp/lore.sum" &&
+  sha256sum --check "$tmp/lore.sum" &&
   tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz &&
-  ./lore-cli-x86_64-unknown-linux-gnu/lore --version
+  ./lore-cli-x86_64-unknown-linux-gnu/lore --version)
 ```
 
 If a checksum fails, do not unpack or run the archive. Delete it and download

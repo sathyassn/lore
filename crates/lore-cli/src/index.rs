@@ -1,6 +1,7 @@
 //! `lore index`: the Markdown index and its manifest.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use lore_core::index::{
     build as build_index, check_drift, existing_of, number_of, read_existing, show_target,
     tree_relative_path, DriftReport, Existing, Place,
 };
-use lore_core::privacy::first_private_line;
+use lore_core::privacy::{first_private_line, show_native_path};
 use lore_core::unfinished::UNFINISHED;
 use lore_core::{ArtifactKind, Config, Date, Index, IndexOutcome, Paths};
 use lore_edit::outputs::{is_same_file, write_outputs, FileId, Outputs, ONE_FILE};
@@ -18,6 +19,7 @@ use lore_edit::outputs::{is_same_file, write_outputs, FileId, Outputs, ONE_FILE}
 use crate::args::{answer, is_symlink_path, kind_of, take_value, Args, ParseError, Parsed};
 use crate::check::open_shown;
 use crate::command::{Command, Outcome};
+use crate::privacy::{asked_paths, unknown_option};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "index",
@@ -86,16 +88,18 @@ fn parse_index_args(mut iter: Args) -> Result<Parsed<IndexArgs>, ParseError> {
     let mut output = None;
     let mut manifest = None;
     let mut check_mode = false;
-    let mut paths = Paths::Revealed;
+    // Each option below that takes a value.
+    let with_value = ["--as-of", "--format", "--config", "--output", "--manifest"];
+    let paths = asked_paths(iter.clone(), &with_value);
+    let show = |value: &OsStr| show_native_path(paths, Path::new(value));
     while let Some(arg) = iter.next() {
-        let shown = arg.to_string_lossy();
         let (flag, inline) = iter.split_flag(arg);
         match flag {
             Some("-h" | "--help") => return Ok(Parsed::Help(INDEX_USAGE.to_string())),
             Some("--as-of") => {
                 let raw = take_value("--as-of", inline, &mut iter).map_err(ParseError::index)?;
-                let text = raw.to_string_lossy();
                 as_of = Some(raw.to_str().and_then(Date::parse_iso).ok_or_else(|| {
+                    let text = show(&raw);
                     ParseError::index(format!("--as-of `{text}` is not a YYYY-MM-DD date"))
                 })?);
             }
@@ -107,7 +111,7 @@ fn parse_index_args(mut iter: Args) -> Result<Parsed<IndexArgs>, ParseError> {
                     _ => {
                         return Err(ParseError::index(format!(
                             "--format `{}` is not markdown or json",
-                            raw.to_string_lossy()
+                            show(&raw)
                         )));
                     }
                 });
@@ -131,15 +135,18 @@ fn parse_index_args(mut iter: Args) -> Result<Parsed<IndexArgs>, ParseError> {
                 manifest = Some(PathBuf::from(raw));
             }
             Some("--check") if inline.is_none() => check_mode = true,
-            Some("--hide-paths") if inline.is_none() => paths = Paths::Redacted,
+            Some("--hide-paths") if inline.is_none() => {}
             // Names are shown anyway; earlier versions needed this for it.
             Some("--reveal-paths") if inline.is_none() => {}
             _ if iter.is_option(arg) => {
-                return Err(ParseError::index(format!("unknown option `{shown}`")));
+                return Err(ParseError::index(unknown_option(paths, arg)));
             }
             _ => {
                 if root.is_some() {
-                    return Err(ParseError::index(format!("unexpected argument `{shown}`")));
+                    return Err(ParseError::index(format!(
+                        "unexpected argument `{}`",
+                        show(arg)
+                    )));
                 }
                 root = Some(PathBuf::from(arg));
             }

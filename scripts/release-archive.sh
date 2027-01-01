@@ -252,5 +252,9 @@ if [ "$said" != "lore $version" ]; then
 fi
 "$started" check fixtures/check/links/pass --as-of 2026-06-30
 
+if [ -L "$archive" ] || [ -d "$archive" ]; then
+  echo "refusing to overwrite link or folder: $archive" >&2
+  exit 1
+fi
 mv -f "$staged" "$archive"
 echo "built and verified: $name.$ending"

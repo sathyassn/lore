@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use lore_core::folder::{self, format_limit, id_of, read_bounded, ReadBounded, MAX_OUTPUT_BYTES};
 use lore_core::index::{resolve_location, show_target};
+use lore_core::privacy::show_native_path;
 use lore_core::{ArtifactKind, Paths};
 
 use crate::write::{check_write_support, Platform, WriteKind};
@@ -354,6 +355,26 @@ fn write_outputs_for(
     check: Check,
     before: Before,
 ) -> Result<(), String> {
+    write_outputs_with_limit(
+        platform,
+        outputs,
+        rendered,
+        existed,
+        MAX_OUTPUT_BYTES,
+        check,
+        before,
+    )
+}
+
+fn write_outputs_with_limit(
+    platform: Platform,
+    outputs: Outputs,
+    rendered: &[(ArtifactKind, PathBuf, String)],
+    existed: &[Option<FileId>],
+    limit: u64,
+    check: Check,
+    before: Before,
+) -> Result<(), String> {
     check_write_support(platform, WriteKind::IndexOutput).map_err(|stopped| stopped.message())?;
     let mode = outputs.1;
     let is_same = outputs.0.len() == rendered.len()
@@ -364,6 +385,15 @@ fn write_outputs_for(
             .all(|(start, (_, path, _))| start.path == *path);
     if !is_same {
         return Err("the outputs are not the ones that were opened".to_string());
+    }
+    for (_, path, content) in rendered {
+        if content.len() as u64 > limit {
+            return Err(format!(
+                "cannot write output {}: larger than {}. Nothing written.",
+                show_path(mode, path),
+                format_limit(limit)
+            ));
+        }
     }
     // Every folder is there before anything is written.
     let mut places = Vec::with_capacity(rendered.len());
@@ -1016,7 +1046,7 @@ impl Held {
 
 fn show_path(mode: Paths, path: &Path) -> String {
     match mode {
-        Paths::Revealed => path.display().to_string(),
+        Paths::Revealed => show_native_path(Paths::Revealed, path),
         Paths::Redacted => show_target(Paths::Redacted, path),
     }
 }
@@ -1654,5 +1684,51 @@ mod tests {
             "{err}"
         );
         assert_eq!(before, tree_snapshot(&scratch.0));
+    }
+
+    #[test]
+    fn writer_messages_hide_home_user_name_in_output_path() {
+        for raw in [
+            "/Users/loretestuser/out/index.md",
+            "/home/loretestuser/out/index.md",
+        ] {
+            let path = Path::new(raw);
+            let shown = show_path(Paths::Revealed, path);
+            assert!(!shown.contains("loretestuser"), "{raw} -> {shown}");
+            assert!(shown.contains("[hidden]"), "{raw} -> {shown}");
+            let msg = not_a_regular_file(Paths::Revealed, path);
+            assert!(!msg.contains("loretestuser"), "{raw} -> {msg}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_oversized_rendered_output_keeps_the_old_one_and_makes_no_folder_or_temp() {
+        let scratch = Scratch::new("outputs-oversized-rendered");
+        let existing = scratch.0.join("index.md");
+        fs::write(&existing, "old good index\n").unwrap();
+        let nested = scratch.0.join("missing/sub/manifest.json");
+        let rendered = [
+            (
+                ArtifactKind::Markdown,
+                existing.clone(),
+                "0123456789abcdef0123456789abcdef".to_string(),
+            ),
+            (ArtifactKind::Manifest, nested.clone(), "small".to_string()),
+        ];
+        let err = write_outputs_with_limit(
+            Platform::current(),
+            opened(&rendered),
+            &rendered,
+            &[Some(file_id(&existing)), None],
+            16,
+            &any,
+            &|_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "old good index\n");
+        assert!(!scratch.0.join("missing").exists());
+        assert_eq!(scratch.names(""), ["index.md"]);
     }
 }

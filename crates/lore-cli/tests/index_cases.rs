@@ -1494,3 +1494,76 @@ fn index_14_a_manifest_with_another_number_of_files_was_changed_by_hand() {
     assert!(out.stderr.contains("was changed by hand"), "{}", out.stderr);
     assert_eq!(fs::read_to_string(&place).unwrap(), edited);
 }
+
+#[test]
+fn index_hide_paths_masks_extra_arg_unknown_option_and_bad_values() {
+    let root = collection("index-hide-paths-parse");
+    let secret_path = "/Users/loretestuser/secret-extra.md";
+
+    // Extra positional argument before --hide-paths must be redacted.
+    let extra = common::lore(["index", root.to_str().unwrap(), secret_path, "--hide-paths"]);
+    assert_eq!(extra.code, 2, "{}", extra.stdout);
+    assert!(!extra.stderr.contains("loretestuser"), "{}", extra.stderr);
+    assert!(!extra.stderr.contains("secret-extra"), "{}", extra.stderr);
+    assert!(extra.stderr.contains("path#"), "{}", extra.stderr);
+
+    // Unknown option with =value or path-like name before --hide-paths must not leak.
+    let bad_val_opt = common::lore([
+        "index",
+        "--bogus=/Users/loretestuser/secret-val",
+        "--hide-paths",
+    ]);
+    assert_eq!(bad_val_opt.code, 2, "{}", bad_val_opt.stdout);
+    assert!(
+        !bad_val_opt.stderr.contains("loretestuser"),
+        "{}",
+        bad_val_opt.stderr
+    );
+    assert!(
+        !bad_val_opt.stderr.contains("secret-val"),
+        "{}",
+        bad_val_opt.stderr
+    );
+
+    let bad_path_opt = common::lore(["index", "--/Users/loretestuser/secret-opt", "--hide-paths"]);
+    assert_eq!(bad_path_opt.code, 2, "{}", bad_path_opt.stdout);
+    assert!(
+        !bad_path_opt.stderr.contains("loretestuser"),
+        "{}",
+        bad_path_opt.stderr
+    );
+    assert!(
+        bad_path_opt.stderr.contains("path#"),
+        "{}",
+        bad_path_opt.stderr
+    );
+
+    // Bad --as-of value before --hide-paths must also be redacted.
+    let bad_date = common::lore([
+        "index",
+        "--as-of",
+        "/Users/loretestuser/bad-date",
+        "--hide-paths",
+    ]);
+    assert_eq!(bad_date.code, 2, "{}", bad_date.stdout);
+    assert!(
+        !bad_date.stderr.contains("loretestuser"),
+        "{}",
+        bad_date.stderr
+    );
+    assert!(bad_date.stderr.contains("path#"), "{}", bad_date.stderr);
+
+    // Confirm lore check already masks the same calls.
+    let check_extra = common::lore(["check", root.to_str().unwrap(), secret_path, "--hide-paths"]);
+    assert_eq!(check_extra.code, 2, "{}", check_extra.stdout);
+    assert!(
+        !check_extra.stderr.contains("loretestuser"),
+        "{}",
+        check_extra.stderr
+    );
+    assert!(
+        check_extra.stderr.contains("path#"),
+        "{}",
+        check_extra.stderr
+    );
+}

@@ -51,13 +51,15 @@ Verify the checksum for the archive you downloaded before unpacking (a missing
 line stops before unpacking), then put `lore` on your `PATH`:
 
 ```text
-grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\.tar\.xz$' sha256.sum > lore.sum &&
-  shasum -a 256 --check lore.sum &&
-  tar -xJf lore-cli-aarch64-apple-darwin.tar.xz
+(tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-aarch64-apple-darwin\.tar\.xz$' sha256.sum > "$tmp/lore.sum" &&
+  shasum -a 256 --check "$tmp/lore.sum" &&
+  tar -xJf lore-cli-aarch64-apple-darwin.tar.xz)
 # On Linux:
-grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\.tar\.xz$' sha256.sum > lore.sum &&
-  sha256sum --check lore.sum &&
-  tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz
+(tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+  grep -E '^[0-9a-f]{64}  lore-cli-x86_64-unknown-linux-gnu\.tar\.xz$' sha256.sum > "$tmp/lore.sum" &&
+  sha256sum --check "$tmp/lore.sum" &&
+  tar -xJf lore-cli-x86_64-unknown-linux-gnu.tar.xz)
 ```
 
 Release binaries are not code-signed. Checking `sha256.sum` downloaded from the same
@@ -450,7 +452,8 @@ preview, nothing written yet. Run again with --write.
   its copy. If somebody saved another one at either place, both stay. If the run stops
   in the middle, the same call finishes it. See [Unfinished runs](#unfinished-runs).
 - The new file has the rights of the old one and, on macOS, its access list. It does
-  not keep the owner and the dates of the old file.
+  not keep the owner and the dates of the old file. After an interrupted put, the
+  finished run can leave the new file with rights for the owner only (`0600`).
 - A key or token in an argument is refused.
 - A file larger than 64 MiB is refused with its name, size and the limit, and nothing
   is written.
@@ -871,7 +874,8 @@ lore index [PATH] [--as-of YYYY-MM-DD] [--format markdown|json] [--config FILE] 
   use the place of such a file, move or delete the file first.
 - An output below an ordinary file is refused before the documents are read. An
   existing output larger than 64 MiB is refused without reading it whole; `lore
-  index` exits `2`, names the file and the limit, and writes nothing.
+  index` exits `2`, names the file and the limit, and writes nothing. A foreign
+  output above the limit can also end with `1` under `--check`.
 - At the start, `lore index` checks for symbolic links, for outputs that are not
   regular files and for files that are not empty and that it does not recognize
   as its own. An empty file is replaced, whoever made it. Whether it can write an

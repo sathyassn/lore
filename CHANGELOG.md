@@ -80,7 +80,7 @@ First release of Lore for macOS (Apple silicon) and Linux (x86-64) only.
 - `lore --help` and `lore --version` no longer panic when the reader closes the pipe.
 - `lore index` no longer overwrites settings or non-empty source documents.
 - `lore index` now writes each output to a temporary file before replacing the target so interrupted runs leave the old file whole and keep its permission bits.
-- With `--hide-paths`, `lore privacy` now hides paths, invalid values, and invalid patterns in error messages as `path#<sha256-12>`. Private values in file and folder names are hidden in errors and reports even without `--hide-paths`.
+- With `--hide-paths`, `lore privacy` now hides paths, invalid values, and invalid patterns in error messages as `path#<sha256-12>`. Even without `--hide-paths`, errors hide private values in file and folder names, and reports hide the kinds that the settings search for.
 - `lore privacy` now finds home paths with non-ASCII user names and Windows home paths that mix `\` and `/`.
 - Very long glob patterns and patterns with many wildcards no longer exhaust the stack or run without end.
 - `lore move` now links an unchanged attached file directly to the destination instead of creating a temporary file beside it first.

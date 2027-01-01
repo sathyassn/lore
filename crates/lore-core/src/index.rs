@@ -21,7 +21,7 @@ use crate::folder::{
     cause, format_limit, read_bounded_into, Folder, NotOpened, ReadBounded, MAX_OUTPUT_BYTES,
 };
 use crate::links::file_name;
-use crate::privacy::{is_markdown_path, show_names};
+use crate::privacy::{is_markdown_path, show_names, show_native_path};
 use crate::report::{one_line, redact_bytes, Level, Paths, Report, TreePath};
 use crate::{is_special, InputError};
 
@@ -880,7 +880,7 @@ pub fn show_target(paths: Paths, target: &Path) -> String {
     match paths {
         Paths::Revealed => {
             let short = target.strip_prefix(".").unwrap_or(target);
-            short.display().to_string()
+            show_native_path(Paths::Revealed, short)
         }
         Paths::Redacted => redact_bytes(target.as_os_str().as_encoded_bytes()),
     }
@@ -1203,6 +1203,18 @@ mod tests {
         assert_eq!(shown, "out/index.md");
         let hidden = show_target(Paths::Redacted, Path::new("/out/index.md"));
         assert!(hidden.starts_with("path#"), "{hidden}");
+    }
+
+    #[test]
+    fn show_target_hides_home_user_name_when_paths_revealed() {
+        for raw in [
+            "/Users/loretestuser/notes/index.md",
+            "/home/loretestuser/notes/index.md",
+        ] {
+            let shown = show_target(Paths::Revealed, Path::new(raw));
+            assert!(!shown.contains("loretestuser"), "{raw} -> {shown}");
+            assert!(shown.contains("[hidden]"), "{raw} -> {shown}");
+        }
     }
 
     #[test]
