@@ -1180,8 +1180,10 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-            let name = format!("lore-{name}-{}-{time}", std::process::id());
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("lore-{name}-{}-{n}", std::process::id());
             let folder = std::env::temp_dir().join(name);
             fs::create_dir(&folder).unwrap(); // fails if the folder exists
             Scratch(folder.canonicalize().unwrap())

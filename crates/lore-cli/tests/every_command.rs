@@ -1123,3 +1123,459 @@ fn init_masks_last_folder_name_when_already_a_collection_and_when_inside_one() {
         inside.stderr
     );
 }
+
+#[cfg(unix)]
+mod home_masking_across_writing_commands {
+    use super::*;
+    use crate::common::Output;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    const FAKE_USER: &str = "reviewuser77";
+
+    fn run_with_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args).current_dir(dir).env("HOME", home);
+        let output = common::run_lore(&mut cmd);
+        Output {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stdout_bytes: output.stdout,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            code: output.status.code().unwrap_or(-1),
+        }
+    }
+
+    fn assert_no_user(label: &str, out: &Output) {
+        assert!(
+            !out.stdout.contains(FAKE_USER) && !out.stderr.contains(FAKE_USER),
+            "{label} leaked made-up home user `{FAKE_USER}`:\nstdout={}\nstderr={}",
+            out.stdout,
+            out.stderr
+        );
+    }
+
+    fn setup_home_and_collection(tag: &str) -> (common::Outside, PathBuf, PathBuf) {
+        let top = common::outside(tag);
+        let home = top.join(FAKE_USER);
+        let col = top.join("collection");
+        fs::create_dir_all(home.join("Downloads")).unwrap();
+        fs::create_dir_all(col.join("notes")).unwrap();
+        fs::create_dir_all(col.join("inbox")).unwrap();
+        write(
+            &col,
+            "lore.yaml",
+            concat!(
+                "inbox: inbox\n",
+                "note_for: [pdf]\n",
+                "labels:\n",
+                "  status: {form: word, words: [active, draft, replaced]}\n",
+                "  replaced_by: {form: path}\n",
+                "  resource: {form: path}\n",
+                "types:\n",
+                "  note:\n",
+                "    folder: notes\n",
+                "    required: [title]\n",
+                "    optional: [status, replaced_by, resource]\n",
+                "    successor: {label: replaced_by, form: path, closing_word: replaced}\n",
+            ),
+        );
+        (top, home, col)
+    }
+
+    #[test]
+    fn put_masks_made_up_home_user_in_preview_write_and_errors() {
+        let (_top, home, col) = setup_home_and_collection("mask-put");
+        let source = home.join("Downloads/scan.pdf");
+        fs::write(&source, b"%PDF-1.4\nbody\n").unwrap();
+        let missing = home.join("Downloads/missing.pdf");
+        let preview_file = home.join("Downloads/put-preview.json");
+
+        // Preview (with source below made-up HOME and collection outside it).
+        let preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "put",
+                source.to_str().unwrap(),
+                "--type",
+                "note",
+                "--name",
+                "scan",
+                "--save-preview",
+                preview_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+        assert_no_user("put preview", &preview);
+
+        // Normal run (--write) moving source out of made-up HOME into collection.
+        let written = run_with_home(
+            &col,
+            &home,
+            &[
+                "put",
+                source.to_str().unwrap(),
+                "--type",
+                "note",
+                "--name",
+                "scan",
+                "--write",
+            ],
+        );
+        assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
+        assert_no_user("put write", &written);
+        assert!(col.join("notes/scan.pdf").is_file());
+
+        // Error 1: missing source below made-up HOME.
+        let err_missing = run_with_home(
+            &col,
+            &home,
+            &[
+                "put",
+                missing.to_str().unwrap(),
+                "--type",
+                "note",
+                "--name",
+                "missing",
+            ],
+        );
+        assert_eq!(err_missing.code, 2);
+        assert_no_user("put missing source error", &err_missing);
+
+        // Error/note 2: unreadable collection document with private name during link scan.
+        let inbox_pdf = col.join("inbox/paper.pdf");
+        fs::write(&inbox_pdf, b"%PDF-1.4\ninbox\n").unwrap();
+        let unread_doc = col.join(format!("notes/{FAKE_USER}@corp.test.md"));
+        fs::write(
+            &unread_doc,
+            "---\ntype: note\ntitle: Secret\n---\n# Secret\n",
+        )
+        .unwrap();
+        fs::set_permissions(&unread_doc, fs::Permissions::from_mode(0o000)).unwrap();
+        let unread_preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "put",
+                inbox_pdf.to_str().unwrap(),
+                "--type",
+                "note",
+                "--name",
+                "paper",
+            ],
+        );
+        fs::set_permissions(&unread_doc, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            unread_preview.code, 0,
+            "{}{}",
+            unread_preview.stdout, unread_preview.stderr
+        );
+        assert_no_user("put unreadable document note", &unread_preview);
+    }
+
+    #[test]
+    fn move_masks_made_up_home_user_in_preview_write_and_error() {
+        let (_top, home, col) = setup_home_and_collection("mask-move");
+        write(
+            &col,
+            "notes/old.md",
+            "---\ntype: note\ntitle: Old\n---\n# Old\n",
+        );
+        let preview_file = home.join("Downloads/move-preview.json");
+        let outside_src = home.join("Downloads/outside.md");
+        fs::write(&outside_src, "---\ntype: note\ntitle: Out\n---\n# Out\n").unwrap();
+
+        let preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "move",
+                "notes/old.md",
+                "notes/moved.md",
+                "--save-preview",
+                preview_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+        assert_no_user("move preview", &preview);
+
+        let written = run_with_home(
+            &col,
+            &home,
+            &["move", "notes/old.md", "notes/moved.md", "--write"],
+        );
+        assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
+        assert_no_user("move write", &written);
+
+        let err = run_with_home(
+            &col,
+            &home,
+            &["move", outside_src.to_str().unwrap(), "notes/other.md"],
+        );
+        assert_eq!(err.code, 2);
+        assert_no_user("move outside source error", &err);
+    }
+
+    #[test]
+    fn set_masks_made_up_home_user_in_preview_write_and_error() {
+        let (_top, home, col) = setup_home_and_collection("mask-set");
+        write(
+            &col,
+            "notes/doc.md",
+            "---\ntype: note\ntitle: Doc\n---\n# Doc\n",
+        );
+        let preview_file = home.join("Downloads/set-preview.json");
+        let outside_doc = home.join("Downloads/outside.md");
+        fs::write(&outside_doc, "---\ntype: note\ntitle: Out\n---\n# Out\n").unwrap();
+
+        let preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "set",
+                "notes/doc.md",
+                "status=active",
+                "--save-preview",
+                preview_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+        assert_no_user("set preview", &preview);
+
+        let written = run_with_home(
+            &col,
+            &home,
+            &["set", "notes/doc.md", "status=active", "--write"],
+        );
+        assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
+        assert_no_user("set write", &written);
+
+        let err = run_with_home(
+            &col,
+            &home,
+            &[
+                "set",
+                "notes/doc.md",
+                outside_doc.to_str().unwrap(),
+                "status=draft",
+            ],
+        );
+        assert_eq!(err.code, 2);
+        assert_no_user("set outside file error", &err);
+    }
+
+    #[test]
+    fn replace_masks_made_up_home_user_in_preview_write_and_error() {
+        let (_top, home, col) = setup_home_and_collection("mask-replace");
+        write(
+            &col,
+            "notes/old.md",
+            "---\ntype: note\ntitle: Old\nstatus: active\n---\n# Old\n",
+        );
+        let new_pdf = home.join("Downloads/new-contract.pdf");
+        fs::write(&new_pdf, b"%PDF-1.4\nnew\n").unwrap();
+        let unfiled_md = home.join("Downloads/unfiled.md");
+        fs::write(
+            &unfiled_md,
+            "---\ntype: note\ntitle: Unfiled\n---\n# Unfiled\n",
+        )
+        .unwrap();
+        let preview_file = home.join("Downloads/replace-preview.json");
+
+        let preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "replace",
+                "notes/old.md",
+                new_pdf.to_str().unwrap(),
+                "--name",
+                "new-contract",
+                "--save-preview",
+                preview_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+        assert_no_user("replace preview", &preview);
+
+        let written = run_with_home(
+            &col,
+            &home,
+            &[
+                "replace",
+                "notes/old.md",
+                new_pdf.to_str().unwrap(),
+                "--name",
+                "new-contract",
+                "--write",
+            ],
+        );
+        assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
+        assert_no_user("replace write", &written);
+
+        // Error: replacing with an unfiled Markdown document below made-up HOME.
+        let err = run_with_home(
+            &col,
+            &home,
+            &[
+                "replace",
+                "notes/new-contract.md",
+                unfiled_md.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(err.code, 2);
+        assert_no_user("replace unfiled md error", &err);
+    }
+
+    #[test]
+    fn new_masks_made_up_home_user_in_preview_write_and_error() {
+        let (_top, home, col) = setup_home_and_collection("mask-new");
+        let preview_file = home.join("Downloads/new-preview.json");
+        let missing_folder = home.join("Downloads/no-such-collection");
+
+        let preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "new",
+                "note",
+                "Fresh",
+                "--save-preview",
+                preview_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+        assert_no_user("new preview", &preview);
+
+        let written = run_with_home(&col, &home, &["new", "note", "Fresh", "--write"]);
+        assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
+        assert_no_user("new write", &written);
+
+        let err = run_with_home(
+            &col,
+            &home,
+            &[
+                "new",
+                "note",
+                "Fresh",
+                "--folder",
+                missing_folder.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(err.code, 2);
+        assert_no_user("new missing folder error", &err);
+    }
+
+    #[test]
+    fn init_masks_made_up_home_user_in_preview_write_and_error() {
+        let top = common::outside("mask-init");
+        let home = top.join(FAKE_USER);
+        let target = home.join("docs");
+        let missing = home.join("missing-dir");
+        let preview_file = home.join("Downloads/init-preview.json");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(home.join("Downloads")).unwrap();
+
+        let preview = run_with_home(
+            &top,
+            &home,
+            &[
+                "init",
+                target.to_str().unwrap(),
+                "--set",
+                "personal-project",
+                "--save-preview",
+                preview_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+        assert_no_user("init preview", &preview);
+
+        let written = run_with_home(
+            &top,
+            &home,
+            &[
+                "init",
+                target.to_str().unwrap(),
+                "--set",
+                "personal-project",
+                "--write",
+            ],
+        );
+        assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
+        assert_no_user("init write", &written);
+
+        let err = run_with_home(
+            &top,
+            &home,
+            &[
+                "init",
+                missing.to_str().unwrap(),
+                "--set",
+                "personal-project",
+            ],
+        );
+        assert_eq!(err.code, 2);
+        assert_no_user("init missing dir error", &err);
+    }
+
+    #[test]
+    fn fix_masks_made_up_home_user_in_preview_write_and_error() {
+        let (_top, home, col) = setup_home_and_collection("mask-fix");
+        write(
+            &col,
+            "notes/target.md",
+            "---\ntype: note\ntitle: Target\ndate: 2027-01-01\n---\n# Target\n",
+        );
+        write(
+            &col,
+            "notes/broken.md",
+            "---\ntype: note\ntitle: Broken\ndate: 2027-01-01\n---\n# Broken\n\nSee [t](missing/target.md).\n",
+        );
+        let preview_file = home.join("Downloads/fix-preview.json");
+        let missing_preview = home.join("Downloads/no-such-preview.json");
+
+        let preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "check",
+                "--fix",
+                "--accept",
+                "notes/broken.md:8=notes/target.md",
+                "--save-preview",
+                preview_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+        assert_no_user("fix preview", &preview);
+
+        let written = run_with_home(
+            &col,
+            &home,
+            &[
+                "check",
+                "--fix",
+                "--accept",
+                "notes/broken.md:8=notes/target.md",
+                "--write",
+            ],
+        );
+        assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
+        assert_no_user("fix write", &written);
+
+        let err = run_with_home(
+            &col,
+            &home,
+            &[
+                "check",
+                "--fix",
+                "--preview",
+                missing_preview.to_str().unwrap(),
+                "--write",
+            ],
+        );
+        assert_eq!(err.code, 2);
+        assert_no_user("fix missing preview error", &err);
+    }
+}

@@ -32,7 +32,7 @@ decision still holds, which insurance ends soon or which links lead nowhere.
 
 <!-- The shape of what is in: major surfaces, platforms, integrations. -->
 
-This is the scope of release 0.1.0, planned for 6 January 2027. The table in
+This is the scope of release 0.1.0, released on 1 January 2027. The table in
 [Rules for every command](cases/every-command.md) says which commands are on main.
 
 - **One program, `lore`,** with twelve commands. They set up a folder, write, file and
@@ -47,8 +47,8 @@ This is the scope of release 0.1.0, planned for 6 January 2027. The table in
   what it would do. One exception: `lore index` writes its generated files
   (`index.md` by default, or the paths given with `--output` and `--manifest`)
   without a preview unless `--format` (without output paths) or `--check` is given.
-- **Systems:** macOS and Linux. Windows is planned for 0.1.0 and comes later if it
-  is not proven by then.
+- **Systems:** macOS (Apple silicon) and Linux (x86-64) only for 0.1.0. Windows
+  waits for a Windows machine to try it on (`TSK-013`, after 0.1.0).
 
 ## Non-goals
 

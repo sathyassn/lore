@@ -457,7 +457,7 @@ fn replace_with_record_for(
 ) -> Result<(), Stopped> {
     check_write_support(platform, WriteKind::EditExisting)?;
     let stop = |n: usize, trouble: Trouble| {
-        let names = |changes: &[Replacement]| changes.iter().map(|c| c.seen.name.clone()).collect();
+        let names = |changes: &[Replacement]| changes.iter().map(|c| c.seen.shown_name()).collect();
         let (done, left) = changes.split_at(n + usize::from(trouble.is_placed));
         Stopped {
             cause: trouble.cause,
@@ -594,6 +594,11 @@ impl Seen {
         }
     }
 
+    /// The document name as shown in user-facing messages.
+    fn shown_name(&self) -> String {
+        lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&self.name))
+    }
+
     /// Replacing a file asks nothing of the file itself, so this asks what
     /// writing into it would have asked.
     fn may_be_written(&self) -> Result<(), Trouble> {
@@ -601,11 +606,11 @@ impl Seen {
         match OpenOptions::new().write(true).open(&self.file) {
             Ok(_) => Ok(()),
             Err(e) if is_refused(&e) => Err(trouble(
-                format!("{} is read-only.", self.name),
+                format!("{} is read-only.", self.shown_name()),
                 "Make it writable or leave it out.",
             )),
             Err(e) if e.kind() == ErrorKind::NotFound => Err(self.changed()),
-            Err(e) => Err(could_not_write(&self.name, &e)),
+            Err(e) => Err(could_not_write(&self.shown_name(), &e)),
         }
     }
 
@@ -631,7 +636,7 @@ impl Seen {
     }
 
     fn changed(&self) -> Trouble {
-        let cause = format!("{} changed while Lore was writing.", self.name);
+        let cause = format!("{} changed while Lore was writing.", self.shown_name());
         trouble(cause, AGAIN)
     }
 
@@ -677,7 +682,7 @@ impl Seen {
             format!(
                 "Lore cannot give the new file of {} the group of the document, so its group \
                  would change.",
-                self.name
+                self.shown_name()
             ),
             "Give the document a group that you belong to, or change it by hand.",
         )
@@ -686,7 +691,7 @@ impl Seen {
     fn rights_changed(&self) -> Trouble {
         let cause = format!(
             "The rights or the access list of {} changed while Lore was writing.",
-            self.name
+            self.shown_name()
         );
         trouble(cause, AGAIN)
     }
@@ -696,7 +701,7 @@ impl Seen {
             format!(
                 "Lore cannot carry the access list and the other attributes of {} over to \
                  {shown}, so they would be lost.",
-                self.name
+                self.shown_name()
             ),
             "Keep the collection on another disk, or change the document by hand.",
         )
@@ -715,7 +720,7 @@ impl Seen {
             format!(
                 "{} has an access list that forbids to {what} it. Its copies {kept} have the \
                  same list and stay.",
-                self.name
+                self.shown_name()
             ),
             "Change that list, remove the copies, or leave the document out.",
         )
@@ -734,7 +739,7 @@ impl Seen {
         before: Before,
     ) -> Result<(), Trouble> {
         let failed = |e: &io::Error| {
-            let cause = format!("Could not remove {}: {}.", self.name, e.kind());
+            let cause = format!("Could not remove {}: {}.", self.shown_name(), e.kind());
             trouble(cause, AGAIN)
         };
         let required: Vec<&Confirmed> = [copy, note].into_iter().flatten().collect();
@@ -742,7 +747,7 @@ impl Seen {
         let name = Path::new(&self.file);
         self.check_file(name)?;
         if let Some(lost) = required.iter().find(|file| !file.is_there()) {
-            return Err(lost.lost(&self.name));
+            return Err(lost.lost(&self.shown_name()));
         }
         // Find a free hidden name and write it into the record with the
         // document's own device, inode, size and content BEFORE moving the
@@ -781,7 +786,7 @@ impl Seen {
             let _ = before(Step::Remove, &self.name);
             if let Some(lost) = required.iter().find(|file| !file.is_there()) {
                 let kept = match in_one_step::rename_to_free(&aside, name) {
-                    Ok(()) => self.name.clone(),
+                    Ok(()) => self.shown_name(),
                     Err(_) => self.beside(&self.set_aside(&aside)),
                 };
                 write_folder_through();
@@ -825,7 +830,7 @@ impl Seen {
             }
             if let Some(lost) = required.iter().find(|file| !file.is_there()) {
                 let kept = match in_one_step::rename_to_free(&kept, name) {
-                    Ok(()) => self.name.clone(),
+                    Ok(()) => self.shown_name(),
                     Err(_) => self.beside(&self.set_aside(&kept)),
                 };
                 write_folder_through();
@@ -862,7 +867,7 @@ impl Seen {
         }
         before(Step::Respell, &self.name)
             .and_then(|()| fs::rename(&self.file, new))
-            .map_err(|e| could_not_write(&self.name, &e))?;
+            .map_err(|e| could_not_write(&self.shown_name(), &e))?;
         write_folder_through();
         Ok(())
     }
@@ -870,11 +875,12 @@ impl Seen {
     /// The file `aside` in the folder of the document, as the user reads it.
     fn beside(&self, aside: &Path) -> String {
         let folder = &self.name[..self.name.rfind('/').map_or(0, |i| i + 1)];
-        format!("{folder}{}", aside.display())
+        let joined = format!("{folder}{}", aside.display());
+        lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&joined))
     }
 
     fn both_kept(&self, aside: &Path, is_placed: bool) -> Trouble {
-        let name = &self.name;
+        let name = self.shown_name();
         let aside = self.beside(aside);
         Trouble {
             cause: format!("{name} was saved while Lore wrote. Both are kept: {name} and {aside}."),

@@ -366,8 +366,10 @@ mod tests {
     }
     #[test]
     fn a_file_set_aside_goes_only_with_its_exact_name_and_identity() {
-        let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("lore-record-{}-{time}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("lore-record-{}-{n}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
         let aside = "a.md.lore-aside".to_string();
@@ -413,12 +415,15 @@ mod tests {
 
     #[test]
     fn a_moved_file_goes_only_with_its_identity_size_and_content() {
-        let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let top = std::env::temp_dir().join(format!("lore-moved-{}-{time}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let top = std::env::temp_dir().join(format!("lore-moved-{}-{n}", std::process::id()));
+        std::fs::create_dir(&top).unwrap();
         let root = top.join("affairs");
         let outside = top.join("Downloads");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
         let root = root.canonicalize().unwrap();
         let outside = outside.canonicalize().unwrap();
         let record = Record::new("put", &["scan.pdf"], "lore put".into(), Vec::new());

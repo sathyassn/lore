@@ -308,8 +308,10 @@ impl Drop for Outside {
 /// [`scratch`] for a test that must not see the Git repository and the
 /// CodeFlow project of the source tree in the folders above.
 pub fn outside(name: &str) -> Outside {
-    let time = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_nanos();
-    let name = format!("lore-{name}-{}-{time}", std::process::id());
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("lore-{name}-{}-{n}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     fs::create_dir(&dir).expect("create scratch");
     Outside(dir.canonicalize().expect("scratch"))

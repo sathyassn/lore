@@ -144,8 +144,9 @@ fn run(args: MoveArgs) -> Result<Outcome, String> {
 
 /// The line about a file that could be one of Lore's own.
 pub(crate) fn not_removed(name: &str) -> String {
+    let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(name));
     format!(
-        "Not removed: {name}. It has the name of a file that Lore makes for a moment, but \
+        "Not removed: {shown}. It has the name of a file that Lore makes for a moment, but \
          nothing shows that Lore made it. Look at it.\n"
     )
 }

@@ -1680,10 +1680,12 @@ fn is_resource(link: &Reference) -> bool {
 }
 
 fn cannot_verify(name: &str, cause: &str, next: &str) -> String {
+    let name = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(name));
     format!("Cannot verify links in {name}: {cause}. Nothing moved. {next}, then run again.")
 }
 
 fn not_searched(name: &str, cause: &str) -> String {
+    let name = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(name));
     format!("Not searched for links: {name} ({cause}).")
 }
 
@@ -3247,11 +3249,10 @@ mod tests {
     #[test]
     fn g20_a_record_with_a_foreign_temporary_path_is_refused() {
         let scratch = stopped_at(Step::Exchange, "b.md");
-        let other = std::env::temp_dir().join(format!(
-            "lore-move-victim-{}-{}",
-            std::process::id(),
-            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
-        ));
+        static VICTIM_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = VICTIM_COUNT.fetch_add(1, Ordering::Relaxed);
+        let other =
+            std::env::temp_dir().join(format!("lore-move-victim-{}-{n}", std::process::id(),));
         fs::create_dir(&other).unwrap();
         let victim = other.join(".lore-99-0.tmp");
         fs::write(&victim, "precious").unwrap();

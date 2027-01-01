@@ -410,11 +410,12 @@ impl Planner<'_> {
         before: Before,
     ) -> Result<Option<Seen>, String> {
         let old = &paper.old;
-        let refuse = |cause: &str| Err(format!("{old} {cause}"));
+        let shown = show_path(old);
+        let refuse = |cause: &str| Err(format!("{shown} {cause}"));
         match paper.given.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound && self.found.is_some() => return Ok(None),
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                return Err(format!("{old}: no such file or folder. Nothing written."));
+                return Err(format!("{shown}: no such file or folder. Nothing written."));
             }
             Err(_) => {}
             Ok(meta) if meta.is_symlink() => {
@@ -474,7 +475,8 @@ impl Planner<'_> {
         let full = self.root.join(new);
         if old == new {
             return Err(format!(
-                "{old} lies in its place already. Nothing written. Make its note with lore new."
+                "{} lies in its place already. Nothing written. Make its note with lore new.",
+                show_path(old)
             ));
         }
         let copy = match (&self.found, full.symlink_metadata()) {
@@ -493,8 +495,10 @@ impl Planner<'_> {
                 // hidden one may be the only one of its kind.
                 if let Some((aside, _)) = hidden().filter(|(_, was)| *was != seen.content) {
                     return Err(format!(
-                        "{aside} holds an earlier {old}, because a run stopped. Nothing written. \
-                         Give it another name, then run the same command again."
+                        "{} holds an earlier {}, because a run stopped. Nothing written. \
+                         Give it another name, then run the same command again.",
+                        show_path(&aside),
+                        show_path(old)
                     ));
                 }
                 new::is_free(&self.root, folder_of(new), file_of(new), new)
@@ -505,9 +509,11 @@ impl Planner<'_> {
             (Some(copy), Some(_)) if is_noted(&copy) => (copy, How::Changed),
             (Some(_), Some(_)) => {
                 return Err(format!(
-                    "Destination changed: {new} is not what was copied from {old}. Nothing \
+                    "Destination changed: {} is not what was copied from {}. Nothing \
                      further written. Compare the two, remove the one that you do not need, then \
-                     run the same command again."
+                     run the same command again.",
+                    show_path(new),
+                    show_path(old)
                 ))
             }
             (Some(copy), None) if is_noted(&copy) => {
@@ -625,10 +631,13 @@ impl Planner<'_> {
         for (n, going) in goes.iter().enumerate() {
             for other in &goes[..n] {
                 if other.old == going.old {
-                    return Err(format!("{} is named twice. Nothing written.", going.old));
+                    return Err(format!(
+                        "{} is named twice. Nothing written.",
+                        show_path(&going.old)
+                    ));
                 }
                 if other.content == going.content {
-                    return Err(same_file(&going.old, &other.old));
+                    return Err(same_file(&show_path(&going.old), &show_path(&other.old)));
                 }
             }
         }
@@ -648,13 +657,14 @@ impl Planner<'_> {
                     open.and_then(|open| read_bounded(&open, going.content.len() as u64).ok());
                 let Some(content) = content else {
                     return Err(format!(
-                        "{name} cannot be read, and may be the same file as {}. Nothing written. \
+                        "{} cannot be read, and may be the same file as {}. Nothing written. \
                          Make it readable, then run again.",
-                        going.old
+                        show_path(&name),
+                        show_path(&going.old)
                     ));
                 };
                 if content == going.content {
-                    return Err(same_file(&going.old, &name));
+                    return Err(same_file(&show_path(&going.old), &show_path(&name)));
                 }
             }
         }
@@ -668,15 +678,17 @@ impl Planner<'_> {
             return Ok(Vec::new());
         }
         let (links, mut notes) = leading_to(&self.root, &self.walked, self.settings, old);
+        let shown_old = show_path(old);
         for (name, link) in links {
+            let shown_name = show_path(&name);
             if link.kind == Kind::Label("resource") {
                 return Err(format!(
-                    "{old} has a note already: {name}. Nothing written. Move that note with \
-                     lore move, and the paper goes along."
+                    "{shown_old} has a note already: {shown_name}. Nothing written. Move that \
+                     note with lore move, and the paper goes along."
                 ));
             }
             notes.push(format!(
-                "{name}:{}: a link leads to {old}. It is not changed.",
+                "{shown_name}:{}: a link leads to {shown_old}. It is not changed.",
                 link.line
             ));
         }
@@ -768,7 +780,10 @@ fn leading_to(
             .and_then(|open| read_bounded(&open, limit).ok())
             .and_then(|bytes| String::from_utf8(bytes).ok());
         let Some(content) = content else {
-            notes.push(format!("Not searched for links: {name} (cannot be read)."));
+            notes.push(format!(
+                "Not searched for links: {} (cannot be read).",
+                show_path(&name)
+            ));
             continue;
         };
         let page = Page::read(&content);
@@ -862,11 +877,15 @@ impl Plan {
                     ),
                     None => String::new(),
                 };
-                format!("{moves} {} -> {}{leaves}", going.old, going.new)
+                format!(
+                    "{moves} {} -> {}{leaves}",
+                    show_path(&going.old),
+                    show_path(&going.new)
+                )
             })
             .collect();
         if let Some(note) = self.note.as_ref().filter(|note| !note.is_there) {
-            let line = format!("{writes} {}", note.path);
+            let line = format!("{writes} {}", show_path(&note.path));
             match (&mut lines[..], &self.goes[..]) {
                 ([one], [_]) => *one += &format!("; {line}"),
                 (_, [_]) => lines.push(line),
@@ -890,14 +909,14 @@ impl Plan {
             return None;
         }
         let is_copied = |going: &&Going| going.how != How::Copy;
-        let mut done: Vec<&str> = self
+        let mut done: Vec<String> = self
             .goes
             .iter()
             .filter(is_copied)
-            .map(|going| &*going.new)
+            .map(|going| show_path(&going.new))
             .collect();
         if let Some(note) = self.note.as_ref().filter(|note| note.is_there) {
-            done.push(&note.path);
+            done.push(show_path(&note.path));
         }
         let what = match &*self.command {
             "replace" => "filing",
@@ -1018,15 +1037,16 @@ impl Plan {
                 How::Hidden(aside) => {
                     let names = [aside, &going.old].map(Path::new);
                     match write::give_back(&self.root, names[0], names[1]) {
-                        Ok(()) => going.old.clone(),
-                        Err(_) => aside.clone(),
+                        Ok(()) => show_path(&going.old),
+                        Err(_) => show_path(aside),
                     }
                 }
                 _ if copy.as_ref().is_some_and(|c| !c.is_there()) => {
                     let folder = folder_of(&going.old);
                     let left = self.left_over().filter(|name| folder_of(name) == folder);
-                    let kept: Vec<&str> = std::iter::once(&*going.old)
+                    let kept: Vec<String> = std::iter::once(&*going.old)
                         .chain(left.map(|name| &**name))
+                        .map(show_path)
                         .collect();
                     kept.join(", ")
                 }
@@ -1040,12 +1060,12 @@ impl Plan {
     /// The steps of [`Plan::write_all`] by the files that they write.
     fn steps(&self) -> Vec<String> {
         let copies = self.goes.iter().filter(|going| going.how == How::Copy);
-        let mut steps: Vec<String> = copies.map(|going| going.new.clone()).collect();
+        let mut steps: Vec<String> = copies.map(|going| show_path(&going.new)).collect();
         let note = self.note.iter().filter(|note| !note.is_there);
-        steps.extend(note.map(|note| note.path.clone()));
-        steps.extend(self.old.iter().map(|old| old.seen.name.clone()));
+        steps.extend(note.map(|note| show_path(&note.path)));
+        steps.extend(self.old.iter().map(|old| show_path(&old.seen.name)));
         let removed = self.goes.iter().filter(|going| going.is_removed());
-        steps.extend(removed.map(|going| format!("{} (removed)", going.old)));
+        steps.extend(removed.map(|going| format!("{} (removed)", show_path(&going.old))));
         steps
     }
 
@@ -1095,7 +1115,7 @@ impl Plan {
             });
         }
         let note_confirmed = if let (Some(note), Some(_)) = (&self.note, goes().next()) {
-            let old: Vec<&str> = goes().map(|going| &*going.old).collect();
+            let old: Vec<String> = goes().map(|going| show_path(&going.old)).collect();
             let place = Path::new(&note.path);
             let confirmed = write::confirm(&self.root, place, note.text.as_bytes(), before);
             Some(confirmed.map_err(|stopped| not_confirmed(stopped, &old.join(", ")))?)
@@ -1189,7 +1209,7 @@ impl Plan {
     ) -> Result<Confirmed<'a>, Stopped> {
         let place = Path::new(&going.new);
         write::confirm(&self.root, place, &going.content, before)
-            .map_err(|stopped| not_confirmed(stopped, old))
+            .map_err(|stopped| not_confirmed(stopped, &show_path(old)))
     }
 
     /// Removes an old file and says whether it is gone. One that cannot go, or
@@ -1217,7 +1237,7 @@ impl Plan {
             return Err(stopped);
         }
         if write::compare(seen).is_ok() {
-            outcome.left.push(going.old.clone());
+            outcome.left.push(show_path(&going.old));
             return Ok(false);
         }
         let now = look_anywhere(&self.root, &self.root.join(&going.old));
@@ -1375,8 +1395,14 @@ impl Going {
 
 impl Outcome {
     fn keep_both(&mut self, going: &Going) {
-        self.changed.extend([going.old.clone(), going.new.clone()]);
+        self.changed
+            .extend([show_path(&going.old), show_path(&going.new)]);
     }
+}
+
+/// Masks home paths and private segments in a path shown in a message.
+fn show_path(path: &str) -> String {
+    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(path))
 }
 
 /// The copy may not be on the disk, so the old files `old` stay.

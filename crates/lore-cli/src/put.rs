@@ -542,7 +542,8 @@ fn document_as(
     given: &Path,
     old: &str,
 ) -> Result<AsFiled, String> {
-    let refuse = |cause: String| Err(format!("{old} {cause}"));
+    let shown = show_native_path(Paths::Revealed, Path::new(old));
+    let refuse = |cause: String| Err(format!("{shown} {cause}"));
     if seen.content.len() as u64 > settings.max_file_bytes {
         let limit = settings.max_file_bytes;
         return refuse(format!(
@@ -556,7 +557,7 @@ fn document_as(
         let line = refused
             .line
             .map_or(String::new(), |line| format!(":{line}"));
-        return Err(format!("{old}{line}: {} Nothing moved.", refused.message));
+        return Err(format!("{shown}{line}: {} Nothing moved.", refused.message));
     }
     let labels = labels_of(text);
     let value = |name: &str| find(&labels, name).and_then(one_value);

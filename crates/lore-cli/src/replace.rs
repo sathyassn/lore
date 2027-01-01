@@ -242,22 +242,23 @@ fn by_document(
         );
     };
     let name = name_of(root, given)?;
+    let shown = lore_core::privacy::show_native_path(Paths::Revealed, Path::new(&name));
     let inbox = format!("{}/", settings.inbox.trim_end_matches('/'));
     if Path::new(&name).is_absolute() || name.starts_with(&inbox) {
         return Err(format!(
-            "{name} is not filed yet. Nothing written. File it first with lore put, then name \
+            "{shown} is not filed yet. Nothing written. File it first with lore put, then name \
              its new place here."
         ));
     }
     if args.name.is_some() || !args.wishes.is_empty() {
         return Err(format!(
-            "{name} is filed already and keeps its name and its labels. Nothing written. Leave \
+            "{shown} is filed already and keeps its name and its labels. Nothing written. Leave \
              --name and the labels out."
         ));
     }
     if settings.is_excluded(&name) {
         return Err(format!(
-            "{name} is excluded in lore.yaml. Nothing written. Take it off exclude."
+            "{shown} is excluded in lore.yaml. Nothing written. Take it off exclude."
         ));
     }
     let new = look(root, given).map_err(|stopped| stopped.message())?;
@@ -271,7 +272,7 @@ fn by_document(
     let new_rule = type_of(&new, settings)?;
     if let Some(other) = args.doc_type.as_ref().filter(|t| **t != new_rule.name) {
         return Err(format!(
-            "{name} is {}, and the call says {}. Nothing written. Leave --type out, or pass \
+            "{shown} is {}, and the call says {}. Nothing written. Leave --type out, or pass \
              --type {}.",
             with_article(&new_rule.name),
             hidden(other),
@@ -292,7 +293,7 @@ fn by_document(
             let text = String::from_utf8_lossy(&new.content);
             let labels = labels_of(&text);
             let id = find(&labels, "id").and_then(one_value).map(str::to_string);
-            id.ok_or_else(|| format!("{name} has no id. Nothing written. Give it one first."))?
+            id.ok_or_else(|| format!("{shown} has no id. Nothing written. Give it one first."))?
         }
     };
     let saved = args.preview.open()?;

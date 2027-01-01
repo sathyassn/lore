@@ -481,11 +481,9 @@ fn stopped_after_the_copy(name: &str) -> (Outside, Vec<&'static str>) {
 fn checksum_of_the_scan() -> String {
     let mut preview = lore_edit::preview::Preview::new("put", Path::new("."));
     preview.reads("scan", b"%PDF \xff scan");
-    let file = std::env::temp_dir().join(format!(
-        "lore-sum-{}-{}",
-        std::process::id(),
-        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
-    ));
+    static SUM_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SUM_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = std::env::temp_dir().join(format!("lore-sum-{}-{n}", std::process::id()));
     preview.save(&file).unwrap();
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
@@ -684,11 +682,10 @@ fn put_document_recovery_checks_name_and_type() {
     let sum = {
         let mut preview = lore_edit::preview::Preview::new("move", Path::new("."));
         preview.reads("doc", doc.as_bytes());
-        let file = std::env::temp_dir().join(format!(
-            "lore-put-doc-sum-{}-{}",
-            std::process::id(),
-            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
-        ));
+        static DOC_SUM_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = DOC_SUM_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file =
+            std::env::temp_dir().join(format!("lore-put-doc-sum-{}-{n}", std::process::id()));
         preview.save(&file).unwrap();
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
