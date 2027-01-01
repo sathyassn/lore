@@ -1226,6 +1226,58 @@ mod home_masking_across_writing_commands {
         assert_no_user("put write", &written);
         assert!(col.join("notes/scan.pdf").is_file());
 
+        // Preview and write for a file placed directly in the made-up home folder
+        // (must not leak the home folder's own name in "(leaves ...)").
+        let direct = home.join("direct.pdf");
+        fs::write(&direct, b"%PDF-1.4\ndirect\n").unwrap();
+        let direct_preview = run_with_home(
+            &col,
+            &home,
+            &[
+                "put",
+                direct.to_str().unwrap(),
+                "--type",
+                "note",
+                "--name",
+                "direct",
+            ],
+        );
+        assert_eq!(
+            direct_preview.code, 0,
+            "{}{}",
+            direct_preview.stdout, direct_preview.stderr
+        );
+        assert_no_user("put direct-in-home preview", &direct_preview);
+        assert!(
+            direct_preview.stdout.contains("(leaves ~)"),
+            "expected `(leaves ~)` for file directly in home: {}",
+            direct_preview.stdout
+        );
+        let direct_written = run_with_home(
+            &col,
+            &home,
+            &[
+                "put",
+                direct.to_str().unwrap(),
+                "--type",
+                "note",
+                "--name",
+                "direct",
+                "--write",
+            ],
+        );
+        assert_eq!(
+            direct_written.code, 0,
+            "{}{}",
+            direct_written.stdout, direct_written.stderr
+        );
+        assert_no_user("put direct-in-home write", &direct_written);
+        assert!(
+            direct_written.stdout.contains("(leaves ~)"),
+            "expected `(leaves ~)` for file directly in home on write: {}",
+            direct_written.stdout
+        );
+
         // Error 1: missing source below made-up HOME.
         let err_missing = run_with_home(
             &col,
@@ -1252,25 +1304,39 @@ mod home_masking_across_writing_commands {
         )
         .unwrap();
         fs::set_permissions(&unread_doc, fs::Permissions::from_mode(0o000)).unwrap();
-        let unread_preview = run_with_home(
-            &col,
-            &home,
-            &[
-                "put",
-                inbox_pdf.to_str().unwrap(),
-                "--type",
-                "note",
-                "--name",
-                "paper",
-            ],
-        );
-        fs::set_permissions(&unread_doc, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(
-            unread_preview.code, 0,
-            "{}{}",
-            unread_preview.stdout, unread_preview.stderr
-        );
-        assert_no_user("put unreadable document note", &unread_preview);
+        if fs::read(&unread_doc).is_ok() {
+            fs::set_permissions(&unread_doc, fs::Permissions::from_mode(0o644)).unwrap();
+            eprintln!(
+                "skipping unreadable-document warning check: current account can read mode 000 files"
+            );
+        } else {
+            let unread_preview = run_with_home(
+                &col,
+                &home,
+                &[
+                    "put",
+                    inbox_pdf.to_str().unwrap(),
+                    "--type",
+                    "note",
+                    "--name",
+                    "paper",
+                ],
+            );
+            fs::set_permissions(&unread_doc, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                unread_preview.code, 0,
+                "{}{}",
+                unread_preview.stdout, unread_preview.stderr
+            );
+            assert!(
+                unread_preview
+                    .stdout
+                    .contains("Not searched for links: notes/[hidden].md (cannot be read)."),
+                "expected masked unreadable-document warning in output: {}",
+                unread_preview.stdout
+            );
+            assert_no_user("put unreadable document note", &unread_preview);
+        }
     }
 
     #[test]
@@ -1431,7 +1497,8 @@ mod home_masking_across_writing_commands {
     fn new_masks_made_up_home_user_in_preview_write_and_error() {
         let (_top, home, col) = setup_home_and_collection("mask-new");
         let preview_file = home.join("Downloads/new-preview.json");
-        let missing_folder = home.join("Downloads/no-such-collection");
+        let no_collection = home.join("Downloads/no-collection");
+        fs::create_dir_all(&no_collection).unwrap();
 
         let preview = run_with_home(
             &col,
@@ -1451,19 +1518,15 @@ mod home_masking_across_writing_commands {
         assert_eq!(written.code, 0, "{}{}", written.stdout, written.stderr);
         assert_no_user("new write", &written);
 
-        let err = run_with_home(
-            &col,
-            &home,
-            &[
-                "new",
-                "note",
-                "Fresh",
-                "--folder",
-                missing_folder.to_str().unwrap(),
-            ],
-        );
+        // Run `lore new` inside an existing folder below made-up HOME with no lore.yaml.
+        let err = run_with_home(&no_collection, &home, &["new", "note", "Fresh"]);
         assert_eq!(err.code, 2);
-        assert_no_user("new missing folder error", &err);
+        assert!(
+            err.stderr.contains("lore init"),
+            "expected missing-collection error naming lore init: {}",
+            err.stderr
+        );
+        assert_no_user("new missing collection error", &err);
     }
 
     #[test]

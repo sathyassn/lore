@@ -867,15 +867,14 @@ impl Plan {
             .filter(goes)
             .map(|going| {
                 let folder = Path::new(folder_of(&going.old));
-                let leaves = match folder.file_name().filter(|_| folder.is_absolute()) {
-                    Some(folder) => format!(
-                        " (leaves {})",
-                        lore_core::privacy::show_native_path(
-                            lore_core::Paths::Revealed,
-                            Path::new(folder),
-                        )
-                    ),
-                    None => String::new(),
+                let leaves = if folder.is_absolute() {
+                    let masked = show_path(folder_of(&going.old));
+                    match Path::new(&masked).file_name() {
+                        Some(short) => format!(" (leaves {})", short.to_string_lossy()),
+                        None => String::new(),
+                    }
+                } else {
+                    String::new()
                 };
                 format!(
                     "{moves} {} -> {}{leaves}",
@@ -2280,6 +2279,63 @@ mod tests {
         let both = "Both are kept: inbox/back.jpg, inbox/.lore-";
         assert!(message.contains(both), "{message}");
         all_there(&scratch, &message);
+    }
+
+    #[test]
+    fn beside_preserves_lore_aside_suffix_for_private_source_name_with_three_versions() {
+        for (existing_aside, expected_suffix) in [(false, ".lore-aside"), (true, ".lore-aside-2")] {
+            let scratch = Scratch::new();
+            let private_src = "inbox/scan-someone@corp.test.pdf";
+            scratch.put(&format!("affairs/{private_src}"), "first version");
+            if existing_aside {
+                scratch.put(
+                    &format!("affairs/{private_src}.lore-aside"),
+                    "earlier aside",
+                );
+            }
+            let root = scratch.root();
+            let settings = Config::load_from_collection(&root).unwrap();
+            let names = vec![private_src.to_string()];
+            let papers = vec![Paper {
+                given: root.join(private_src),
+                old: private_src.to_string(),
+                new: "insurance/private-scan.pdf".to_string(),
+            }];
+            let wish = Wish {
+                command: "put",
+                names: &names,
+                papers,
+                note: Some((
+                    "insurance/private-scan.md".to_string(),
+                    "---\ntype: insurance\nresource: private-scan.pdf\n---\n".to_string(),
+                )),
+                old: None,
+                write: true,
+            };
+            let plan = plan(&root, &settings, wish, None).unwrap();
+            // At Step::Look the original source has been renamed to its hidden temp file.
+            // Writing a new file at the original path and failing Step::Look forces
+            // set_aside() + both_kept() so three versions exist and put.rs:1246 checks
+            // stopped.cause.contains(".lore-aside").
+            let save = at(Step::Look, private_src, || {
+                fs::write(root.join(private_src), "second version")?;
+                Err(io::Error::other("concurrent save"))
+            });
+            let message = plan.write_with(&save).unwrap_err().message();
+            assert!(
+                !message.contains("someone@corp.test"),
+                "message leaked private email: {message}"
+            );
+            assert!(
+                message.contains("was saved while Lore wrote. Both are kept:"),
+                "put.rs:1246 dropped the kept third-version message: {message}"
+            );
+            let expected_aside = format!("inbox/[hidden]{expected_suffix}");
+            assert!(
+                message.contains(&expected_aside),
+                "expected `{expected_aside}` in message: {message}"
+            );
+        }
     }
 
     /// The hidden name of the source in the folder `folder`.

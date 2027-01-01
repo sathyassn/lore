@@ -876,7 +876,19 @@ impl Seen {
     fn beside(&self, aside: &Path) -> String {
         let folder = &self.name[..self.name.rfind('/').map_or(0, |i| i + 1)];
         let joined = format!("{folder}{}", aside.display());
-        lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&joined))
+        match joined.rfind(".lore-aside") {
+            Some(at) => {
+                let (head, tail) = joined.split_at(at);
+                let masked = lore_core::privacy::show_native_path(
+                    lore_core::Paths::Revealed,
+                    Path::new(head),
+                );
+                format!("{masked}{tail}")
+            }
+            None => {
+                lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&joined))
+            }
+        }
     }
 
     fn both_kept(&self, aside: &Path, is_placed: bool) -> Trouble {
