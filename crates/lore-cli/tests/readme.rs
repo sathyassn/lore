@@ -90,12 +90,9 @@ fn the_readme_examples_print_what_they_show() {
                 }
                 ["lore", ref args @ ..] => {
                     calls += 1;
-                    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-                        .args(args)
-                        .current_dir(&here)
-                        .env("HOME", &home)
-                        .output()
-                        .unwrap();
+                    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+                    cmd.args(args).current_dir(&here).env("HOME", &home);
+                    let out = common::run_lore(&mut cmd);
                     let printed = [out.stdout, out.stderr].concat();
                     let printed = String::from_utf8(printed).unwrap();
                     if printed.trim_end() != shown {
@@ -114,4 +111,13 @@ fn the_readme_examples_print_what_they_show() {
     let not_0: Vec<(&str, i32)> = not_0.iter().map(|(c, n)| (&**c, *n)).collect();
     assert_eq!(not_0, NOT_0);
     assert!(calls > 10, "only {calls} calls found");
+    // A first-time reader reaches one found entry in the own-documents guide.
+    let (_, own) = readme
+        .split_once("## Your own documents")
+        .expect("own documents section");
+    let (own, _) = own.split_once("\n## ").expect("next section");
+    assert!(
+        own.contains("$ lore find --type bill --where 'progress=open'"),
+        "missing lore find step in Your own documents"
+    );
 }

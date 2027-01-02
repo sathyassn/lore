@@ -6,6 +6,7 @@ use crate::config::{did_you_mean, Config, Form, NameForm, TypeRule, ALWAYS_REQUI
 use crate::date::Date;
 use crate::frontmatter::{Field, FieldValue, Fields};
 use crate::layers::Layer;
+use crate::links::{is_drive_path, is_unc_path};
 use crate::privacy::may_be_private;
 use crate::report::{Check, Fact, Finding, TreePath};
 
@@ -341,7 +342,39 @@ impl<'a> Labelled<'a> {
                     self.fault_of(field, "wrong-form", message, from);
                 }
             },
+            Form::ListOfIds => match &field.items {
+                Some(items) => {
+                    for item in items {
+                        self.id_item(field, item.text.trim(), item.line);
+                    }
+                }
+                None => {
+                    let message =
+                        format!("{key} is not a list of ids. Write it as [ADR-0001, ADR-0002].");
+                    self.fault_of(field, "wrong-form", message, from);
+                }
+            },
             Form::Path => self.paths(field),
+        }
+    }
+
+    /// Checks one identifier of a list, which stands on `line`.
+    fn id_item(&mut self, field: &Field, item: &str, line: usize) {
+        let key = field.key.as_str();
+        let at_line = Field {
+            line,
+            ..field.clone()
+        };
+        let is_id = item.chars().any(char::is_alphanumeric)
+            && item.chars().all(|c| c.is_alphanumeric() || c == '-');
+        if !is_id {
+            let message = format!(
+                "{key}{} is not an id. Use only letters, digits and hyphens.",
+                quoted(item)
+            );
+            let label = self.settings.label(key);
+            let from = label.and_then(|label| self.settings.layer_of_label(label, "form"));
+            self.fault_of(&at_line, "wrong-form", message, from);
         }
     }
 
@@ -624,6 +657,9 @@ fn as_number(text: &str) -> Option<String> {
 /// Whether the target `written` in the document `from` leads out of the
 /// collection. One with a slash in front begins at the collection.
 fn leaves(from: &TreePath, written: &str) -> bool {
+    if is_drive_path(written) || is_unc_path(written) {
+        return true;
+    }
     let folders = from.as_bytes().iter().filter(|&&b| b == b'/').count();
     let mut depth = if written.starts_with('/') { 0 } else { folders };
     for part in written.split('/') {
@@ -831,7 +867,7 @@ types:
             .message
             .iter()
             .map(|part| match part {
-                Part::Text(text) | Part::Path(text) => text.as_str(),
+                Part::Text(text) | Part::Path(text) | Part::Call(text) => text.as_str(),
             })
             .collect();
         let level = match finding.level {
@@ -1289,6 +1325,36 @@ types:
                 "insurance/car.md listed and insurance/Car.md differ only in capitals. Rename \
                  one.",
             ]
+        );
+    }
+
+    #[test]
+    fn g36_and_g37_backslashes_and_drive_letters_in_labels() {
+        let deprecated_guide = GUIDE.replace("status: stable", "status: deprecated");
+        let labels = format!(
+            "{deprecated_guide}\
+             resource: ['bills\\car.pdf', 'C:/docs/car.pdf', 'C:\\docs\\car.pdf', 'C:car.pdf']\n\
+             replaced_by: '\\\\server\\share\\next.md'\n"
+        );
+        // Drive letters and UNC shares leave the collection on every system;
+        // a relative name with a backslash is checked against real files by
+        // `links` so existing Unix files stay reachable.
+        assert_eq!(
+            found("guides/a.md", &labels),
+            [
+                "stops 6: resource C:/docs/car.pdf lies outside the collection. Name a file \
+                 inside it.",
+                "stops 6: resource C:\\docs\\car.pdf lies outside the collection. Name a file \
+                 inside it.",
+                "stops 6: resource C:car.pdf lies outside the collection. Name a file inside it.",
+                "stops 7: replaced_by \\\\server\\share\\next.md lies outside the collection. \
+                 Name a file inside it.",
+            ]
+        );
+        assert_eq!(
+            new_value("guide", "resource", &["C:/docs/car.pdf"]),
+            ["stops 7: resource C:/docs/car.pdf lies outside the collection. Name a file inside \
+              it."]
         );
     }
 }

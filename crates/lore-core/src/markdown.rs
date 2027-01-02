@@ -53,6 +53,12 @@ pub struct Link {
     /// The address in `[[..]] (address)`. The blank before it keeps the two
     /// from being one link.
     pub after_blank: Option<String>,
+    /// File lines of Markdown table rows containing uses of this link.
+    pub table_rows: Vec<usize>,
+    /// File lines of Markdown table rows containing non-image link uses.
+    pub link_table_rows: Vec<usize>,
+    /// Whether this link has any use outside a Markdown table row.
+    pub has_non_table_use: bool,
 }
 
 /// `[text][name]` where nothing defines `name`.
@@ -95,12 +101,28 @@ pub struct Body {
     pub headings: Vec<Heading>,
     /// Text of the first non-empty level-1 heading, if any.
     pub title: Option<String>,
+    /// Markdown file paths named inside inline code spans (never fenced code
+    /// blocks), used as inbound references for orphan detection only.
+    pub code_spans: Vec<String>,
 }
 
 /// Parses `body`, whose first line is file line `first_line`. The places are
 /// those in `body` itself; [`parse_at`] gives those in the whole file.
 pub fn parse(body: &str, first_line: usize) -> Body {
     parse_at(body, first_line, 0)
+}
+
+/// If an inline code span names a Markdown file path (with optional `#anchor`
+/// or `:line` suffix), returns the normalized path without leading `./`.
+fn inline_code_markdown_path(text: &str) -> Option<&str> {
+    let base = text.trim().split(['#', ':']).next()?.trim();
+    let base = base.strip_prefix("./").unwrap_or(base);
+    if base.is_empty() || base.contains(char::is_whitespace) {
+        return None;
+    }
+    let lower_end = base.rsplit_once('.')?.1;
+    (lower_end.eq_ignore_ascii_case("md") || lower_end.eq_ignore_ascii_case("markdown"))
+        .then_some(base)
 }
 
 /// Parses `body`, which begins at line `first_line` and byte `first_byte` of
@@ -121,10 +143,14 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
     let mut slugger = Slugger::default();
     let in_file = |place: Range<usize>| place.start + first_byte..place.end + first_byte;
     let mut heading: Option<OpenHeading> = None;
-    // Each used label, and whether a picture uses it.
-    let mut used_labels: BTreeMap<String, bool> = BTreeMap::new();
+    // Each used label: (used as picture, table rows where used, table rows where used as a non-image link, used outside a table row).
+    let mut used_labels: BTreeMap<String, (bool, BTreeSet<usize>, BTreeSet<usize>, bool)> =
+        BTreeMap::new();
     let mut opened: Vec<OpenLink> = Vec::new();
+    let mut image_depth: usize = 0;
+    let mut open_html_a: Option<OpenHtmlLink> = None;
     let mut html_block: Option<Html> = None;
+    let mut in_table_row: Option<usize> = None;
     // Where the address in `[[1]](<address>)` ends. The parser reads `[[1]]`
     // alone, and then the address once more as a link or HTML tag.
     let mut address_end = 0;
@@ -151,16 +177,33 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 maybe_definitions.remove(&start);
             }
         }
+        if matches!(event, Event::End(TagEnd::Image)) {
+            image_depth = image_depth.saturating_sub(1);
+        }
         if let Event::End(TagEnd::Link | TagEnd::Image) = event {
             if let Some(OpenLink {
-                inline: Some(index),
+                inline,
                 text_end,
+                nav_link,
+                nav_ref,
+                has_label,
+                has_hidden,
             }) = opened.pop()
             {
-                let link: &mut Link = &mut out.links[index];
-                link.place = inline_address(body, text_end..range.end)
-                    .and_then(|place| confirmed(body, place, &link.target))
-                    .map(in_file);
+                if let Some(index) = inline {
+                    let link: &mut Link = &mut out.links[index];
+                    link.place = inline_address(body, text_end..range.end)
+                        .and_then(|place| confirmed(body, place, &link.target))
+                        .map(in_file);
+                }
+                if has_label && !has_hidden {
+                    if let Some((index, row)) = nav_link {
+                        out.links[index].link_table_rows.push(row);
+                    }
+                    if let Some((label, row)) = nav_ref {
+                        used_labels.entry(label).or_default().2.insert(row);
+                    }
+                }
             }
         }
         if let Some(around) = opened.last_mut() {
@@ -206,12 +249,42 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 if let Some(h) = heading.as_mut() {
                     h.text.push_str(&text);
                 }
+                if !text.trim().is_empty() {
+                    if let Some(a) = open_html_a.as_mut() {
+                        a.has_label = true;
+                    }
+                    for link in &mut opened {
+                        link.has_label = true;
+                    }
+                }
             }
             Event::Code(text) => {
                 if let Some(h) = heading.as_mut() {
                     h.text.push_str(&text);
                     h.code_end = h.text.len();
                 }
+                if !text.trim().is_empty() {
+                    if let Some(a) = open_html_a.as_mut() {
+                        a.has_label = true;
+                    }
+                    for link in &mut opened {
+                        link.has_label = true;
+                    }
+                }
+                if let Some(path) = inline_code_markdown_path(&text) {
+                    out.code_spans.push(path.to_string());
+                }
+            }
+            Event::Start(Tag::TableRow) => {
+                in_table_row = Some(line_of(range.start));
+                open_html_a = None;
+            }
+            Event::End(TagEnd::TableRow) => {
+                in_table_row = None;
+                open_html_a = None;
+            }
+            Event::Start(Tag::TableCell) | Event::End(TagEnd::TableCell) => {
+                open_html_a = None;
             }
             Event::Start(Tag::HtmlBlock) => html_block = Some(Html::default()),
             Event::Html(text) => {
@@ -221,13 +294,46 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
             }
             Event::End(TagEnd::HtmlBlock) => {
                 if let Some(block) = html_block.take() {
-                    block.read(body, &mut out, line_of, in_file);
+                    let _ = block.read(body, &mut out, line_of, in_file, in_table_row, false);
                 }
             }
             Event::InlineHtml(text) if range.start >= address_end => {
-                let mut tag = Html::default();
-                tag.push(&text, range);
-                tag.read(body, &mut out, line_of, in_file);
+                if is_closing_a(&text) {
+                    if let Some(a) = open_html_a.take().filter(|a| a.has_label && !a.has_hidden) {
+                        out.html_links[a.index].link_table_rows.push(a.table_row);
+                    }
+                } else {
+                    let mut tag = Html::default();
+                    tag.push(&text, range);
+                    if let Some(a) = tag.read(
+                        body,
+                        &mut out,
+                        line_of,
+                        in_file,
+                        in_table_row,
+                        image_depth == 0,
+                    ) {
+                        open_html_a = Some(a);
+                    } else {
+                        for parsed in tags(&text) {
+                            if parsed.hidden {
+                                if let Some(a) = open_html_a.as_mut() {
+                                    a.has_hidden = true;
+                                }
+                                for link in &mut opened {
+                                    link.has_hidden = true;
+                                }
+                            } else if parsed.name == "img" {
+                                if let Some(a) = open_html_a.as_mut() {
+                                    a.has_label = true;
+                                }
+                                for link in &mut opened {
+                                    link.has_label = true;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Event::Start(
                 ref tag @ (Tag::Link {
@@ -244,6 +350,16 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 }),
             ) => {
                 let picture = matches!(tag, Tag::Image { .. });
+                let navigable = !picture && image_depth == 0;
+                if picture {
+                    if let Some(a) = open_html_a.as_mut() {
+                        a.has_label = true;
+                    }
+                    for link in &mut opened {
+                        link.has_label = true;
+                    }
+                    image_depth += 1;
+                }
                 // For a link behind the bar of `[[..|..]]` the parser gives the
                 // place of the bar, which may lie inside the link.
                 let mark = if picture { "![" } else { "[" };
@@ -255,6 +371,10 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                 let mut open = OpenLink {
                     inline: None,
                     text_end: start,
+                    nav_link: None,
+                    nav_ref: None,
+                    has_label: false,
+                    has_hidden: false,
                 };
                 if range.start < address_end {
                     opened.push(open);
@@ -271,7 +391,17 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                         let link = &bracketed[&range.start];
                         opened.push(open);
                         if let Some(label) = &link.label {
-                            *used_labels.entry(label.clone()).or_default() |= picture;
+                            let entry = used_labels.entry(label.clone()).or_default();
+                            entry.0 |= picture;
+                            match in_table_row {
+                                Some(row) => {
+                                    entry.1.insert(row);
+                                    if navigable {
+                                        entry.2.insert(row);
+                                    }
+                                }
+                                None => entry.3 = true,
+                            }
                             continue;
                         }
                         address_end = link.end;
@@ -286,6 +416,13 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                             picture,
                             place: place.map(in_file),
                             after_blank,
+                            table_rows: in_table_row.into_iter().collect(),
+                            link_table_rows: if navigable {
+                                in_table_row.into_iter().collect()
+                            } else {
+                                Vec::new()
+                            },
+                            has_non_table_use: in_table_row.is_none(),
                         });
                         continue;
                     }
@@ -310,7 +447,17 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                     }
                     // Reference forms come from their definitions below.
                     LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => {
-                        *used_labels.entry(id.to_string()).or_default() |= picture;
+                        let entry = used_labels.entry(id.to_string()).or_default();
+                        entry.0 |= picture;
+                        match in_table_row {
+                            Some(row) => {
+                                entry.1.insert(row);
+                                if navigable {
+                                    open.nav_ref = Some((id.to_string(), row));
+                                }
+                            }
+                            None => entry.3 = true,
+                        }
                         opened.push(open);
                         continue;
                     }
@@ -320,6 +467,11 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                         continue;
                     }
                 };
+                if let Some(row) = in_table_row.filter(|_| navigable) {
+                    open.nav_link = Some((out.links.len(), row));
+                }
+                open.has_label =
+                    matches!(link_type, LinkType::Autolink | LinkType::WikiLink { .. });
                 opened.push(open);
                 out.links.push(Link {
                     kind,
@@ -329,6 +481,9 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
                     picture,
                     place: place.map(in_file),
                     after_blank,
+                    table_rows: in_table_row.into_iter().collect(),
+                    link_table_rows: Vec::new(),
+                    has_non_table_use: in_table_row.is_none(),
                 });
             }
             _ => {}
@@ -337,20 +492,38 @@ pub fn parse_at(body: &str, first_line: usize, first_byte: usize) -> Body {
     // Looking each label up lets the parser ignore letter case; two spellings
     // of one label find the same definition, kept once by its position.
     let known = events.reference_definitions();
-    let mut used: BTreeMap<usize, bool> = BTreeMap::new();
-    for (label, picture) in &used_labels {
+    let mut used: BTreeMap<usize, (bool, BTreeSet<usize>, BTreeSet<usize>, bool)> = BTreeMap::new();
+    for (label, (picture, rows, link_rows, non_table)) in &used_labels {
         if let Some(def) = known.get(label) {
-            *used.entry(def.span.start).or_default() |= *picture;
+            let entry = used.entry(def.span.start).or_default();
+            entry.0 |= *picture;
+            entry.1.extend(rows.iter().copied());
+            entry.2.extend(link_rows.iter().copied());
+            entry.3 |= *non_table;
         }
     }
-    let definition = |start: usize, target: String, place: Option<Range<usize>>| Link {
-        kind: LinkKind::Markdown,
-        target,
-        line: line_of(start),
-        form: Form::Definition,
-        picture: used.get(&start).copied().unwrap_or(false),
-        place: place.map(in_file),
-        after_blank: None,
+    let definition = |start: usize, target: String, place: Option<Range<usize>>| {
+        let (picture, table_rows, link_table_rows, has_non_table_use) = match used.get(&start) {
+            Some((picture, rows, link_rows, non_table)) => (
+                *picture,
+                rows.iter().copied().collect(),
+                link_rows.iter().copied().collect(),
+                *non_table,
+            ),
+            None => (false, Vec::new(), Vec::new(), true),
+        };
+        Link {
+            kind: LinkKind::Markdown,
+            target,
+            line: line_of(start),
+            form: Form::Definition,
+            picture,
+            place: place.map(in_file),
+            after_blank: None,
+            table_rows,
+            link_table_rows,
+            has_non_table_use,
+        }
     };
     let mut definitions: Vec<Link> = Vec::new();
     let mut unused: BTreeMap<usize, Link> = BTreeMap::new();
@@ -480,6 +653,30 @@ struct OpenLink {
     inline: Option<usize>,
     /// Where the part of its text that was read so far ends.
     text_end: usize,
+    /// `(link index, table row)` to record in `link_table_rows` once visible
+    /// label content appears inside this clickable Markdown link.
+    nav_link: Option<(usize, usize)>,
+    /// `(reference label, table row)` to record as a clickable reference link
+    /// once visible label content appears.
+    nav_ref: Option<(String, usize)>,
+    /// Whether non-empty content appeared inside this link.
+    has_label: bool,
+    /// Whether any HTML element carrying `hidden` appeared inside this link.
+    has_hidden: bool,
+}
+
+struct OpenHtmlLink {
+    index: usize,
+    table_row: usize,
+    has_label: bool,
+    has_hidden: bool,
+}
+
+fn is_closing_a(html: &str) -> bool {
+    let s = html.trim();
+    s.strip_prefix("</")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .is_some_and(|name| name.trim().eq_ignore_ascii_case("a"))
 }
 
 /// Whether `event` begins or ends a block that only holds other blocks. A
@@ -594,8 +791,20 @@ fn definition_address(body: &str, start: usize) -> Option<Written> {
 /// The address of `[[address]]` or `[[address|label]]` in `inside`, where the
 /// parser read `target`. The `\` of a bar in a table is not part of it.
 fn wiki_address(body: &str, inside: Range<usize>, target: &str) -> Option<Range<usize>> {
-    let start = inside.start + body.get(inside)?.find(target)?;
+    let text = body.get(inside.clone())?;
+    let lead = inside.start + (text.len() - text.trim_start().len());
+    let mut start = inside.start + text.find(target)?;
     let mut end = start + target.len();
+    // The parser reads a written `\\` as one backslash, so an address it read
+    // as starting with a backslash begins with the backslashes before it. A
+    // single escape such as `\!` stays out, and so do blanks the parser kept.
+    // `[[\\]]` alone still reads as one backslash.
+    if target.starts_with('\\')
+        && lead < start
+        && body.as_bytes()[lead..start].iter().all(|b| *b == b'\\')
+    {
+        start = lead;
+    }
     if target.ends_with('\\') && body.as_bytes().get(end) == Some(&b'|') {
         end -= 1;
     }
@@ -706,7 +915,10 @@ impl Html {
         out: &mut Body,
         line_of: impl Fn(usize) -> usize,
         in_file: impl Fn(Range<usize>) -> Range<usize>,
-    ) {
+        in_table_row: Option<usize>,
+        allow_navigable: bool,
+    ) -> Option<OpenHtmlLink> {
+        let mut opened_a = None;
         for tag in tags(&self.text) {
             for (key, value) in tag.attributes {
                 let written = &self.text[value.clone()];
@@ -724,20 +936,40 @@ impl Html {
                         Some(self.place_of(body, value.start)..last + 1)
                     };
                     let target = without_entities(&self.text[value.clone()]);
+                    let picture = key == "src" && tag.name == "img";
+                    let link_idx = out.html_links.len();
                     out.html_links.push(Link {
                         kind: LinkKind::Markdown,
                         target,
                         line: line_of(self.place_of(body, tag.start)),
                         form: Form::Html,
-                        picture: key == "src" && tag.name == "img",
+                        picture,
                         place: place
                             .filter(|p| body.get(p.clone()) == Some(&self.text[value]))
                             .map(&in_file),
                         after_blank: None,
+                        table_rows: in_table_row.into_iter().collect(),
+                        link_table_rows: Vec::new(),
+                        has_non_table_use: in_table_row.is_none(),
                     });
+                    if let Some(row) = in_table_row.filter(|_| {
+                        allow_navigable
+                            && key == "href"
+                            && tag.name == "a"
+                            && !tag.self_closing
+                            && !tag.hidden
+                    }) {
+                        opened_a = Some(OpenHtmlLink {
+                            index: link_idx,
+                            table_row: row,
+                            has_label: false,
+                            has_hidden: false,
+                        });
+                    }
                 }
             }
         }
+        opened_a
     }
 }
 
@@ -747,6 +979,10 @@ struct HtmlTag {
     name: String,
     /// Where its `<` stands.
     start: usize,
+    /// Whether the tag ends with `/>`.
+    self_closing: bool,
+    /// Whether the tag carries the HTML `hidden` attribute.
+    hidden: bool,
     /// Each name in small letters, and the place of its value without quotes.
     attributes: Vec<(String, Range<usize>)>,
 }
@@ -798,16 +1034,23 @@ fn tag_at(html: &str, start: usize) -> Option<(HtmlTag, usize)> {
     let mut tag = HtmlTag {
         name: html[start + 1..at].to_ascii_lowercase(),
         start,
+        self_closing: false,
+        hidden: false,
         attributes: Vec::new(),
     };
     loop {
+        let before_skip = at;
         at = until(at, &|b| !blank(b) && b != b'/');
         if *bytes.get(at)? == b'>' {
+            tag.self_closing = html[before_skip..at].contains('/');
             return Some((tag, at + 1));
         }
         // A `=` at the front belongs to the name, as in a browser.
         let key_end = until(at + 1, &|b| blank(b) || b == b'/' || b == b'>' || b == b'=');
         let key = html.get(at..key_end)?.to_ascii_lowercase();
+        if key == "hidden" {
+            tag.hidden = true;
+        }
         at = until(key_end, &|b| !blank(b));
         if bytes.get(at) != Some(&b'=') {
             continue;
@@ -1301,6 +1544,49 @@ Plain [text]: not-one.md
         assert_eq!(found, ["Setup", "a\\|b.md"]);
     }
 
+    /// The written text at the place of each wikilink in `text`.
+    fn wiki_places(text: &str) -> Vec<Option<&str>> {
+        parse(text, 1)
+            .links
+            .iter()
+            .filter(|l| l.kind == LinkKind::Wiki)
+            .map(|l| l.place.clone().map(|place| &text[place]))
+            .collect()
+    }
+
+    #[test]
+    fn g37_wikilink_place_keeps_a_doubled_leading_backslash() {
+        let share = "\\\\server\\share\\car.md";
+        assert_eq!(
+            wiki_places("[[\\\\server\\share\\car.md]]\n"),
+            [Some(share)]
+        );
+        assert_eq!(
+            wiki_places("[[\\\\server\\share\\car.md|the car]]\n"),
+            [Some(share)]
+        );
+        assert_eq!(
+            wiki_places("| a |\n|---|\n| [[\\\\server\\share\\car.md]] |\n"),
+            [Some(share)]
+        );
+        // A single escape is read without its backslash, as the parser does.
+        assert_eq!(wiki_places("[[\\!car]]\n"), [Some("!car")]);
+        assert_eq!(wiki_places("[[car|car]]\n"), [Some("car")]);
+        assert_eq!(
+            wiki_places("| a |\n|---|\n| [[Über\\|wie es geht]] |\n"),
+            [Some("Über")]
+        );
+    }
+
+    #[test]
+    fn wikilink_place_after_blanks_the_parser_kept() {
+        assert_eq!(wiki_places("[[ car]]\n"), [Some("car")]);
+        assert_eq!(wiki_places("[[\u{3000}car]]\n"), [Some("car")]);
+        for place in wiki_places("[[   ]]\n").into_iter().flatten() {
+            assert_eq!(place.trim(), "");
+        }
+    }
+
     #[test]
     fn check_33_place_behind_a_number_in_brackets() {
         use Form::{Definition, Plain, Wiki};
@@ -1474,5 +1760,48 @@ Text <a href=\" d.md \">d</a> and `<a href=\"code.md\">` and \\<a href=\"text.md
 
         let no_h1 = parse("## Only H2\n\nSome text.\n", 1);
         assert_eq!(no_h1.title, None);
+    }
+
+    #[test]
+    fn table_row_navigable_excludes_image_alt_links_and_empty_anchors() {
+        let text = "\
+| Case | Target |
+|---|---|
+| RealMd | [new](real-md.md) |
+| Badge | [![alt](photo.png)](badge.md) |
+| RealHtml | <a href=\"real-html.md\">new</a> |
+| SpanHtml | <a href=\"span-html.md\"><span>new</span></a> |
+| ImgAltInline | ![see [new](alt-inline.md)](photo.png) |
+| ImgAltRef | ![see [new][r]](photo.png) |
+| EmptyHtml | <a href=\"empty-html.md\"></a> |
+| BlankHtml | <a href=\"blank-html.md\">   </a> |
+| SelfClosingHtml | <a href=\"self-html.md\" /> |
+| HiddenHtml | <a hidden href=\"hidden-html.md\">new</a> |
+| HiddenValHtml | <a href=\"hidden-val-html.md\" hidden=\"hidden\">new</a> |
+| HiddenChildHtml | <a href=\"hidden-child-html.md\"><span hidden>new</span></a> |
+| HiddenChildMd | [<span hidden>new</span>](hidden-child-md.md) |
+| HiddenImgChild | <a href=\"hidden-img-child.md\"><img hidden src=\"photo.png\"></a> |
+| HiddenNestedHtml | <a href=\"hidden-nested-html.md\"><span hidden><span>a</span>b</span></a> |
+| HiddenNestedMd | [<span hidden><span>a</span>b</span>](hidden-nested-md.md) |
+| HiddenPlusVisible | <a href=\"hidden-plus-visible.md\"><span hidden>secret</span>new</a> |
+| EmptyMd | [](empty-md.md) |
+
+[r]: alt-ref.md
+";
+        let body = parse(text, 1);
+        let nav_md: BTreeSet<&str> = body
+            .links
+            .iter()
+            .filter(|l| !l.link_table_rows.is_empty())
+            .map(|l| l.target.as_str())
+            .collect();
+        let nav_html: BTreeSet<&str> = body
+            .html_links
+            .iter()
+            .filter(|l| !l.link_table_rows.is_empty())
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(nav_md, BTreeSet::from(["real-md.md", "badge.md"]));
+        assert_eq!(nav_html, BTreeSet::from(["real-html.md", "span-html.md"]));
     }
 }

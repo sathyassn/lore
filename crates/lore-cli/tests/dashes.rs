@@ -18,11 +18,9 @@ fn beside_a_dashed_tree(name: &str) -> std::path::PathBuf {
 
 /// The exit code, standard output and standard error of `lore` in `folder`.
 fn lore_in(folder: &Path, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .expect("lore runs");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args).current_dir(folder);
+    let out = common::run_lore(&mut cmd);
     (
         out.status.code().expect("lore exits with a code"),
         String::from_utf8_lossy(&out.stdout).into_owned(),

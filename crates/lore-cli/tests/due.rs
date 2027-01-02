@@ -712,15 +712,10 @@ fn due_9_which_day_is_today() {
     // Without the option it is the day in UTC, whatever the zone.
     let utc = || lore_core::Date::today_utc().to_string();
     for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] {
-        let (before, out, after) = (
-            utc(),
-            std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-                .args(["due", "--folder", folder, "--format", "json"])
-                .env("TZ", zone)
-                .output()
-                .unwrap(),
-            utc(),
-        );
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["due", "--folder", folder, "--format", "json"])
+            .env("TZ", zone);
+        let (before, out, after) = (utc(), common::run_lore(&mut cmd), utc());
         let json: Value = serde_json::from_slice(&out.stdout).unwrap();
         let day = json["as_of"].as_str().unwrap();
         assert!([before.as_str(), after.as_str()].contains(&day), "{day}");

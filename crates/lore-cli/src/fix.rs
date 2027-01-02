@@ -3,10 +3,9 @@
 
 use std::path::Path;
 
-use lore_core::privacy::show_native_path;
+use lore_core::unfinished::shell_native_path;
 use lore_core::{Config, Finding, Paths, Report};
 use lore_edit::fix::{plan, Wish};
-use lore_edit::init::in_quotes;
 
 use crate::args::{take_value, Args, PreviewArgs};
 use crate::command::Outcome;
@@ -61,7 +60,11 @@ impl FixArgs {
             };
         }
         if !is_text {
-            return Err("--fix does not go together with --format json".to_string());
+            return Err(
+                "--fix does not go together with --format json. Leave out --format json, or run \
+                 lore check --format json without --fix."
+                    .to_string(),
+            );
         }
         // The hints about style would be left out without a word.
         if style {
@@ -73,7 +76,11 @@ impl FixArgs {
         }
         // A call to copy needs the names as they are.
         if paths == Paths::Redacted {
-            return Err("--fix does not go together with --hide-paths".to_string());
+            return Err(
+                "--fix does not go together with --hide-paths. Leave out --hide-paths, or run \
+                 lore check --hide-paths without --fix."
+                    .to_string(),
+            );
         }
         self.preview.check(self.write)
     }
@@ -81,7 +88,7 @@ impl FixArgs {
 
 /// The call that shows the proposals again, for this `PATH` and `--config`.
 pub fn call(start: &Path, config: Option<&Path>) -> String {
-    let show = |path: &Path| in_quotes(&show_native_path(Paths::Revealed, path));
+    let show = shell_native_path;
     let mut call = "lore check".to_string();
     if start != Path::new(".") {
         call += &format!(" {}", show(start));
@@ -103,6 +110,13 @@ pub fn run(
     look: &dyn Fn() -> Result<Report, String>,
     call: &str,
 ) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::EditExisting,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let report = &look()?;
     let saved = args.preview.open()?;
     let wish = Wish {

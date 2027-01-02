@@ -74,7 +74,7 @@ fn settings_files(folder: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn every_settings_file_of_the_repository_is_accepted() {
-    for (folder, count) in [("sets", 4), ("fixtures", 12)] {
+    for (folder, count) in [("sets", 4), ("fixtures", 14)] {
         let mut files = Vec::new();
         settings_files(&repository().join(folder), &mut files);
         assert_eq!(files.len(), count, "{files:?}");
@@ -356,6 +356,83 @@ types:
     assert!(!out.stdout.contains(&orphan("epic.md")), "{}", out.stdout);
     assert!(out.stdout.contains(&orphan("task.md")), "{}", out.stdout);
     assert!(out.stdout.contains(&orphan("alone.md")), "{}", out.stdout);
+}
+
+/// A path in inline code does not count as a link: the document stays an
+/// orphan, and the report names where it is mentioned in code (redacted under
+/// `--hide-paths`). Fenced code blocks and self-mentions are not named.
+#[test]
+fn a_document_mentioned_only_in_inline_code_stays_orphan_and_names_mention() {
+    let settings = "types:\n  note: {}\n";
+    let root = tree("types-cited-in-code", settings, &[]);
+    write(
+        &root,
+        "README.md",
+        "# Home\n\nSee `docs/canary.md`, `docs/anchored.md#results`, and `docs/missing-in-code.md`.\n\n```text\ndocs/fenced-only.md\n```\n",
+    );
+    write(
+        &root,
+        "docs/canary.md",
+        format!("{}See `sibling.md`.\n", labelled("note", "")),
+    );
+    write(&root, "docs/sibling.md", labelled("note", ""));
+    write(&root, "docs/anchored.md", labelled("note", ""));
+    write(&root, "docs/fenced-only.md", labelled("note", ""));
+    write(
+        &root,
+        "docs/self-only.md",
+        format!("{}Self `docs/self-only.md`.\n", labelled("note", "")),
+    );
+    write(&root, "docs/lonely.md", labelled("note", ""));
+
+    let out = check(&root, &[]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout.contains(
+            "listed  docs/canary.md: no other document links to this one (mentioned in code in README.md)."
+        ),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(
+            "listed  docs/sibling.md: no other document links to this one (mentioned in code in docs/canary.md)."
+        ),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(
+            "listed  docs/anchored.md: no other document links to this one (mentioned in code in README.md)."
+        ),
+        "{}",
+        out.stdout
+    );
+    let plain_orphan =
+        |path: &str| format!("\nlisted  {path}: no other document links to this one. Link to it,");
+    assert!(
+        out.stdout.contains(&plain_orphan("docs/fenced-only.md")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(&plain_orphan("docs/self-only.md")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(&plain_orphan("docs/lonely.md")),
+        "{}",
+        out.stdout
+    );
+
+    let hidden = check(&root, &["--hide-paths"]);
+    assert_eq!(hidden.code, 0, "{}{}", hidden.stdout, hidden.stderr);
+    assert!(
+        !hidden.stdout.contains("README.md") && !hidden.stdout.contains("docs/canary.md"),
+        "{}",
+        hidden.stdout
+    );
 }
 
 #[test]

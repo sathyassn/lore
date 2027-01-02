@@ -4,15 +4,18 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::Path;
 
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
 
-use crate::folder::{cause, Folder, NotOpened};
+use crate::folder::{
+    cause, format_limit, open_regular_nonblock, read_bounded, Folder, NotOpened, ReadBounded,
+    MAX_CONFIG_BYTES, MAX_OUTPUT_BYTES,
+};
 use crate::glob::{Glob, GlobError, Show};
 use crate::layers::{self, Base, Layer};
+use crate::links::{is_drive_path, is_unc_path};
 use crate::privacy::{may_be_private, IpAllowRule, PrivacyOptions};
 use crate::{is_special, InputError};
 
@@ -153,16 +156,18 @@ pub enum Form {
     Number,
     Path,
     ListOfWords,
+    ListOfIds,
 }
 
 impl Form {
-    const ALL: [Form; 6] = [
+    const ALL: [Form; 7] = [
         Form::Word,
         Form::Text,
         Form::Date,
         Form::Number,
         Form::Path,
         Form::ListOfWords,
+        Form::ListOfIds,
     ];
 
     /// The form as the settings write it.
@@ -174,6 +179,7 @@ impl Form {
             Form::Number => "number",
             Form::Path => "path",
             Form::ListOfWords => "list of words",
+            Form::ListOfIds => "list of ids",
         }
     }
 }
@@ -407,8 +413,11 @@ pub struct Config {
     /// The tags in use; empty when any tag will do.
     pub tag_list: Vec<Word>,
     pub types: Vec<TypeRule>,
-    /// Applied before anything else.
+    /// Applied before anything else, including privacy scanning.
     pub exclude: Vec<Glob>,
+    /// Left out of document, link, label and style checks, but still scanned
+    /// by `lore privacy`.
+    pub exclude_checks: Vec<Glob>,
     pub max_file_bytes: u64,
     pub entry_points: Vec<Glob>,
     /// Pages that carry no labels.
@@ -464,7 +473,15 @@ fn open_file(path: &Path, shown: &str) -> Result<File, InputError> {
     if is_special(path) {
         return Err(InputError(format!("{shown} is not a regular file")));
     }
-    File::open(path).map_err(|e| InputError(format!("cannot read {shown}: {}", cause(e.kind()))))
+    let file = open_regular_nonblock(path)
+        .map_err(|e| InputError(format!("cannot read {shown}: {}", cause(e.kind()))))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| InputError(format!("cannot read {shown}: {}", cause(e.kind()))))?;
+    if !meta.is_file() {
+        return Err(InputError(format!("{shown} is not a regular file")));
+    }
+    Ok(file)
 }
 
 /// Holds the folder of the settings open, for the files of all layers. An error
@@ -507,10 +524,14 @@ fn not_opened(shown: &str, error: NotOpened) -> InputError {
     }
 }
 
-fn read_text(mut file: File, shown: &str) -> Result<String, InputError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|e| unreadable(shown, e))?;
+fn read_text(file: File, shown: &str) -> Result<String, InputError> {
+    let bytes = read_bounded(&file, MAX_CONFIG_BYTES).map_err(|e| match e {
+        ReadBounded::NotRegular => InputError(format!("{shown} is not a regular file")),
+        ReadBounded::TooLarge { limit, .. } => {
+            InputError(format!("{shown} is larger than {}.", format_limit(limit)))
+        }
+        ReadBounded::Io(e) => unreadable(shown, e),
+    })?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| InputError(format!("{shown} is not UTF-8. Save it as UTF-8.")))?;
     Ok(text.strip_prefix('\u{feff}').unwrap_or(text).to_string())
@@ -721,8 +742,18 @@ impl Config {
         }
     }
 
-    /// True when `path` is excluded.
+    /// True when `path` is excluded from document, link, label and style
+    /// checks.
     pub fn is_excluded(&self, path: &str) -> bool {
+        self.exclude
+            .iter()
+            .chain(&self.exclude_checks)
+            .any(|g| g.is_match(path))
+    }
+
+    /// True when `path` is excluded from privacy scanning (`exclude` only;
+    /// `exclude_checks` stays privacy-scanned).
+    pub fn is_excluded_from_privacy(&self, path: &str) -> bool {
         self.exclude.iter().any(|g| g.is_match(path))
     }
 
@@ -1239,7 +1270,12 @@ impl Reader<'_> {
         let outside = folder
             .split('/')
             .any(|part| matches!(part, "" | "." | ".."));
-        if outside || folder.contains('\\') {
+        if outside
+            || folder.contains('\\')
+            || is_drive_path(text)
+            || is_drive_path(folder)
+            || is_unc_path(text)
+        {
             return fault(
                 line,
                 format!(
@@ -1297,6 +1333,7 @@ impl Reader<'_> {
             "tag_list",
             "types",
             "exclude",
+            "exclude_checks",
             "max_file_bytes",
             "entry_points",
             "without_labels",
@@ -1327,6 +1364,7 @@ impl Reader<'_> {
             tag_list: Vec::new(),
             types: Vec::new(),
             exclude: Vec::new(),
+            exclude_checks: Vec::new(),
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             entry_points: vec![glob("README.md"), glob("index.md")],
             without_labels: LEFT_ALONE.map(|n| glob(&format!("**/{n}"))).to_vec(),
@@ -1360,7 +1398,8 @@ impl Reader<'_> {
                     }
                 }
                 "exclude" => out.exclude = self.patterns(entry, Glob::new)?,
-                "max_file_bytes" => out.max_file_bytes = self.number(entry, 1, u64::MAX)?,
+                "exclude_checks" => out.exclude_checks = self.patterns(entry, Glob::new)?,
+                "max_file_bytes" => out.max_file_bytes = self.number(entry, 1, MAX_OUTPUT_BYTES)?,
                 "entry_points" => out.entry_points = self.patterns(entry, Glob::new)?,
                 "without_labels" => {
                     // A plain name counts in every folder.
@@ -1940,7 +1979,7 @@ types:
         );
         assert_eq!(
             error("types: {}\nlabels:\n  due: {form: day}\n"),
-            "3: form is one of: word, text, date, number, path, list of words."
+            "3: form is one of: word, text, date, number, path, list of words, list of ids."
         );
         assert_eq!(
             error("types: {}\ninbox: ../inbox\n"),
@@ -2188,8 +2227,8 @@ types:
     #[test]
     fn a_name_that_may_be_private_is_shown_as_asked() {
         let hide = |_: &str| "hidden".to_string();
-        let error = Config::parse_as("types: {}\nme@example.com: 1\n", &hide).unwrap_err();
-        assert!(!error.message.contains("example.com"), "{error}");
+        let error = Config::parse_as("types: {}\nme@corp.test: 1\n", &hide).unwrap_err();
+        assert!(!error.message.contains("corp.test"), "{error}");
         assert!(error.message.contains("hidden"), "{error}");
     }
 
@@ -2202,5 +2241,29 @@ types:
         assert_eq!(near("software"), None);
         assert_eq!(near("akku"), None);
         assert_eq!(near("xy"), None);
+    }
+
+    #[test]
+    fn g36_and_g37_folders_with_drive_letter_or_backslash_stop() {
+        for bad in [
+            "C:/drop",
+            "C:drop",
+            "C:\\drop",
+            "\\\\server\\share",
+            "sub\\drop",
+        ] {
+            for yaml in [
+                format!("inbox: '{bad}'\ntypes: {{note: {{}}}}\n"),
+                format!("types: {{note: {{folder: '{bad}'}}}}\n"),
+                format!("types: {{note: {{also_in: ['{bad}']}}}}\n"),
+                format!("matters: ['{bad}']\ntypes: {{note: {{}}}}\n"),
+            ] {
+                let error = Config::parse(&yaml).expect_err(&yaml);
+                assert!(
+                    error.message.contains("is not a folder of the collection"),
+                    "{yaml}: {error}"
+                );
+            }
+        }
     }
 }

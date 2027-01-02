@@ -115,7 +115,8 @@ adrs: [ADR-0003]
 documents, what is not labelled yet and what could not be read have parts of their
 own. Faults do not stop it; an unfinished run does. It exits 0 when everything was
 read and 2 when something was not. It replaces only an empty file or one that Lore
-made and nobody changed, and `--check` says without writing whether the files fit
+made and nobody changed, refuses an existing output larger than 64 MiB without
+reading it whole, and `--check` says without writing whether the files fit
 the documents: if not, it exits 1. A generated index or manifest inside the
 collection is not a document for `lore index` or `lore check`. Built by TSK-002,
 repaired by TSK-004 and TSK-005.
@@ -321,4 +322,6 @@ adrs: [ADR-0003]
 its labels. `lore replace` lets a new document take the place of an old one, which stays
 and names its successor. A paper can be the only copy there is, so its old file goes last,
 after the new one was read again and written through to the disk, and only if it is still
-the file that was copied. If a run stops in the middle, the same call finishes it.
+the file that was copied. Files larger than 64 MiB are refused with their name, size,
+and the limit without writing anything. If a run stops in the middle, the same call
+finishes it.

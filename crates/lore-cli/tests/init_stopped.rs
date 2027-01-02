@@ -576,3 +576,156 @@ fn init_10_the_line_goes_into_the_collection_and_needs_a_change() {
     let cd = r"(CDPATH= cd -- './my o'\''docs' && ";
     assert!(line.contains(cd), "{line}");
 }
+
+#[test]
+fn init_result_length_boundaries_for_gitignore_agents_config_and_control() {
+    use lore_core::folder::{read_path_bounded, ReadBounded, MAX_CONFIG_BYTES, MAX_CONTROL_BYTES};
+    use lore_core::{load_config, CONFIG_FILE};
+    use lore_edit::init::Content;
+
+    let base = common::scratch("init-limits");
+    let chosen = set("personal-affairs").unwrap();
+
+    // Determine exact appended line lengths for `.gitignore` and `AGENTS.md`.
+    let probe = base.join("probe");
+    fs::create_dir_all(probe.join(".git")).unwrap();
+    let probe_setup = plan(&probe, chosen, None).unwrap();
+    let line_for = |file: &str| -> String {
+        match &probe_setup
+            .parts
+            .iter()
+            .find(|p| p.path == file)
+            .unwrap()
+            .content
+        {
+            Content::Line(line) => format!("{line}\n"),
+            other => panic!("expected Content::Line for {file}, got {other:?}"),
+        }
+    };
+
+    for file in [".gitignore", "AGENTS.md"] {
+        let appended = line_for(file);
+        let prefix_len = MAX_CONTROL_BYTES as usize - appended.len();
+
+        let exact_dir = base.join(format!("exact-{}", file.trim_start_matches('.')));
+        fs::create_dir_all(exact_dir.join(".git")).unwrap();
+        let mut content = vec![b'x'; prefix_len];
+        content[prefix_len - 1] = b'\n';
+        fs::write(exact_dir.join(file), &content).unwrap();
+        let setup = plan(&exact_dir, chosen, None).unwrap();
+        #[cfg(unix)]
+        {
+            setup
+                .write("lore init . --set personal-affairs --write")
+                .unwrap();
+            assert_eq!(
+                fs::metadata(exact_dir.join(file)).unwrap().len(),
+                MAX_CONTROL_BYTES
+            );
+            // Lore still reads the file back cleanly at exact MAX_CONTROL_BYTES.
+            let reread = plan(&exact_dir, chosen, None).unwrap();
+            assert!(reread
+                .parts
+                .iter()
+                .find(|p| p.path == file)
+                .unwrap()
+                .kept
+                .is_some());
+        }
+        #[cfg(not(unix))]
+        let _ = setup;
+
+        let over_dir = base.join(format!("over-{}", file.trim_start_matches('.')));
+        fs::create_dir_all(over_dir.join(".git")).unwrap();
+        let mut over_content = vec![b'x'; prefix_len + 1];
+        over_content[prefix_len] = b'\n';
+        fs::write(over_dir.join(file), &over_content).unwrap();
+        let err = plan(&over_dir, chosen, None).unwrap_err();
+        assert!(
+            err.contains("would be larger than 16 MiB") && err.contains("Nothing written."),
+            "{file}: {err}"
+        );
+        assert_eq!(
+            fs::metadata(over_dir.join(file)).unwrap().len(),
+            (prefix_len + 1) as u64
+        );
+        assert!(!over_dir.join(CONFIG_FILE).exists());
+    }
+
+    // `lore.yaml` (`MAX_CONFIG_BYTES`) exact vs +1 boundary.
+    let cfg_exact = base.join("cfg-exact");
+    fs::create_dir_all(&cfg_exact).unwrap();
+    let header = b"types: {note: {}}\n# ";
+    let mut exact_yaml = Vec::with_capacity(MAX_CONFIG_BYTES as usize);
+    exact_yaml.extend_from_slice(header);
+    exact_yaml.resize(MAX_CONFIG_BYTES as usize - 1, b'a');
+    exact_yaml.push(b'\n');
+    fs::write(cfg_exact.join(CONFIG_FILE), &exact_yaml).unwrap();
+    assert!(load_config(&cfg_exact.join(CONFIG_FILE)).is_ok());
+    exact_yaml.push(b'b');
+    let cfg_over = base.join("cfg-over");
+    fs::create_dir_all(&cfg_over).unwrap();
+    fs::write(cfg_over.join(CONFIG_FILE), &exact_yaml).unwrap();
+    let cfg_err = load_config(&cfg_over.join(CONFIG_FILE))
+        .unwrap_err()
+        .to_string();
+    assert!(cfg_err.contains("4 MiB"), "{cfg_err}");
+
+    // Control file (`MAX_CONTROL_BYTES`) exact vs +1 boundary.
+    let ctrl_exact = base.join("ctrl-exact.txt");
+    let ctrl_over = base.join("ctrl-over.txt");
+    fs::write(&ctrl_exact, vec![b'z'; MAX_CONTROL_BYTES as usize]).unwrap();
+    fs::write(&ctrl_over, vec![b'z'; MAX_CONTROL_BYTES as usize + 1]).unwrap();
+    assert_eq!(
+        read_path_bounded(&ctrl_exact, MAX_CONTROL_BYTES)
+            .unwrap()
+            .len() as u64,
+        MAX_CONTROL_BYTES
+    );
+    assert!(matches!(
+        read_path_bounded(&ctrl_over, MAX_CONTROL_BYTES),
+        Err(ReadBounded::TooLarge {
+            limit: MAX_CONTROL_BYTES,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn hook_masks_other_home_and_hides_percent_encoded_collection_folder() {
+    use lore_core::privacy::show_native_path;
+    use lore_core::Paths;
+    use lore_edit::init::{folder_has_hidden, hook_line_shown};
+
+    let base = common::scratch("init-hook-mask");
+    let repo = base.join("repo");
+    let col = repo.join("alice%40corp.test").join("docs");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(&col).unwrap();
+    // Keep hooksPath inside the temporary folder so nothing outside scratch is touched.
+    fs::write(
+        repo.join(".git/config"),
+        "[core]\n\thooksPath = home/otherperson99/hooks\n",
+    )
+    .unwrap();
+
+    match hook(&col) {
+        Hook::Missing(shown) => {
+            assert!(!shown.contains("otherperson99"), "{shown}");
+            assert!(
+                shown.contains("home/[hidden]/hooks") && shown.contains("pre-commit"),
+                "{shown}"
+            );
+        }
+        other => panic!("expected Hook::Missing, got {other:?}"),
+    }
+    assert!(folder_has_hidden(&col));
+    assert_eq!(hook_line_shown(&col), None);
+
+    // Masking an absolute `/home/...` path is tested purely in memory without touching disk.
+    let abs_masked = show_native_path(
+        Paths::Revealed,
+        Path::new("/home/otherperson99/hooks/pre-commit"),
+    );
+    assert_eq!(abs_masked, "/home/[hidden]/hooks/pre-commit");
+}

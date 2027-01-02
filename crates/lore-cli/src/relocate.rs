@@ -13,7 +13,7 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "move",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), run),
 });
 
@@ -61,10 +61,7 @@ struct MoveArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<MoveArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let (mut leave_broken, mut write) = (false, false);
     let mut preview = PreviewArgs::default();
     let mut names = Vec::new();
@@ -76,11 +73,12 @@ fn parse(args: &[OsString]) -> Result<Parsed<MoveArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => write = true,
             (Some("--leave-broken"), None) => leave_broken = true,
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ => names.push(PathBuf::from(arg)),
@@ -125,6 +123,13 @@ fn collection(args: &MoveArgs) -> Result<(PathBuf, Config), InputError> {
 }
 
 fn run(args: MoveArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::MoveOrRemove,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = collection(&args).map_err(|e| e.to_string())?;
     let saved = args.preview.open()?;
     let wish = Wish {
@@ -139,8 +144,9 @@ fn run(args: MoveArgs) -> Result<Outcome, String> {
 
 /// The line about a file that could be one of Lore's own.
 pub(crate) fn not_removed(name: &str) -> String {
+    let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(name));
     format!(
-        "Not removed: {name}. It has the name of a file that Lore makes for a moment, but \
+        "Not removed: {shown}. It has the name of a file that Lore makes for a moment, but \
          nothing shows that Lore made it. Look at it.\n"
     )
 }

@@ -31,6 +31,18 @@ exclude:
   - "**/node_modules/**"
   - "**/target/**"
 
+# Generated outputs of the optional CodeFlow documentation portal. Left out of
+# link, label and style checks, but still scanned by `lore privacy`.
+exclude_checks:
+  - "docs-portal/dist/**"
+  - "docs-portal/.astro/**"
+  - "docs-portal/.portal/generated/**"
+  - "docs-portal/.portal/browser-evidence/**"
+  - "docs-portal/.portal/.workflow-lock-candidate-*/**"
+  - "docs-portal/src/content/docs/**"
+  - "docs-portal/public/markdown/**"
+  - "docs-portal/public/media/**"
+
 # Pages of a project that carry no labels. Their links are checked.
 without_labels:
   - README.md
@@ -97,7 +109,7 @@ labels:
     form: text
     meaning: The id of the document that has taken the place of this one.
   supersedes:
-    form: list of words
+    form: list of ids
     meaning: The ids of the documents whose place this one has taken, as CodeFlow writes them, such as [ADR-0004].
   architecture_impact:
     form: text
@@ -236,6 +248,7 @@ types:
 
   plan:
     folder: docs/plans
+    also_in: [docs/plan]
     file_name: plain
     purpose: Says what will be done, in which steps and by when.
     differs: A plan looks ahead and can still change; a report says what has happened.

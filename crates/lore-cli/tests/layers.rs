@@ -1062,11 +1062,10 @@ fn an_id_that_no_document_or_several_have_is_a_fault() {
         "--as-of=2026-06-30".as_ref(),
     ]);
     assert_eq!(out.code, 1);
-    let gone = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check", "--changed", "docs/decisions/ADR-0009-gone.md"])
-        .current_dir(&root)
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check", "--changed", "docs/decisions/ADR-0009-gone.md"])
+        .current_dir(&root);
+    let gone = common::run_lore(&mut cmd);
     let said = String::from_utf8_lossy(&gone.stdout).into_owned();
     assert!(said.contains("superseded_by ADR-0009"), "{said}");
     assert!(!said.contains("ADR-0002"), "{said}");
@@ -1193,4 +1192,168 @@ fn the_examples_of_the_set_answer_its_questions() {
         answer.sort_unstable();
         assert_eq!(found, answer, "question {}", n + 1);
     }
+}
+
+#[test]
+fn codeflow_set_excludes_generated_docs_portal_and_keeps_privacy() {
+    let root = tree(
+        "codeflow-docs-portal",
+        "extends: codeflow\nenforce: block\nchecks: {style: list}\n",
+        &[
+            ("README.md", "# Home\n\nSee [Guide](docs/guides/setup.md).\n"),
+            (
+                "docs/guides/setup.md",
+                "---\ntype: guide\ntitle: Setup\ndate: 2026-12-20\nstatus: stable\n---\n\n# Setup\n\nText.\n",
+            ),
+            (
+                "docs-portal/dist/markdown/guides/setup.md",
+                "---\ntitle: Setup\n---\n\n## Generated copy without H1\n",
+            ),
+            (
+                "docs-portal/.portal/generated/out.md",
+                "---\ntitle: Out\n---\n\n## Generated portal scratch without H1\n",
+            ),
+        ],
+    );
+    let clean = common::check(&root, &["--style", "--as-of", "2026-12-28"]);
+    assert_eq!(
+        clean.stdout, "2 documents checked, 0 stop, 0 listed\n",
+        "{}{}",
+        clean.stdout, clean.stderr
+    );
+    assert_eq!(clean.code, 0);
+
+    // Every one of the eight docs-portal folders left out of link/label/style
+    // checks stays scanned by `lore privacy` and `lore check` for private data.
+    let portal_leaks = [
+        ("docs-portal/dist/leak.md", "dist@corp.test"),
+        ("docs-portal/.astro/leak.md", "astro@corp.test"),
+        ("docs-portal/.portal/generated/leak.md", "gen@corp.test"),
+        (
+            "docs-portal/.portal/browser-evidence/leak.md",
+            "browser@corp.test",
+        ),
+        (
+            "docs-portal/.portal/.workflow-lock-candidate-personal/leak.md",
+            "lock@corp.test",
+        ),
+        ("docs-portal/src/content/docs/leak.md", "content@corp.test"),
+        ("docs-portal/public/markdown/leak.md", "markdown@corp.test"),
+        ("docs-portal/public/media/leak.md", "media@corp.test"),
+    ];
+    for (path, email) in portal_leaks {
+        write(&root, path, format!("## Generated\n\nContact {email}.\n"));
+    }
+
+    let priv_out = lore([
+        "privacy".as_ref(),
+        root.as_os_str(),
+        "--format".as_ref(),
+        "json".as_ref(),
+    ]);
+    assert_eq!(priv_out.code, 1, "{}{}", priv_out.stdout, priv_out.stderr);
+    let priv_json: Value = serde_json::from_str(&priv_out.stdout).expect("privacy json");
+    let leaked_paths: Vec<&str> = priv_json["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter(|f| f["code"] == "email-address")
+        .map(|f| f["path"].as_str().expect("path"))
+        .collect();
+    for (path, _) in portal_leaks {
+        assert!(
+            leaked_paths.contains(&path),
+            "{path} missing in {leaked_paths:?}"
+        );
+    }
+
+    let checked_leaks = common::check(&root, &["--style", "--as-of", "2026-12-28"]);
+    assert_eq!(checked_leaks.code, 1, "{}", checked_leaks.stdout);
+    for (path, _) in portal_leaks {
+        assert!(
+            checked_leaks
+                .stdout
+                .contains(&format!("{path}:3: email (email-address).")),
+            "{path} missing in {}",
+            checked_leaks.stdout
+        );
+    }
+
+    // Hand-written files under docs-portal/ and directly under docs-portal/.portal/
+    // stay checked and privacy-scanned.
+    write(
+        &root,
+        "docs-portal/README.md",
+        "# Portal Notes\n\nContact alice@corp.test.\n",
+    );
+    write(
+        &root,
+        "docs-portal/.portal/notes.md",
+        "# Unignored Portal File\n\nContact bob@corp.test.\n",
+    );
+    let portal_handwritten = common::check(&root, &["--style", "--as-of", "2026-12-28"]);
+    assert_eq!(portal_handwritten.code, 1, "{}", portal_handwritten.stdout);
+    assert!(
+        portal_handwritten
+            .stdout
+            .contains("docs-portal/README.md:3: email (email-address)."),
+        "{}",
+        portal_handwritten.stdout
+    );
+    assert!(
+        portal_handwritten
+            .stdout
+            .contains("docs-portal/.portal/notes.md:3: email (email-address)."),
+        "{}",
+        portal_handwritten.stdout
+    );
+
+    // True faults in source docs under docs/ still stop.
+    write(
+        &root,
+        "docs/guides/setup.md",
+        "---\ntype: guide\ntitle: Setup\ndate: 2026-12-20\nstatus: stable\n---\n\n# Setup\n\nSee [missing](gone.md).\n",
+    );
+    let broken = common::check(&root, &["--style", "--as-of", "2026-12-28"]);
+    assert_eq!(broken.code, 1, "{}", broken.stdout);
+    assert!(
+        broken.stdout.contains("gone.md not found"),
+        "{}",
+        broken.stdout
+    );
+}
+
+#[test]
+fn check_39_supersedes_in_codeflow_takes_identifiers() {
+    let root = tree(
+        "codeflow-supersedes",
+        "extends: codeflow\nenforce: block\n",
+        &[
+            (
+                "docs/decisions/ADR-0066-old.md",
+                "---\nid: ADR-0066\ntitle: Old decision\ndate: 2026-12-20\nstatus: superseded\nsuperseded_by: ADR-0075\n---\n\n# Old decision\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+            ),
+            (
+                "docs/decisions/ADR-0075-new.md",
+                "---\nid: ADR-0075\ntitle: New decision\ndate: 2026-12-24\nstatus: accepted\nsupersedes: [ADR-0066]\n---\n\n# New decision\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+            ),
+        ],
+    );
+    let out = common::check(&root, &["--as-of", "2026-12-24"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains(", 0 stop, "), "{}", out.stdout);
+
+    // An identifier with invalid characters is still rejected.
+    write(
+        &root,
+        "docs/decisions/ADR-0076-bad.md",
+        "---\nid: ADR-0076\ntitle: Bad id\ndate: 2026-12-24\nstatus: accepted\nsupersedes: [bad id!]\n---\n\n# Bad id\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+    );
+    let bad = common::check(&root, &["--as-of", "2026-12-24"]);
+    assert_eq!(bad.code, 1, "{}", bad.stdout);
+    assert!(
+        bad.stdout.contains("supersedes \"bad id!\" is not an id."),
+        "{}",
+        bad.stdout
+    );
 }

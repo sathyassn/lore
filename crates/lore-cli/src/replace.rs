@@ -26,13 +26,13 @@ use crate::set::{
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "replace",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| {
         let parsed = parse(args, USAGE).and_then(|parsed| match parsed {
-            Parsed::Run(args) if args.files.len() < 2 => Err(ParseError {
-                message: "name the old document and the new one, as OLD NEW".to_string(),
-                usage: USAGE,
-            }),
+            Parsed::Run(args) if args.files.len() < 2 => Err(ParseError::with_usage(
+                "name the old document and the new one, as OLD NEW",
+                USAGE,
+            )),
             parsed => Ok(parsed),
         });
         answer(parsed, replace)
@@ -72,6 +72,10 @@ stops in the middle, the same call finishes it.
 exit status: 0 done or shown, 2 refused or not finished";
 
 fn replace(args: Filing) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        write::check_write_support(write::Platform::current(), write::WriteKind::MoveOrRemove)
+            .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = args.collection()?;
     let names = args.names(&root)?;
     let is_rest = left_by(&root, "replace", &names)?.is_some();
@@ -79,7 +83,10 @@ fn replace(args: Filing) -> Result<Outcome, String> {
     let old_name = name_of(&root, old)?;
     for new in news {
         if name_of(&root, new)? == old_name {
-            return Err("A document cannot replace itself.".to_string());
+            return Err(
+                "A document cannot replace itself. Nothing written. Name another file as NEW."
+                    .to_string(),
+            );
         }
     }
     let seen = look(&root, old).map_err(|stopped| stopped.message())?;
@@ -235,35 +242,41 @@ fn by_document(
         );
     };
     let name = name_of(root, given)?;
+    let shown = lore_core::privacy::show_native_path(Paths::Revealed, Path::new(&name));
     let inbox = format!("{}/", settings.inbox.trim_end_matches('/'));
     if Path::new(&name).is_absolute() || name.starts_with(&inbox) {
         return Err(format!(
-            "{name} is not filed yet. Nothing written. File it first with lore put, then name \
+            "{shown} is not filed yet. Nothing written. File it first with lore put, then name \
              its new place here."
         ));
     }
     if args.name.is_some() || !args.wishes.is_empty() {
         return Err(format!(
-            "{name} is filed already and keeps its name and its labels. Nothing written. Leave \
+            "{shown} is filed already and keeps its name and its labels. Nothing written. Leave \
              --name and the labels out."
         ));
     }
     if settings.is_excluded(&name) {
         return Err(format!(
-            "{name} is excluded in lore.yaml. Nothing written. Take it off exclude."
+            "{shown} is excluded in lore.yaml. Nothing written. Take it off exclude."
         ));
     }
     let new = look(root, given).map_err(|stopped| stopped.message())?;
     let old_name = &old.seen.name;
     if new.name == *old_name {
-        return Err("A document cannot replace itself.".to_string());
+        return Err(
+            "A document cannot replace itself. Nothing written. Name another file as NEW."
+                .to_string(),
+        );
     }
     let new_rule = type_of(&new, settings)?;
     if let Some(other) = args.doc_type.as_ref().filter(|t| **t != new_rule.name) {
         return Err(format!(
-            "{name} is {}, and the call says {}. Nothing written.",
+            "{shown} is {}, and the call says {}. Nothing written. Leave --type out, or pass \
+             --type {}.",
             with_article(&new_rule.name),
-            hidden(other)
+            hidden(other),
+            new_rule.name
         ));
     }
     old.has_no_other_successor(None)?;
@@ -280,7 +293,7 @@ fn by_document(
             let text = String::from_utf8_lossy(&new.content);
             let labels = labels_of(&text);
             let id = find(&labels, "id").and_then(one_value).map(str::to_string);
-            id.ok_or_else(|| format!("{name} has no id. Nothing written. Give it one first."))?
+            id.ok_or_else(|| format!("{shown} has no id. Nothing written. Give it one first."))?
         }
     };
     let saved = args.preview.open()?;
@@ -333,7 +346,8 @@ fn leads_to_no_fault(
     let all = read(root, settings).map_err(|e| e.to_string())?.documents;
     if let Some(chain) = way_back(&all, settings, new, &old.seen.name) {
         return Err(format!(
-            "This replacement would create a cycle ({}). Nothing written.",
+            "This replacement would create a cycle ({}). Nothing written. Check the successor \
+             labels, or name another document.",
             shown_chain(&chain).join(" -> ")
         ));
     }

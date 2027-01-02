@@ -24,6 +24,62 @@ pub fn words(text: &str, first_line: usize) -> Words<'_> {
     }
 }
 
+/// Whether `c` continues a simple word.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || is_mark(c) || c == SOFT_HYPHEN
+}
+
+/// Whether `c` joins pieces of a compound token such as `4.3.0` or
+/// `release-plz`.
+fn is_compound_sep(c: char) -> bool {
+    matches!(c, '-' | '.' | '_')
+}
+
+/// Cuts `text` into maximal compound tokens: runs of word characters joined by
+/// single internal `-`, `.` or `_` separators.
+fn compounds(text: &str, first_line: usize) -> Compounds<'_> {
+    Compounds {
+        rest: text,
+        line: first_line,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Compounds<'a> {
+    rest: &'a str,
+    line: usize,
+}
+
+impl<'a> Iterator for Compounds<'a> {
+    type Item = Word<'a>;
+
+    fn next(&mut self) -> Option<Word<'a>> {
+        let start = self.rest.find(char::is_alphanumeric)?;
+        self.line += self.rest[..start].matches('\n').count();
+        let from_start = &self.rest[start..];
+        let mut end = 0;
+        let mut chars = from_start.char_indices().peekable();
+        while let Some((idx, c)) = chars.next() {
+            if is_word_char(c) {
+                end = idx + c.len_utf8();
+            } else if is_compound_sep(c)
+                && end == idx
+                && chars.peek().is_some_and(|&(_, next)| is_word_char(next))
+            {
+                // Separator joins two word characters; keep scanning.
+            } else {
+                break;
+            }
+        }
+        let (text, rest) = from_start.split_at(end);
+        self.rest = rest;
+        Some(Word {
+            text,
+            line: self.line,
+        })
+    }
+}
+
 /// The iterator of [`words`].
 #[derive(Clone, Debug)]
 pub struct Words<'a> {
@@ -303,28 +359,110 @@ impl Place {
     }
 }
 
+/// How one asked term is matched against document text.
+#[derive(Clone, Debug)]
+enum TermKind {
+    Word(Pattern),
+    Compound {
+        whole: Pattern,
+        pieces: Vec<Pattern>,
+    },
+    Phrase {
+        /// Whether any token in the phrase contains a compound separator.
+        has_compound: bool,
+        tokens: Vec<Vec<char>>,
+    },
+}
+
 /// The words somebody asks for, each once.
 #[derive(Clone, Debug)]
 pub struct Question {
-    asked: Vec<(String, Pattern)>,
+    asked: Vec<(String, TermKind)>,
+}
+
+/// Splits a query string into unquoted segments and `"..."` quoted phrases.
+fn parse_segments(text: &str) -> Vec<(bool, &str)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(after_open) = rest.strip_prefix('"') {
+            if let Some(close) = after_open.find('"') {
+                out.push((true, &after_open[..close]));
+                rest = &after_open[close + 1..];
+            } else {
+                out.push((true, after_open));
+                break;
+            }
+        } else if let Some(quote) = rest.find('"') {
+            out.push((false, &rest[..quote]));
+            rest = &rest[quote..];
+        } else {
+            out.push((false, rest));
+            break;
+        }
+    }
+    out
 }
 
 impl Question {
     /// Refuses a word with more than [`LONGEST_WORD`] letters.
     pub fn new(text: &str) -> Result<Question, String> {
-        let mut known: BTreeSet<Vec<char>> = BTreeSet::new();
+        let mut known_words: BTreeSet<Vec<char>> = BTreeSet::new();
+        let mut known_phrases: BTreeSet<Vec<Vec<char>>> = BTreeSet::new();
         let mut asked = Vec::new();
-        for word in words(text, 1) {
-            let letters = letters(word.text);
-            if letters.len() > LONGEST_WORD {
-                return Err(format!(
-                    "a word of the question has more than {LONGEST_WORD} letters. Ask for a part \
-                     of it."
-                ));
+        for (quoted, segment) in parse_segments(text) {
+            if quoted {
+                let raw_tokens: Vec<&str> = compounds(segment, 1).map(|w| w.text).collect();
+                if raw_tokens.is_empty() {
+                    continue;
+                }
+                let has_compound = raw_tokens
+                    .iter()
+                    .any(|tok| tok.chars().any(is_compound_sep));
+                let tokens: Vec<Vec<char>> = if has_compound {
+                    raw_tokens.iter().map(|tok| letters(tok)).collect()
+                } else {
+                    words(segment, 1).map(|w| letters(w.text)).collect()
+                };
+                if tokens.iter().any(|tok| tok.len() > LONGEST_WORD) {
+                    return Err(format!(
+                        "a word of the question has more than {LONGEST_WORD} letters. Ask for a \
+                         part of it."
+                    ));
+                }
+                if known_phrases.insert(tokens.clone()) {
+                    let display = format!("\"{}\"", segment.trim());
+                    asked.push((
+                        display,
+                        TermKind::Phrase {
+                            has_compound,
+                            tokens,
+                        },
+                    ));
+                }
+                continue;
             }
-            let pattern = Pattern::new(&letters);
-            if known.insert(letters) {
-                asked.push((word.text.to_string(), pattern));
+            for token in compounds(segment, 1) {
+                let folded = letters(token.text);
+                if folded.len() > LONGEST_WORD {
+                    return Err(format!(
+                        "a word of the question has more than {LONGEST_WORD} letters. Ask for a \
+                         part of it."
+                    ));
+                }
+                if !known_words.insert(folded.clone()) {
+                    continue;
+                }
+                if token.text.chars().any(is_compound_sep) {
+                    let whole = Pattern::new(&folded);
+                    let pieces: Vec<Pattern> = words(token.text, 1)
+                        .map(|w| Pattern::new(&letters(w.text)))
+                        .collect();
+                    asked.push((token.text.to_string(), TermKind::Compound { whole, pieces }));
+                } else {
+                    let pattern = Pattern::new(&folded);
+                    asked.push((token.text.to_string(), TermKind::Word(pattern)));
+                }
             }
         }
         Ok(Question { asked })
@@ -336,13 +474,43 @@ impl Question {
         self.asked.iter().map(|(text, _)| text.as_str())
     }
 
-    /// The first word of `text` that fits one of the words asked for, and the
-    /// byte at which it begins.
+    /// The first word or phrase of `text` that fits one of the terms asked for,
+    /// and the byte at which it begins.
     pub fn first_in<'a>(&self, text: &'a str) -> Option<(usize, &'a str)> {
+        // Check exact phrases first.
+        for (_, kind) in &self.asked {
+            if let TermKind::Phrase {
+                has_compound,
+                tokens,
+            } = kind
+            {
+                if let Some(found) = find_phrase_in(text, *has_compound, tokens) {
+                    return Some(found);
+                }
+            }
+        }
+        // Check whole compound tokens next (must match the whole token, never a
+        // substring inside a longer number or word such as `14.3.0`).
+        let mut comp_iter = compounds(text, 1);
+        while let Some(token) = comp_iter.next() {
+            let found = letters(token.text);
+            if self.asked.iter().any(|(_, kind)| match kind {
+                TermKind::Compound { whole, .. } => whole.fit(&found) == Some(Fit::Whole),
+                _ => false,
+            }) {
+                let end = text.len() - comp_iter.rest.len();
+                return Some((end - token.text.len(), token.text));
+            }
+        }
+        // Check plain words and compound pieces.
         let mut rest = words(text, 1);
         while let Some(word) = rest.next() {
             let found = letters(word.text);
-            if self.asked.iter().any(|(_, a)| a.fit(&found).is_some()) {
+            if self.asked.iter().any(|(_, kind)| match kind {
+                TermKind::Word(a) => a.fit(&found).is_some(),
+                TermKind::Compound { pieces, .. } => pieces.iter().any(|p| p.fit(&found).is_some()),
+                TermKind::Phrase { .. } => false,
+            }) {
                 let end = text.len() - rest.rest.len();
                 return Some((end - word.text.len(), word.text));
             }
@@ -352,37 +520,246 @@ impl Question {
 
     /// Hits of a document nothing of which has been read yet.
     pub fn no_hits(&self) -> Hits {
+        let pieces = self
+            .asked
+            .iter()
+            .map(|(_, kind)| match kind {
+                TermKind::Compound { pieces, .. } => vec![None; pieces.len()],
+                _ => Vec::new(),
+            })
+            .collect();
         Hits {
             best: vec![None; self.asked.len()],
+            pieces,
             first_line: None,
+            piece_first_line: None,
         }
     }
 
     /// Looks for the words in one piece of a document and adds what it finds
     /// to `hits`.
     pub fn look(&self, place: Place, text: &str, first_line: usize, hits: &mut Hits) {
-        let mut letters = Vec::new();
-        for word in words(text, first_line) {
-            fold(word.text, &mut letters);
-            for ((_, asked), best) in self.asked.iter().zip(&mut hits.best) {
-                let Some(fit) = asked.fit(&letters) else {
-                    continue;
-                };
-                let line = hits.first_line.get_or_insert(word.line);
-                *line = word.line.min(*line);
-                let points = place.points(fit);
-                if best.as_ref().is_none_or(|b| b.points < points) {
-                    *best = Some(Hit {
-                        points,
-                        place,
-                        fit,
-                        line: word.line,
-                        text: word.text.to_string(),
-                    });
+        let has_words_or_pieces = self
+            .asked
+            .iter()
+            .any(|(_, k)| matches!(k, TermKind::Word(_) | TermKind::Compound { .. }));
+        let has_compounds = self
+            .asked
+            .iter()
+            .any(|(_, k)| matches!(k, TermKind::Compound { .. }));
+        let has_word_phrase = self.asked.iter().any(|(_, k)| {
+            matches!(
+                k,
+                TermKind::Phrase {
+                    has_compound: false,
+                    ..
                 }
+            )
+        });
+        let has_compound_phrase = self.asked.iter().any(|(_, k)| {
+            matches!(
+                k,
+                TermKind::Phrase {
+                    has_compound: true,
+                    ..
+                }
+            )
+        });
+
+        let mut buf = Vec::new();
+        if has_compounds || has_compound_phrase {
+            let mut comp_tokens: Vec<(Word<'_>, Vec<char>)> = Vec::new();
+            for token in compounds(text, first_line) {
+                fold(token.text, &mut buf);
+                if has_compounds {
+                    for ((_, kind), best) in self.asked.iter().zip(&mut hits.best) {
+                        let TermKind::Compound { whole, .. } = kind else {
+                            continue;
+                        };
+                        let Some(Fit::Whole) = whole.fit(&buf) else {
+                            continue;
+                        };
+                        let fit = Fit::Whole;
+                        let line = hits.first_line.get_or_insert(token.line);
+                        *line = token.line.min(*line);
+                        let points = place.points(fit);
+                        if best.as_ref().is_none_or(|b| b.points < points) {
+                            *best = Some(Hit {
+                                points,
+                                place,
+                                fit,
+                                line: token.line,
+                                text: token.text.to_string(),
+                            });
+                        }
+                    }
+                }
+                if has_compound_phrase {
+                    comp_tokens.push((token, buf.clone()));
+                }
+            }
+            if has_compound_phrase {
+                match_phrases(
+                    &self.asked,
+                    true,
+                    &comp_tokens,
+                    place,
+                    &mut hits.best,
+                    &mut hits.first_line,
+                );
+            }
+        }
+
+        if has_words_or_pieces || has_word_phrase {
+            let mut word_tokens: Vec<(Word<'_>, Vec<char>)> = Vec::new();
+            for word in words(text, first_line) {
+                fold(word.text, &mut buf);
+                if has_words_or_pieces {
+                    for (idx, (_, kind)) in self.asked.iter().enumerate() {
+                        match kind {
+                            TermKind::Word(asked) => {
+                                let Some(fit) = asked.fit(&buf) else {
+                                    continue;
+                                };
+                                let line = hits.first_line.get_or_insert(word.line);
+                                *line = word.line.min(*line);
+                                let points = place.points(fit);
+                                if hits.best[idx].as_ref().is_none_or(|b| b.points < points) {
+                                    hits.best[idx] = Some(Hit {
+                                        points,
+                                        place,
+                                        fit,
+                                        line: word.line,
+                                        text: word.text.to_string(),
+                                    });
+                                }
+                            }
+                            TermKind::Compound { pieces, .. } => {
+                                for (piece_pat, piece_best) in
+                                    pieces.iter().zip(&mut hits.pieces[idx])
+                                {
+                                    let Some(fit) = piece_pat.fit(&buf) else {
+                                        continue;
+                                    };
+                                    let line = hits.piece_first_line.get_or_insert(word.line);
+                                    *line = word.line.min(*line);
+                                    let points = place.points(fit);
+                                    if piece_best.as_ref().is_none_or(|b| b.points < points) {
+                                        *piece_best = Some(Hit {
+                                            points,
+                                            place,
+                                            fit,
+                                            line: word.line,
+                                            text: word.text.to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                            TermKind::Phrase { .. } => {}
+                        }
+                    }
+                }
+                if has_word_phrase {
+                    word_tokens.push((word, buf.clone()));
+                }
+            }
+            if has_word_phrase {
+                match_phrases(
+                    &self.asked,
+                    false,
+                    &word_tokens,
+                    place,
+                    &mut hits.best,
+                    &mut hits.first_line,
+                );
             }
         }
     }
+}
+
+fn match_phrases(
+    asked: &[(String, TermKind)],
+    is_compound: bool,
+    doc_tokens: &[(Word<'_>, Vec<char>)],
+    place: Place,
+    best: &mut [Option<Hit>],
+    first_line: &mut Option<usize>,
+) {
+    let points = place.points(Fit::Whole);
+    for (idx, (_, kind)) in asked.iter().enumerate() {
+        let TermKind::Phrase {
+            has_compound,
+            tokens,
+        } = kind
+        else {
+            continue;
+        };
+        if *has_compound != is_compound || tokens.is_empty() || doc_tokens.len() < tokens.len() {
+            continue;
+        }
+        for window in doc_tokens.windows(tokens.len()) {
+            if window
+                .iter()
+                .zip(tokens)
+                .all(|((_, found), want)| same_letters(want, found))
+            {
+                let start_word = window[0].0;
+                let line = first_line.get_or_insert(start_word.line);
+                *line = start_word.line.min(*line);
+                if best[idx].as_ref().is_none_or(|b| b.points < points) {
+                    let matched = window
+                        .iter()
+                        .map(|(w, _)| w.text)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    best[idx] = Some(Hit {
+                        points,
+                        place,
+                        fit: Fit::Whole,
+                        line: start_word.line,
+                        text: matched,
+                    });
+                }
+                break;
+            }
+        }
+    }
+}
+
+fn find_phrase_in<'a>(
+    text: &'a str,
+    has_compound: bool,
+    tokens: &[Vec<char>],
+) -> Option<(usize, &'a str)> {
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut spanned: Vec<(usize, usize, Vec<char>)> = Vec::new();
+    if has_compound {
+        let mut iter = compounds(text, 1);
+        while let Some(tok) = iter.next() {
+            let end = text.len() - iter.rest.len();
+            spanned.push((end - tok.text.len(), end, letters(tok.text)));
+        }
+    } else {
+        let mut iter = words(text, 1);
+        while let Some(tok) = iter.next() {
+            let end = text.len() - iter.rest.len();
+            spanned.push((end - tok.text.len(), end, letters(tok.text)));
+        }
+    }
+    for window in spanned.windows(tokens.len()) {
+        if window
+            .iter()
+            .zip(tokens)
+            .all(|((_, _, found), want)| same_letters(want, found))
+        {
+            let start = window[0].0;
+            let end = window[window.len() - 1].1;
+            return Some((start, &text[start..end]));
+        }
+    }
+    None
 }
 
 /// The best place of one word in one document.
@@ -399,20 +776,76 @@ pub struct Hit {
 /// What one document has of a [`Question`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hits {
-    /// In the order of [`Question::words`].
+    /// Full hits, in the order of [`Question::words`].
     pub best: Vec<Option<Hit>>,
-    /// The first line in which a word fits.
+    /// Piece-level hits for compound terms; empty for plain words and phrases.
+    pieces: Vec<Vec<Option<Hit>>>,
+    /// The first line in which a full match fits.
     pub first_line: Option<usize>,
+    /// The first line in which a piece of a compound term fits.
+    pub piece_first_line: Option<usize>,
 }
 
 impl Hits {
-    /// How many of the words the document has.
-    pub fn found(&self) -> usize {
+    /// Whether compound term `idx` has at least one matching piece and no whole
+    /// match.
+    fn has_any_piece(&self, idx: usize) -> bool {
+        self.best[idx].is_none() && self.pieces[idx].iter().any(Option::is_some)
+    }
+
+    /// Whether compound term `idx` matched all of its pieces without a whole
+    /// match.
+    fn has_all_pieces(&self, idx: usize) -> bool {
+        self.best[idx].is_none()
+            && !self.pieces[idx].is_empty()
+            && self.pieces[idx].iter().all(Option::is_some)
+    }
+
+    /// How many compound terms matched all of their pieces without a whole
+    /// match.
+    fn all_pieces_found(&self) -> usize {
+        (0..self.best.len())
+            .filter(|&i| self.has_all_pieces(i))
+            .count()
+    }
+
+    /// Points contributed by term `idx` (full hit, or a reduced score for
+    /// piece-only compound matches).
+    fn term_points(&self, idx: usize) -> Option<u64> {
+        if let Some(hit) = &self.best[idx] {
+            return Some(hit.points);
+        }
+        if self.has_any_piece(idx) {
+            let total: u64 = self.pieces[idx].iter().flatten().map(|h| h.points).sum();
+            let denom = (self.pieces[idx].len() as u64).saturating_mul(2).max(2);
+            return Some((total / denom).max(1));
+        }
+        None
+    }
+
+    /// How many of the asked terms have a full match (excluding piece-only
+    /// compound matches).
+    pub fn full_found(&self) -> usize {
         self.best.iter().flatten().count()
     }
 
+    /// How many of the asked terms matched, including partial compound piece
+    /// matches.
+    pub fn found(&self) -> usize {
+        (0..self.best.len())
+            .filter(|&i| self.best[i].is_some() || self.has_any_piece(i))
+            .count()
+    }
+
+    /// True only when every asked term has a full match.
     pub fn has_all(&self) -> bool {
         self.best.iter().all(Option::is_some)
+    }
+
+    /// The earliest matching line, preferring full matches over piece-only
+    /// matches.
+    pub fn best_line(&self) -> Option<usize> {
+        self.first_line.or(self.piece_first_line)
     }
 }
 
@@ -420,15 +853,17 @@ impl Hits {
 /// gives their positions in `documents`.
 ///
 /// `documents` holds every document that was searched, those without a hit
-/// too: from it follows how rare a word is. Documents with all words come
-/// first, then the higher sum, then the smaller path.
+/// too: from it follows how rare a word is. Documents with all full matches
+/// come first, then full matches before piece-only matches, then all-piece
+/// compound matches before single-piece matches, then the higher sum, then the
+/// smaller path.
 pub fn rank<P: Ord>(documents: &[(P, Hits)]) -> Vec<usize> {
     let asked = documents.first().map_or(0, |(_, hits)| hits.best.len());
     let weights: Vec<u64> = (0..asked)
         .map(|word| {
             let with = documents
                 .iter()
-                .filter(|(_, hits)| hits.best[word].is_some())
+                .filter(|(_, hits)| hits.term_points(word).is_some())
                 .count();
             weight(documents.len(), with)
         })
@@ -438,11 +873,8 @@ pub fn rank<P: Ord>(documents: &[(P, Hits)]) -> Vec<usize> {
         .enumerate()
         .filter(|(_, (_, hits))| hits.found() > 0)
         .map(|(position, (_, hits))| {
-            let sum = hits
-                .best
-                .iter()
-                .zip(&weights)
-                .filter_map(|(hit, weight)| hit.as_ref().map(|hit| hit.points * weight))
+            let sum = (0..asked)
+                .filter_map(|i| hits.term_points(i).map(|pts| pts * weights[i]))
                 .sum();
             (position, sum)
         })
@@ -452,6 +884,8 @@ pub fn rank<P: Ord>(documents: &[(P, Hits)]) -> Vec<usize> {
         b_hits
             .has_all()
             .cmp(&a_hits.has_all())
+            .then((b_hits.full_found() > 0).cmp(&(a_hits.full_found() > 0)))
+            .then(b_hits.all_pieces_found().cmp(&a_hits.all_pieces_found()))
             .then(b_sum.cmp(&a_sum))
             .then_with(|| a_path.cmp(b_path))
     });

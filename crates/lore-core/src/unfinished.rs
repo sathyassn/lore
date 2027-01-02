@@ -5,14 +5,15 @@
 //! go on. So a record counts only if it says what Lore itself would write in
 //! this place, down to the call. Of any other nothing is repeated.
 
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::folder::{FileId, Folder, NotOpened};
+use crate::folder::{read_bounded, FileId, Folder, NotOpened, MAX_CONTROL_BYTES};
 use crate::layers::set;
+use crate::privacy::{conceal, mask_path_with_percent, strip_own_home, target_is_private, HIDDEN};
 use crate::report::{Check, Finding};
 
 /// The record of an unfinished run, beside `lore.yaml`.
@@ -121,17 +122,16 @@ pub fn mark_of(root: &Path) -> String {
 
 /// The text of the record in the folder `root`, if there is one.
 pub fn read_record(root: &Path) -> Result<Option<String>, Unclear> {
-    let not_understood = |_| Unclear::NotUnderstood;
-    let root = root.canonicalize().map_err(not_understood)?;
+    let root = root.canonicalize().map_err(|_| Unclear::NotUnderstood)?;
     let record = Folder::open(&root).and_then(|root| root.file(Path::new(UNFINISHED)));
-    let mut record = match record {
+    let record = match record {
         Ok(record) => record,
         Err(NotOpened::NoFile | NotOpened::Exchanged) => return Err(Unclear::NoFile),
         Err(NotOpened::Unreadable(e)) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(NotOpened::Unreadable(_)) => return Err(Unclear::NotUnderstood),
     };
-    let mut text = String::new();
-    record.read_to_string(&mut text).map_err(not_understood)?;
+    let bytes = read_bounded(&record, MAX_CONTROL_BYTES).map_err(|_| Unclear::NotUnderstood)?;
+    let text = String::from_utf8(bytes).map_err(|_| Unclear::NotUnderstood)?;
     Ok(Some(text))
 }
 
@@ -263,8 +263,8 @@ fn is_inside(path: &str) -> bool {
 }
 
 /// The call that finishes an init with the ready set `set` in the folder
-/// `root`. It names the whole path: from another folder it would otherwise make
-/// that one a collection.
+/// `root`. Always stores the plain path (independent of `HOME`); `~` is made
+/// only when a message displays the command via [`show_call`].
 pub fn call_of_init(root: &Path, set: &str) -> String {
     let root = root.canonicalize().unwrap_or(root.to_path_buf());
     let folder = in_quotes(&root.to_string_lossy());
@@ -304,18 +304,23 @@ fn is_file(path: &str) -> bool {
 
 /// The call that finishes a put or a replace. `names` are its arguments: the
 /// files, then the options, each with its value behind it, then the labels. A
-/// file of the collection has its path from there. For a call that is made
+/// file of the collection has its path from there (with `./` before a leading
+/// `~` so a shell never treats it as `HOME`). For a call that is made
 /// elsewhere, `folder` is the collection, and every file gets its whole path.
 pub fn call_of_filing(command: &str, names: &[String], folder: Option<&Path>) -> String {
     let folder = folder.map(|folder| folder.canonicalize().unwrap_or(folder.to_path_buf()));
     let files = files_of(names);
     let mut call = format!("lore {command}");
     for file in files {
-        let whole = folder.as_ref().map(|root| {
-            let file = root.join(file.strip_prefix("./").unwrap_or(file));
-            file.to_string_lossy().into_owned()
-        });
-        call += &format!(" {}", in_quotes(whole.as_ref().unwrap_or(file)));
+        let formatted = match &folder {
+            Some(root) => {
+                let file = root.join(file.strip_prefix("./").unwrap_or(file));
+                in_quotes(&file.to_string_lossy())
+            }
+            None if file.starts_with('~') => in_quotes(&format!("./{file}")),
+            None => in_quotes(file),
+        };
+        call += &format!(" {formatted}");
     }
     let mut is_value = false;
     for name in &names[files.len()..] {
@@ -335,11 +340,244 @@ pub fn call_of_filing(command: &str, names: &[String], folder: Option<&Path>) ->
 /// A name as a shell reads it.
 pub fn in_quotes(name: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
-    if name.chars().all(is_plain) && !name.starts_with('-') {
+    if !name.is_empty() && name.chars().all(is_plain) && !name.starts_with('-') {
         name.to_string()
     } else {
         format!("'{}'", name.replace('\'', r"'\''"))
     }
+}
+
+/// Masks any raw or percent-encoded private values (and home user names) in
+/// one value, regardless of whether it stands in a path, name, or label slot.
+fn mask_value(value: &str) -> (String, bool) {
+    let (mut masked, mut hidden) = mask_path_with_percent(value);
+    let concealed = conceal(&masked, &[]);
+    if concealed != masked {
+        hidden = true;
+        masked = concealed;
+    }
+    if target_is_private(&masked, &[]) {
+        hidden = true;
+        masked = HIDDEN.to_string();
+    }
+    (masked, hidden)
+}
+
+/// Masks one command argument using [`mask_value`]. For non-path `key=value`
+/// labels whose key holds no path separator, masks key and value separately
+/// before a whole-token check so `key=...` stays legible while nothing leaks.
+fn mask_argument(value: &str, in_path_pos: bool) -> (String, bool) {
+    if !in_path_pos {
+        if let Some((key, val)) = value.split_once('=') {
+            if !key.contains(['/', '\\']) {
+                let (mk, hk) = mask_value(key);
+                let (mv, hv) = mask_value(val);
+                let mut joined = format!("{mk}={mv}");
+                let mut hidden = hk || hv;
+                let concealed = conceal(&joined, &[]);
+                if concealed != joined {
+                    hidden = true;
+                    joined = concealed;
+                }
+                if target_is_private(&joined, &[]) {
+                    hidden = true;
+                    joined = HIDDEN.to_string();
+                }
+                return (joined, hidden);
+            }
+        }
+    }
+    mask_value(value)
+}
+
+/// Formats a native path for display in a copied shell command:
+/// - if `path` lies at or below the current user's `HOME`, writes `~` or
+///   `~/<quoted rest>` so the shell expands `~` (`~/'my notes'`, never
+///   `'~/my notes'`);
+/// - otherwise masks any private or percent-encoded segments and writes a
+///   path that literally starts with `~` as `'./~...'` in single quotes so
+///   only Lore's own `~` expands.
+///
+/// Returns `(formatted_token, had_hidden)`.
+fn format_shell_path(path: &Path) -> (String, bool) {
+    if let Some(rest) = strip_own_home(path) {
+        if rest.as_os_str().is_empty() {
+            return ("~".to_string(), false);
+        }
+        let rest_str = rest.to_string_lossy();
+        let (masked, hidden) = mask_value(&rest_str);
+        return (format!("~/{}", in_quotes(&masked)), hidden);
+    }
+    let raw = path.to_string_lossy();
+    let (masked, hidden) = mask_value(&raw);
+    let quoted = if masked.starts_with('~') {
+        in_quotes(&format!("./{masked}"))
+    } else {
+        in_quotes(&masked)
+    };
+    (quoted, hidden)
+}
+
+/// Formats a native path for a copied shell command, returning `(token, hidden)`.
+pub fn show_shell_path(path: &Path) -> (String, bool) {
+    format_shell_path(path)
+}
+
+/// Formats a native path for a copied shell command (single display helper).
+pub fn shell_native_path(path: &Path) -> String {
+    format_shell_path(path).0
+}
+
+/// Marks which tokens in a parsed Lore command occupy path-argument positions,
+/// using each command's argument grammar rather than token shape.
+fn path_positions(words: &[(&str, String)]) -> Vec<bool> {
+    let mut is_path = vec![false; words.len()];
+    if words.len() < 2 || words[0].1 != "lore" {
+        return is_path;
+    }
+    match words[1].1.as_str() {
+        "init" => {
+            // `lore init <folder> --set <set> --write`
+            let mut i = 2;
+            while i < words.len() {
+                let raw = words[i].0;
+                if raw == "--set" {
+                    i += 2;
+                    continue;
+                }
+                if raw.starts_with("--") {
+                    i += 1;
+                    continue;
+                }
+                is_path[i] = true;
+                i += 1;
+            }
+        }
+        "move" => {
+            // `lore move <old> <new> [--leave-broken] --write`
+            for (i, (raw, _)) in words.iter().enumerate().skip(2) {
+                if !raw.starts_with("--") {
+                    is_path[i] = true;
+                }
+            }
+        }
+        "put" | "replace" => {
+            // `lore put|replace <file>... [--type <t>] [--name <n>] [<k=v>...] [--folder <root>] --write`
+            let mut seen_option = false;
+            let mut i = 2;
+            while i < words.len() {
+                let raw = words[i].0;
+                if raw == "--folder" {
+                    seen_option = true;
+                    if i + 1 < words.len() {
+                        is_path[i + 1] = true;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if matches!(raw, "--type" | "--name") {
+                    seen_option = true;
+                    i += 2;
+                    continue;
+                }
+                if raw.starts_with("--") {
+                    seen_option = true;
+                    i += 1;
+                    continue;
+                }
+                if !seen_option {
+                    is_path[i] = true;
+                }
+                i += 1;
+            }
+        }
+        _ => {}
+    }
+    is_path
+}
+
+/// Formats a stored shell command for display in a message:
+/// - every argument (path, name, or label) goes through the same masking with
+///   percent decoding;
+/// - only path-position arguments apply own-home `~` expansion (`~/'my notes'`)
+///   and literal-leading-`~` quoting (`'./~...'`), leaving non-path values such
+///   as `--name '~draft'` untouched;
+/// - when any private value is masked in place, appends a sentence telling the
+///   user to put the hidden path in by hand.
+pub fn show_call(call: &str) -> String {
+    let words = split_shell_words(call);
+    let is_path = path_positions(&words);
+    let mut out = Vec::with_capacity(words.len());
+    let mut has_hidden = false;
+    for ((raw, value), in_path_pos) in words.into_iter().zip(is_path) {
+        if in_path_pos && strip_own_home(Path::new(&value)).is_some() {
+            let (formatted, hidden) = format_shell_path(Path::new(&value));
+            has_hidden |= hidden;
+            out.push(formatted);
+            continue;
+        }
+        let (masked, hidden) = mask_argument(&value, in_path_pos);
+        has_hidden |= hidden;
+        if in_path_pos && masked.starts_with('~') {
+            out.push(in_quotes(&format!("./{masked}")));
+        } else if hidden {
+            out.push(in_quotes(&masked));
+        } else {
+            out.push(raw.to_string());
+        }
+    }
+    let joined = out.join(" ");
+    if has_hidden {
+        format!("{joined}. Put the hidden path in by hand.")
+    } else {
+        joined
+    }
+}
+
+/// Splits a shell command line written by Lore into `(raw_token, unquoted)`
+/// pairs. Handles single quotes (`'...'` and `'\''`) and mixed unquoted/quoted
+/// parts such as `~/'my notes'`.
+fn split_shell_words(call: &str) -> Vec<(&str, String)> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut word_start: Option<usize> = None;
+    let mut in_single = false;
+    let mut chars = call.char_indices().peekable();
+    while let Some((idx, c)) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                current.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' => {
+                word_start.get_or_insert(idx);
+                in_single = true;
+            }
+            '\\' => {
+                word_start.get_or_insert(idx);
+                if let Some((_, next)) = chars.next() {
+                    current.push(next);
+                }
+            }
+            c if c.is_ascii_whitespace() => {
+                if let Some(start) = word_start.take() {
+                    words.push((&call[start..idx], std::mem::take(&mut current)));
+                }
+            }
+            _ => {
+                word_start.get_or_insert(idx);
+                current.push(c);
+            }
+        }
+    }
+    if let Some(start) = word_start {
+        words.push((&call[start..], current));
+    }
+    words
 }
 
 /// The fault that an unfinished run is, with the call that ends it.
@@ -358,8 +596,9 @@ pub fn finding(root: &Path) -> Option<Finding> {
         ("put" | "replace", names) => fault.say(" of ").say_path(files_of(names).join(", ")),
         _ => fault,
     };
-    // The call names files, so it is hidden with them.
-    Some(fault.say(". Run: ").say_path(run.call))
+    // The call names files: redacted under `--hide-paths`, shown with `~` for
+    // one's own home or masked in place otherwise.
+    Some(fault.say(". Run: ").say_call(run.call))
 }
 
 #[cfg(test)]
@@ -422,5 +661,119 @@ mod tests {
         }
         assert_eq!(parsed("household"), Err(Unclear::UnknownSet));
         assert_eq!(parsed("a set; b"), Err(Unclear::NotUnderstood));
+    }
+
+    #[test]
+    fn g22_show_call_quotes_tilde_for_shell_and_masks_other_home_in_place() {
+        if let Some(home) = std::env::home_dir().filter(|h| h.parent().is_some()) {
+            assert_eq!(shell_native_path(&home), "~");
+            assert_eq!(shell_native_path(&home.join("docs")), "~/docs");
+            assert_eq!(shell_native_path(&home.join("my notes")), "~/'my notes'");
+            assert_eq!(
+                shell_native_path(&home.join("my's notes")),
+                "~/'my'\\''s notes'"
+            );
+            assert!(!shell_native_path(&home.join("my notes")).starts_with("'~"));
+        }
+
+        // Another person's home folder masks only the user name, keeps the
+        // command, and adds the instruction to fill the path in by hand.
+        let other = "lore init '/home/otherperson99/my notes' --set personal-affairs --write";
+        let shown = show_call(other);
+        assert!(!shown.contains("otherperson99"), "{shown}");
+        assert_ne!(shown, "[hidden]");
+        assert_eq!(
+            shown,
+            "lore init '/home/[hidden]/my notes' --set personal-affairs --write. Put the hidden \
+             path in by hand."
+        );
+
+        // Plain relative commands stay untouched.
+        let rel = "lore move notes/a.md notes/b.md --write";
+        assert_eq!(show_call(rel), rel);
+    }
+
+    #[test]
+    fn g22_show_call_quotes_literal_tilde_and_masks_percent_encoded_names() {
+        // A document path that literally starts with `~` must never turn into
+        // an unquoted home-directory expansion in the copied command.
+        let tilde_doc = "lore move '~/a.md' notes/b.md --write";
+        assert_eq!(
+            show_call(tilde_doc),
+            "lore move './~/a.md' notes/b.md --write"
+        );
+        let bare_tilde = "lore move '~' notes/b.md --write";
+        assert_eq!(show_call(bare_tilde), "lore move './~' notes/b.md --write");
+
+        // Non-path arguments that begin with `~` (such as `--name '~draft'`
+        // or a label) must not be rewritten as `./~...`; only path-position
+        // arguments get `./`.
+        let put_name =
+            "lore put inbox/scan.pdf --type insurance --name '~draft' 'title=~note' --write";
+        assert_eq!(show_call(put_name), put_name);
+        let put_both = "lore put '~/scan.pdf' --type insurance --name '~draft' --write";
+        assert_eq!(
+            show_call(put_both),
+            "lore put './~/scan.pdf' --type insurance --name '~draft' --write"
+        );
+
+        // A percent-encoded private name must be decoded before checking and
+        // masked in place (never echoed).
+        let pct_email = "lore move notes/%6a%6f%40corp.test.md notes/b.md --write";
+        let shown_email = show_call(pct_email);
+        assert!(
+            !shown_email.contains("%6a") && !shown_email.contains("corp.test"),
+            "{shown_email}"
+        );
+        assert_eq!(
+            shown_email,
+            "lore move 'notes/[hidden].md' notes/b.md --write. Put the hidden path in by hand."
+        );
+
+        let pct_home = "lore move %2fhome%2fbob%2fa.md notes/b.md --write";
+        let shown_home = show_call(pct_home);
+        assert!(
+            !shown_home.contains("%2f") && !shown_home.contains("bob"),
+            "{shown_home}"
+        );
+        assert!(
+            shown_home.starts_with("lore move ")
+                && shown_home.ends_with(". Put the hidden path in by hand."),
+            "{shown_home}"
+        );
+
+        // A label value with a slash and a percent-encoded private name (or
+        // both a raw and an encoded private value, or a home path) must be
+        // masked too, independently of path-slot `~` handling.
+        for (label, expected_masked) in [
+            ("note=refs/%6a%6f%40corp.test", "'note=refs/[hidden]'"),
+            (
+                "note=a/jo@corp.test/%6a%6f%40corp.test",
+                "'note=a/[hidden]/[hidden]'",
+            ),
+            ("note=refs/%2fhome%2fbob%2fx", "'note=refs/[hidden]'"),
+            ("note=home/bob/x", "'note=home/[hidden]/x'"),
+        ] {
+            let call = format!(
+                "lore put inbox/scan.pdf --type insurance --name draft '{}' --write",
+                label
+            );
+            let shown = show_call(&call);
+            assert!(
+                !shown.contains("%6a")
+                    && !shown.contains("%2f")
+                    && !shown.contains("corp.test")
+                    && !shown.contains("bob"),
+                "label leaked private value ({label}): {shown}"
+            );
+            assert_eq!(
+                shown,
+                format!(
+                    "lore put inbox/scan.pdf --type insurance --name draft {expected_masked} \
+                     --write. Put the hidden path in by hand."
+                ),
+                "unexpected masking for {label}"
+            );
+        }
     }
 }

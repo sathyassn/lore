@@ -14,7 +14,7 @@ use crate::folder::cause;
 use crate::frontmatter::{FieldValue, Fields};
 use crate::markdown::{composed, slugify, slugify_with, Body, Link, LinkKind};
 use crate::privacy::is_markdown_path;
-use crate::report::{Check, Fact, Finding, Report, TreePath};
+use crate::report::{Check, Fact, Finding, Level, Report, TreePath};
 use crate::unfinished::UNFINISHED;
 use crate::{walk, InputError};
 
@@ -22,6 +22,9 @@ use crate::{walk, InputError};
 pub(crate) struct Between {
     /// Whether another document links to it.
     pub inbound: Vec<bool>,
+    /// Other documents that mention this document's path in inline code spans
+    /// (does not count as a link; named on orphan reports).
+    pub cited_in_code: Vec<BTreeSet<TreePath>>,
     /// The documents it links to. Empty unless an index is made.
     pub links_out: Vec<BTreeSet<TreePath>>,
     /// The documents that link to it. Empty unless an index is made.
@@ -47,6 +50,7 @@ pub(crate) fn check_links(
         candidate_paths,
     );
     let mut inbound = vec![false; docs.len()];
+    let mut cited_in_code: Vec<BTreeSet<TreePath>> = vec![BTreeSet::new(); docs.len()];
     let mut links_out: Vec<BTreeSet<TreePath>> = if collect_index {
         vec![BTreeSet::new(); docs.len()]
     } else {
@@ -98,6 +102,8 @@ pub(crate) fn check_links(
                     .say("]. Add a line that defines it, or write the address behind the text."),
             );
         }
+        let mut resolved_links: Vec<(&Link, Option<usize>)> = Vec::new();
+        let mut row_targets: HashMap<usize, HashSet<usize>> = HashMap::new();
         for link in body.links.iter().chain(&body.html_links) {
             let target_doc = match link.kind {
                 LinkKind::Markdown => {
@@ -138,6 +144,10 @@ pub(crate) fn check_links(
                             });
                             None
                         }
+                        Resolved::Backslash => {
+                            findings.push(link_finding("backslash-in-path", doc, link));
+                            None
+                        }
                         Resolved::Broken => {
                             let first = first_of_address(&link.target, &top_folders);
                             match (place, first) {
@@ -160,6 +170,11 @@ pub(crate) fn check_links(
                             None
                         }
                         Resolved::File { path, fragment } => {
+                            if split_address(link.target.trim()).0.contains('\\')
+                                || path.contains(&b'\\')
+                            {
+                                findings.push(link_backslash_hint(doc, link));
+                            }
                             let target = doc_index.get(path.as_slice()).copied();
                             if let (Some(t), Some(fragment)) = (target, fragment) {
                                 let rule = place
@@ -180,14 +195,29 @@ pub(crate) fn check_links(
                     let (name, heading) = wiki_parts(&link.target);
                     let target = if name.is_empty() {
                         Some(index)
+                    } else if is_drive_path(name) || is_unc_path(name) {
+                        findings.push(link_finding("link-escapes-root", doc, link));
+                        None
                     } else {
                         match names.find(name).as_slice() {
                             [] => {
-                                findings.push(unresolved(doc, link));
+                                if name.contains('\\') {
+                                    findings.push(link_finding("backslash-in-path", doc, link));
+                                } else {
+                                    findings.push(unresolved(doc, link));
+                                }
                                 None
                             }
-                            [one] => doc_index.get(one).copied(),
+                            [one] => {
+                                if name.contains('\\') || one.contains(&b'\\') {
+                                    findings.push(link_backslash_hint(doc, link));
+                                }
+                                doc_index.get(one).copied()
+                            }
                             many => {
+                                if name.contains('\\') {
+                                    findings.push(link_backslash_hint(doc, link));
+                                }
                                 findings.push(ambiguous(doc, link, many));
                                 None
                             }
@@ -211,17 +241,44 @@ pub(crate) fn check_links(
             };
             if let Some(t) = target_doc {
                 if t != index {
-                    inbound[t] = true;
-                    if !in_circle[t]
-                        && !successors[t].is_empty()
-                        && successors[t].iter().all(|next| next.doc != Some(index))
-                    {
-                        to_replaced[t] += 1;
+                    for &row in &link.link_table_rows {
+                        row_targets.entry(row).or_default().insert(t);
                     }
-                    if collect_index {
-                        links_out[index].insert(docs[t].path.clone());
-                        links_in[t].insert(doc.path.clone());
-                    }
+                }
+            }
+            resolved_links.push((link, target_doc));
+        }
+        for (link, target_doc) in resolved_links {
+            let Some(t) = target_doc else { continue };
+            if t == index {
+                continue;
+            }
+            inbound[t] = true;
+            let row_links_successor = !link.has_non_table_use
+                && !link.table_rows.is_empty()
+                && link.table_rows.iter().all(|row| {
+                    row_targets.get(row).is_some_and(|targets| {
+                        successors[t]
+                            .iter()
+                            .any(|next| next.doc.is_some_and(|s| targets.contains(&s)))
+                    })
+                });
+            if !in_circle[t]
+                && !successors[t].is_empty()
+                && successors[t].iter().all(|next| next.doc != Some(index))
+                && !row_links_successor
+            {
+                to_replaced[t] += 1;
+            }
+            if collect_index {
+                links_out[index].insert(docs[t].path.clone());
+                links_in[t].insert(doc.path.clone());
+            }
+        }
+        for span in &body.code_spans {
+            if let Some(t) = resolve_code_span(dir, span, doc_index) {
+                if t != index {
+                    cited_in_code[t].insert(doc.path.clone());
                 }
             }
         }
@@ -246,6 +303,7 @@ pub(crate) fn check_links(
     }
     Between {
         inbound,
+        cited_in_code,
         links_out,
         links_in,
         in_circle,
@@ -308,8 +366,46 @@ pub fn new_faults_in_labels(
     let old = faults(&[]);
     let mut all = faults(new);
     let is_same = |a: &Finding, b: &Finding| (&a.path, &a.message) == (&b.path, &b.message);
-    all.retain(|fault| is_new(&fault.path) && !old.iter().any(|old| is_same(old, fault)));
+    all.retain(|fault| {
+        fault.level == Level::Fault
+            && is_new(&fault.path)
+            && !old.iter().any(|old| is_same(old, fault))
+    });
     all
+}
+
+/// Resolves a Markdown path from an inline code span against `doc_index`,
+/// checking exact collection-relative paths first and then paths relative to
+/// the citing document's parent folder `dir`.
+fn resolve_code_span(dir: &[u8], span: &str, doc_index: &HashMap<&[u8], usize>) -> Option<usize> {
+    let trimmed = span.strip_prefix('/').unwrap_or(span);
+    if let Some(&target) = doc_index.get(trimmed.as_bytes()) {
+        return Some(target);
+    }
+    if span.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&[u8]> = if dir.is_empty() {
+        Vec::new()
+    } else {
+        dir.split(|&b| b == b'/')
+            .filter(|p| !p.is_empty())
+            .collect()
+    };
+    for part in span.as_bytes().split(|&b| b == b'/') {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(&b'/');
+    doc_index.get(joined.as_slice()).copied()
 }
 
 /// The folder of the repository that `root` lies in.
@@ -395,9 +491,18 @@ fn check_labels(
                 resolver.label(dir, native_dir, repository, path_text)
             };
             let path = match resolved {
-                Resolved::File { path, .. } => path,
+                Resolved::File { path, .. } => {
+                    if path_text.contains('\\') || path.contains(&b'\\') {
+                        findings.push(label_backslash_hint(doc, label, path_text, line));
+                    }
+                    path
+                }
                 Resolved::EscapesByLink => {
                     findings.push(label_outside(doc, label, path_text, line));
+                    continue;
+                }
+                Resolved::Backslash => {
+                    findings.push(label_backslash(doc, label, path_text, line));
                     continue;
                 }
                 // The check of labels reports a path that leaves as written.
@@ -561,12 +666,39 @@ fn link_finding(code: &'static str, doc: &Doc, link: &Link) -> Finding {
         "link-escapes-root" => {
             " leaves the collection, and its repository has no such file. Correct the address."
         }
+        "backslash-in-path" => " uses a backslash. Write paths with /.",
         "wikilink-unresolved" => " is the name of no page or file. Correct the name.",
         _ => " not found. Correct the address, or remove the link.",
     };
     finding(code, doc, link.line, &link.target)
         .say_path(&link.target)
         .say(message)
+}
+
+fn link_backslash_hint(doc: &Doc, link: &Link) -> Finding {
+    Finding::hint(Check::Links, "backslash-in-path", doc.path.clone())
+        .at(link.line)
+        .with(Fact::Target(link.target.clone()))
+        .say_path(&link.target)
+        .say(" holds a backslash and does not work on Windows.")
+}
+
+fn label_backslash(doc: &Doc, label: &str, path: &str, line: usize) -> Finding {
+    finding("backslash-in-path", doc, line, path)
+        .with(Fact::Field(label.to_string()))
+        .say(format!("{label} "))
+        .say_path(path)
+        .say(" uses a backslash. Write paths with /.")
+}
+
+fn label_backslash_hint(doc: &Doc, label: &str, path: &str, line: usize) -> Finding {
+    Finding::hint(Check::Links, "backslash-in-path", doc.path.clone())
+        .at(line)
+        .with(Fact::Field(label.to_string()))
+        .with(Fact::Target(path.to_string()))
+        .say(format!("{label} "))
+        .say_path(path)
+        .say(" holds a backslash and does not work on Windows.")
 }
 
 /// The finding for a `[[Name]]` that no file has. If an address in round
@@ -772,7 +904,7 @@ fn first_of_address(target: &str, top_folders: &HashSet<String>) -> Option<Strin
 }
 
 /// What a space becomes in the headings of a site with the setting `rule`.
-fn space_in(config: &Config, rule: Option<&Address>) -> char {
+pub(crate) fn space_in(config: &Config, rule: Option<&Address>) -> char {
     rule.and_then(|rule| rule.heading_space)
         .unwrap_or(config.heading_space)
 }
@@ -781,7 +913,7 @@ fn space_in(config: &Config, rule: Option<&Address>) -> char {
 /// each page and each sign for a space, with the number of headings that share
 /// a name.
 #[derive(Default)]
-struct HeadingNames {
+pub(crate) struct HeadingNames {
     of_page: HashMap<(usize, char), HashMap<String, usize>>,
 }
 
@@ -801,7 +933,13 @@ impl HeadingNames {
 
     /// Whether the page has the target `fragment`, written as in an address of
     /// a site that turns a space into `space`.
-    fn has_anchor(&mut self, page: usize, body: &Body, fragment: &str, space: char) -> bool {
+    pub(crate) fn has_anchor(
+        &mut self,
+        page: usize,
+        body: &Body,
+        fragment: &str,
+        space: char,
+    ) -> bool {
         let fragment = composed(fragment);
         if body.names.contains(&fragment) {
             return true;
@@ -820,7 +958,13 @@ impl HeadingNames {
 
     /// Whether the page has the heading `written`, in its own wording or in the
     /// form of an address.
-    fn has_heading(&mut self, page: usize, body: &Body, written: &str, space: char) -> bool {
+    pub(crate) fn has_heading(
+        &mut self,
+        page: usize,
+        body: &Body,
+        written: &str,
+        space: char,
+    ) -> bool {
         let slug = slugify(written);
         self.has_anchor(page, body, written, space)
             || body.anchors.contains(&slug)
@@ -969,6 +1113,8 @@ pub(crate) enum Resolved {
     Escapes,
     /// Inside as written, but a symbolic link on the way leads out.
     EscapesByLink,
+    /// Uses a backslash instead of `/`.
+    Backslash,
     Broken,
 }
 
@@ -1092,7 +1238,7 @@ impl Resolver<'_> {
         path_text: &str,
     ) -> Resolved {
         let first = self.label(dir, native_dir, repository, path_text);
-        if !matches!(first, Resolved::Broken) {
+        if !matches!(first, Resolved::Broken | Resolved::Backslash) {
             return first;
         }
         let Some((before, _)) = path_text.split_once('#') else {
@@ -1113,6 +1259,13 @@ impl Resolver<'_> {
         path_text: &str,
         fragment: Option<String>,
     ) -> Resolved {
+        if is_drive_path(path_text) || is_unc_path(path_text) {
+            return Resolved::Escapes;
+        }
+        #[cfg(windows)]
+        if path_text.contains('\\') {
+            return Resolved::Backslash;
+        }
         // A target that leaves the root as written is outside, wherever a
         // symbolic link might happen to lead.
         let absolute = path_text.starts_with('/');
@@ -1161,6 +1314,8 @@ impl Resolver<'_> {
                     path: written,
                     fragment,
                 }
+            } else if path_text.contains('\\') {
+                Resolved::Backslash
             } else {
                 Resolved::Broken
             };
@@ -1197,12 +1352,20 @@ impl Resolver<'_> {
             })
             .clone();
         match resolved {
-            None => Resolved::Broken,
+            None => {
+                if path_text.contains('\\') {
+                    Resolved::Backslash
+                } else {
+                    Resolved::Broken
+                }
+            }
             Some(real) => match real.strip_prefix(self.root) {
                 Ok(rel) => {
                     let path = tree_bytes(rel);
                     if self.known.contains(path.as_slice()) {
                         Resolved::File { path, fragment }
+                    } else if path_text.contains('\\') {
+                        Resolved::Backslash
                     } else {
                         Resolved::Broken
                     }
@@ -1294,7 +1457,7 @@ pub fn keep_named(
     let root = &fs::canonicalize(root).map_err(|e| {
         InputError(format!(
             "cannot open {}: {}",
-            root.display(),
+            crate::privacy::show_native_path(crate::Paths::Revealed, root),
             cause(e.kind())
         ))
     })?;
@@ -1309,7 +1472,7 @@ pub fn keep_named(
                 continue;
             }
             Err(e) => {
-                let shown = name.display();
+                let shown = crate::privacy::show_native_path(crate::Paths::Revealed, name);
                 return Err(InputError(format!(
                     "cannot open {shown}: {}",
                     cause(e.kind())
@@ -1594,9 +1757,19 @@ fn same_ignoring_case(a: &[u8], b: &[u8]) -> bool {
     }
 }
 
+/// Whether `path` begins with a Windows drive letter such as `C:` or `d:/`.
+pub(crate) fn is_drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+}
+
+/// Whether `path` begins with a Windows UNC share prefix (`\\server\...`).
+pub(crate) fn is_unc_path(path: &str) -> bool {
+    path.starts_with("\\\\")
+}
+
 pub(crate) fn has_scheme(target: &str) -> bool {
     let bytes = target.as_bytes();
-    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) {
+    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) || is_drive_path(target) {
         return false;
     }
     for &b in &bytes[1..] {
@@ -1731,5 +1904,53 @@ mod tests {
         }
         assert!(same_ignoring_case(b"A\xff.md", b"a\xff.md"));
         assert!(!same_ignoring_case(b"a\xfe.md", b"a\xff.md"));
+    }
+
+    #[test]
+    fn g36_and_g37_drive_letters_and_backslashes_are_not_web_schemes() {
+        for drive in [
+            "C:\\docs\\car.md",
+            "C:/docs/car.md",
+            "C:car.md",
+            "d:/notes/a.md",
+            "\\\\server\\share\\car.md",
+        ] {
+            assert!(!has_scheme(drive), "{drive}");
+        }
+        let mut resolver = Resolver {
+            root: Path::new("/collection"),
+            cache: HashMap::new(),
+            known: HashSet::from([
+                b"guides".as_slice(),
+                b"guides/other.md".as_slice(),
+                b"guides/a\\b.md".as_slice(),
+            ]),
+            outputs: HashSet::new(),
+            folders: HashSet::from([b"guides".as_slice()]),
+            symlinks: &[],
+        };
+        let native_dir = Path::new("/collection/guides");
+        let mut resolve = |raw| resolver.markdown(b"guides", native_dir, None, raw);
+        for outside in [
+            "C:\\docs\\car.md",
+            "C:/docs/car.md",
+            "C:car.md",
+            "\\\\server\\share\\car.md",
+        ] {
+            assert!(matches!(resolve(outside), Resolved::Escapes), "{outside}");
+        }
+        assert!(matches!(resolve("guides\\other.md"), Resolved::Backslash));
+        // On Unix a real file whose name contains a backslash stays reachable
+        // by its exact name and through `%5C`.
+        #[cfg(not(windows))]
+        for written in ["a\\b.md", "a%5Cb.md"] {
+            assert!(
+                matches!(
+                    resolve(written),
+                    Resolved::File { ref path, .. } if path == b"guides/a\\b.md"
+                ),
+                "{written}"
+            );
+        }
     }
 }

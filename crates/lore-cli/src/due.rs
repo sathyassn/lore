@@ -13,7 +13,7 @@ use crate::find::{asked_paths, open};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "due",
-    usage: DUE_USAGE,
+    usage: || DUE_USAGE.to_string(),
     run: |args| answer(parse_due_args(Args::new(args)), run_due),
 });
 
@@ -58,15 +58,18 @@ struct DueArgs {
 }
 
 fn wrong(message: impl Into<String>) -> ParseError {
-    ParseError {
-        message: message.into(),
-        usage: "Run `lore due --help` for the options.",
-    }
+    ParseError::with_usage(message, "Run `lore due --help` for the options.")
 }
 
 fn parse_due_args(mut iter: Args) -> Result<Parsed<DueArgs>, ParseError> {
     let paths = asked_paths(&iter);
-    let show = |text: &OsStr| show_text(paths, &text.to_string_lossy());
+    let show = |text: &OsStr| {
+        let raw = text.to_string_lossy();
+        match paths {
+            Paths::Redacted => show_text(paths, &raw),
+            Paths::Revealed => crate::args::show_arg(&raw),
+        }
+    };
     let mut args = DueArgs {
         within: Within::default(),
         all: false,
@@ -83,7 +86,7 @@ fn parse_due_args(mut iter: Args) -> Result<Parsed<DueArgs>, ParseError> {
             take_value(name, inline, &mut iter).map_err(wrong)
         };
         match flag {
-            Some("-h" | "--help") => return Ok(Parsed::Help(DUE_USAGE)),
+            Some("-h" | "--help") => return Ok(Parsed::Help(DUE_USAGE.to_string())),
             Some("--within") => {
                 let text = value("--within")?;
                 args.within = text.to_str().and_then(Within::parse).ok_or_else(|| {

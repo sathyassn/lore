@@ -13,13 +13,12 @@ use common::{doc, scratch, snapshot, write, AS_OF, CONFIG};
 /// so that Lore could start no other program. Gives the exit code, the lines on
 /// standard output and standard error.
 fn run(folder: &Path, args: &[&str]) -> (i32, Vec<String>, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check", "--as-of", AS_OF])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check", "--as-of", AS_OF])
         .args(args)
         .current_dir(folder)
-        .env("PATH", "")
-        .output()
-        .expect("lore runs");
+        .env("PATH", "");
+    let out = common::run_lore(&mut cmd);
     let text = String::from_utf8(out.stdout).expect("UTF-8");
     (
         out.status.code().expect("an exit code"),

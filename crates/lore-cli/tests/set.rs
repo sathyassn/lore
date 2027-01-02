@@ -679,32 +679,15 @@ fn records_of_codeflow_behind_a_link_are_not_written() {
 /// Runs `lore set` in `root`. `None` if it still waits after ten seconds.
 #[cfg(unix)]
 fn set_in_time(root: &Path, args: &[&str]) -> Option<(Option<i32>, String)> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .arg("set")
-        .args(args)
-        .current_dir(root)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("lore");
-    let started = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().expect("a status") {
-            let mut error = String::new();
-            let mut stderr = child.stderr.expect("the error output");
-            stderr.read_to_string(&mut error).expect("a text");
-            return Some((status.code(), error));
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            child.kill().expect("the end of lore");
-            child.wait().expect("the end of lore");
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    use std::process::Command;
+    use std::time::Duration;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.arg("set").args(args).current_dir(root);
+    let out = common::run_in_time(&mut cmd, Duration::from_secs(10))?;
+    Some((
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
 }
 
 #[cfg(unix)]
@@ -1054,4 +1037,60 @@ fn a_file_or_folder_that_cannot_be_written_stops_all_of_them() {
         assert!(output.stderr.contains(&expected), "{}", output.stderr);
         assert_eq!(text(&root, "insurance/car.md"), CAR);
     }
+}
+
+#[test]
+fn set_save_preview_masks_home_and_percent_paths_and_quotes_spaces() {
+    let top = common::outside("set-save-preview-mask");
+    let home_dir = top.join("Users/alex-home");
+    let root = home_dir.join("docs");
+    fs::create_dir_all(&root).unwrap();
+    write(&root, "lore.yaml", SETTINGS);
+    write(&root, "insurance/car.md", CAR);
+
+    let preview_space = home_dir.join("set preview.json");
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args([
+        "set",
+        "insurance/car.md",
+        "ends=2028-03-31",
+        "--save-preview",
+        preview_space.to_str().unwrap(),
+    ])
+    .current_dir(&root)
+    .env("HOME", &home_dir);
+    let out = common::run_lore(&mut cmd);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!stdout.contains("alex-home"), "{stdout}");
+    assert!(
+        stdout.ends_with(
+            "preview saved, no document written yet. To write exactly this, run the same call \
+             with --preview ~/'set preview.json' --write in place of --save-preview.\n"
+        ),
+        "{stdout}"
+    );
+
+    let preview_priv = home_dir.join("notes%20jules%40corp.test.json");
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args([
+        "set",
+        "insurance/car.md",
+        "ends=2028-03-31",
+        "--save-preview",
+        preview_priv.to_str().unwrap(),
+    ])
+    .current_dir(&root)
+    .env("HOME", &home_dir);
+    let out = common::run_lore(&mut cmd);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !stdout.contains("alex-home") && !stdout.contains("jules") && !stdout.contains("corp.test"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Put the hidden path in by hand.\n"),
+        "{stdout}"
+    );
 }

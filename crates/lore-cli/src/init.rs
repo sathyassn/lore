@@ -6,9 +6,13 @@ use std::path::{Path, PathBuf};
 
 use lore_core::config::OLD_CONFIG_FILE;
 use lore_core::folder::cause;
-use lore_core::unfinished::{breaks_a_line, call_of_init};
-use lore_core::{Config, CONFIG_FILE};
-use lore_edit::init::{self, hook, hook_line, is_codeflow, Content, Hook, Part, Set, SKILL_FILES};
+use lore_core::privacy::show_native_path;
+use lore_core::unfinished::{breaks_a_line, call_of_init, show_call};
+use lore_core::{Config, Paths, CONFIG_FILE};
+use lore_edit::init::{
+    self, folder_has_hidden, hook, hook_line_shown, is_codeflow, Content, Hook, Part, Set,
+    SKILL_FILES,
+};
 use lore_edit::record::Record;
 
 use crate::args::{answer, take_value, Args, ParseError, Parsed, PreviewArgs};
@@ -16,14 +20,15 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "init",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), run),
 });
 
 const USAGE: &str = "\
 usage: lore init [FOLDER] --set NAME [--save-preview FILE | --preview FILE]
                  [--write]
-       lore init [FOLDER] --moved [--write]
+       lore init [FOLDER] --moved [--set NAME] [--save-preview FILE | --preview FILE]
+                 [--write]
 
 Makes a folder (default: the current one) a collection. It writes lore.yaml from
 a ready set, the folders of its types, one line for AGENTS.md and a skill for
@@ -52,10 +57,7 @@ struct InitArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let (mut folder, mut set, mut moved, mut write) = (None, None, false, false);
     let mut preview = PreviewArgs::default();
     let mut iter = Args::new(args);
@@ -66,7 +68,7 @@ fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => write = true,
             (Some("--moved"), None) => moved = true,
             (Some("--set"), _) => {
@@ -74,7 +76,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
                 set = Some(value.to_string_lossy().into_owned());
             }
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ if folder.is_some() => return Err(failed("name one folder".to_string())),
@@ -92,13 +95,22 @@ fn parse(args: &[OsString]) -> Result<Parsed<InitArgs>, ParseError> {
 }
 
 fn run(args: InitArgs) -> Result<Outcome, String> {
-    let given = args.folder.display();
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::EditExisting,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
+    let given = show_native_path(Paths::Revealed, &args.folder);
     let root = args
         .folder
         .canonicalize()
         .map_err(|e| format!("cannot open {given}: {}", cause(e.kind())))?;
     if !root.is_dir() {
-        return Err(format!("{given} is not a folder."));
+        return Err(format!(
+            "{given} is not a folder. Pass a folder path to lore init."
+        ));
     }
     // The path becomes a part of AGENTS.md and of the printed commands.
     let what = match (root.to_str(), args.folder.to_str()) {
@@ -117,13 +129,10 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
     if leads_through_a_link(&args.folder) {
         out += &format!(
             "{given} leads through a symbolic link to {}.\n",
-            root.display()
+            show_native_path(Paths::Revealed, &root)
         );
     }
-    let shown = match root.file_name() {
-        Some(name) => format!("{}/", name.to_string_lossy()),
-        None => root.display().to_string(),
-    };
+    let shown = shown_folder(&root);
     let holds = |name: &str| root.join(name).symlink_metadata().is_ok();
     // The record of a stopped run comes before every other refusal.
     let stopped = if args.moved {
@@ -154,7 +163,9 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
         }
     };
     if fs::metadata(&root).is_ok_and(|meta| meta.permissions().readonly()) {
-        return Err(format!("{shown} is read-only. Nothing written."));
+        return Err(format!(
+            "{shown} is read-only. Nothing written. Make it writable, then run lore init again."
+        ));
     }
     let is_finishing = stopped.is_some();
     let saved = args.preview.open()?;
@@ -167,7 +178,7 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
             Some(record) => format!(
                 "This preview does not fit the rest of the unfinished init. Nothing written. \
                  Finish the init first, without --preview: {}",
-                record.call
+                show_call(&record.call)
             ),
         })?;
     }
@@ -181,9 +192,17 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
     if holds(OLD_CONFIG_FILE) {
         out += &format!("{OLD_CONFIG_FILE} is not read any more.\n");
     }
+    let hide_agents = folder_has_hidden(&root);
     for part in &setup.parts {
         out += &match (&part.kept, &part.content) {
             (Some(kept), _) => format!("{kept}\n"),
+            (None, Content::Line(_)) if part.is_agents() && hide_agents => {
+                format!(
+                    "{}: + (1 line for this collection; path hidden because it holds a private \
+                     name)\n",
+                    part.path
+                )
+            }
             (None, Content::Line(line)) => format!("{}: + {line}\n", part.path),
             (None, _) => format!("{} (new)\n", part.path),
         };
@@ -215,11 +234,31 @@ fn run(args: InitArgs) -> Result<Outcome, String> {
         let only = if is_codeflow(&root) { " only" } else { "" };
         out += &format!("Would write {what}{only}.\n");
     }
+    if set.name == "codeflow" {
+        out += "With the set codeflow, broken links and label faults are listed, not stopped \
+                (enforce: list); add enforce: block to lore.yaml to stop on them.\n";
+    }
     out += &what_to_do_next(&root, holds(OLD_CONFIG_FILE));
     if !args.write && (!is_finishing || args.preview.save.is_some()) {
         out += &args.preview.what_next();
     }
     Ok(Outcome::done(out, 0))
+}
+
+/// The last folder name of `root`, masked by the same helper as every other
+/// command (so `/home/<user>` or a private folder name prints `[hidden]/`).
+fn shown_folder(root: &Path) -> String {
+    let masked = show_native_path(Paths::Revealed, root);
+    match root.file_name() {
+        Some(_) => {
+            let last = masked
+                .rsplit(['/', '\\'])
+                .find(|part| !part.is_empty())
+                .unwrap_or(&masked);
+            format!("{last}/")
+        }
+        None => masked,
+    }
 }
 
 /// Whether any part of the path is a symbolic link. The person named it, so it
@@ -234,16 +273,23 @@ fn set_of(record: &Record, named: Option<&str>) -> Result<&'static Set, String> 
     let begun = record.names.first().map(String::as_str);
     let is_same = record.command == "init" && (named.is_none() || named == begun);
     let set = begun.and_then(init::set).filter(|_| is_same);
-    set.ok_or_else(|| format!("Finish the {} first: {}", record.command, record.call))
+    set.ok_or_else(|| {
+        format!(
+            "Finish the {} first: {}",
+            record.command,
+            show_call(&record.call)
+        )
+    })
 }
 
 fn named_set(name: Option<&str>) -> Result<&'static Set, String> {
     let sets = init::SETS.map(|set| set.name).join(", ");
     match name {
         None => Err(format!("No set is named. Add --set NAME. Sets: {sets}.")),
-        Some(name) => {
-            init::set(name).ok_or_else(|| format!("Set \"{name}\" is unknown. Sets: {sets}."))
-        }
+        Some(name) => init::set(name).ok_or_else(|| {
+            let shown = crate::args::show_arg(name);
+            format!("Set \"{shown}\" is unknown. Sets: {sets}. Run again with --set NAME.")
+        }),
     }
 }
 
@@ -255,10 +301,21 @@ fn refuse_inside(root: &Path) -> Result<(), String> {
     for folder in root.ancestors() {
         if folder != root && folder.join(CONFIG_FILE).is_file() {
             let top = folder.parent().unwrap_or(folder);
-            let inside = root.strip_prefix(top).unwrap_or(root).display();
-            let other = folder.strip_prefix(top).unwrap_or(folder).display();
+            let masked_root = show_native_path(Paths::Revealed, root);
+            let masked_folder = show_native_path(Paths::Revealed, folder);
+            let masked_top = show_native_path(Paths::Revealed, top);
+            let prefix = if masked_top.ends_with('/') {
+                masked_top
+            } else {
+                format!("{masked_top}/")
+            };
+            let inside = masked_root.strip_prefix(&prefix).unwrap_or(&masked_root);
+            let other = masked_folder
+                .strip_prefix(&prefix)
+                .unwrap_or(&masked_folder);
             return Err(format!(
-                "{inside} lies inside the collection {other}/. Nothing written."
+                "{inside} lies inside the collection {other}/. Nothing written. Run lore init in \
+                 a folder outside {other}/."
             ));
         }
         if home.as_deref() == Some(folder) {
@@ -309,7 +366,7 @@ fn what_to_do_next(root: &Path, has_old: bool) -> String {
     if is_codeflow(root) {
         return out;
     }
-    let line = hook_line(root);
+    let line = hook_line_shown(root);
     out += &match hook(root) {
         Hook::NoGit => "No Git here: nothing can block. The daily list comes from lore check and \
                         lore due.\n"
@@ -319,13 +376,25 @@ fn what_to_do_next(root: &Path, has_old: bool) -> String {
             "{file} calls lore check, but Git does not run it: it is not executable. Make it \
              executable, such as with chmod +x.\n"
         ),
-        Hook::Other => {
-            format!("pre-commit belongs to another tool. Add this line to it: {line}\n{STAGED}")
-        }
-        Hook::Missing(file) => format!(
-            "No Git hook checks a commit yet. If you want one, make {file} executable with these \
-             two lines:\n#!/bin/sh\n{line}\n{STAGED}"
-        ),
+        Hook::Other => match line {
+            Some(line) => {
+                format!("pre-commit belongs to another tool. Add this line to it: {line}\n{STAGED}")
+            }
+            None => format!(
+                "pre-commit belongs to another tool. The collection path holds a private name, so \
+                 no line to copy is printed here; add the lore check call by hand.\n{STAGED}"
+            ),
+        },
+        Hook::Missing(file) => match line {
+            Some(line) if !file.contains("[hidden]") => format!(
+                "No Git hook checks a commit yet. If you want one, make {file} executable with \
+                 these two lines:\n#!/bin/sh\n{line}\n{STAGED}"
+            ),
+            _ => format!(
+                "No Git hook checks a commit yet. A hook path holds a private name, so no line to \
+                 copy is printed here; configure {file} by hand.\n{STAGED}"
+            ),
+        },
     };
     out
 }
@@ -342,5 +411,13 @@ mod tests {
                 format!("lore init {shown} --set personal-affairs --write")
             );
         }
+    }
+
+    #[test]
+    fn g35_shown_folder_masks_home_and_private_names() {
+        assert_eq!(shown_folder(Path::new("/home/homeowner42")), "[hidden]/");
+        assert_eq!(shown_folder(Path::new("/Users/homeowner42")), "[hidden]/");
+        assert_eq!(shown_folder(Path::new("/tmp/jo@corp.test")), "[hidden]/");
+        assert_eq!(shown_folder(Path::new("/tmp/notes")), "notes/");
     }
 }

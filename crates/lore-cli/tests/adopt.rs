@@ -93,11 +93,9 @@ impl Project {
     }
 
     fn lore(&self, args: &[&str]) -> Run {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(args)
-            .current_dir(self.root())
-            .output()
-            .expect("lore runs");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args).current_dir(self.root());
+        let out = common::run_lore(&mut cmd);
         Run {
             code: out.status.code().expect("an exit code"),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -156,7 +154,9 @@ fn adopt_1_and_g1_the_first_run_only_shows_folder_by_folder() {
     );
     out.shows(&set_them_after());
     out.shows("Not yet labelled: 5. After this run: 5.");
-    let end = format!("Would add labels to 2 documents and write 0 notes.\n{PREVIEW}");
+    let end = format!(
+        "Would add labels to 2 documents, 2 still lack required labels (date, status).\n{PREVIEW}"
+    );
     assert!(out.stdout.ends_with(&end), "{}", out.stdout);
 }
 
@@ -915,9 +915,39 @@ fn a_collection_of_247_documents_stays_readable_and_quick() {
     let start = Instant::now();
     let out = project.write(&[]);
     let written = start.elapsed();
-    out.shows("Added labels to 185 documents and wrote 0 notes.");
+    out.shows("Labels added to 185 documents, 185 still lack required labels (date, status).");
     println!("247 documents: shown in {shown:?}, 185 written in {written:?}, {lines} lines");
     // Wide limits, as other programs share the computer.
     assert!(shown < Duration::from_secs(20), "{shown:?}");
     assert!(written < Duration::from_secs(120), "{written:?}");
+}
+
+#[test]
+fn adopt_5_summary_names_remaining_required_labels_and_codeflow_knows_plan() {
+    let root = common::scratch("adopt-codeflow-plan");
+    write(&root, "lore.yaml", "extends: codeflow\n");
+    write(
+        &root,
+        "docs/plan/release-plan.md",
+        "# Release plan\n\nGoals.\n",
+    );
+    let out = common::lore([
+        "adopt".as_ref(),
+        root.join("docs/plan/release-plan.md").as_os_str(),
+        "--write".as_ref(),
+    ]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    // `codeflow` knows `docs/plan/` beside `docs/plans/`, so it is sure without `--type`.
+    assert!(
+        out.stdout.contains("docs/plan/ 1 document -> plan (sure)"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(
+            "Labels added to 1 document, 1 still lacks required labels (date, progress)."
+        ),
+        "{}",
+        out.stdout
+    );
 }

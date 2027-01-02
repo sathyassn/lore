@@ -1,0 +1,7 @@
+extends: codeflow
+enforce: block
+checks:
+  style: list
+types:
+  guide:
+    max_age_days: 365

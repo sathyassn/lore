@@ -30,11 +30,9 @@ struct Run {
 }
 
 fn lore_in(folder: &Path, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .expect("lore runs");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args).current_dir(folder);
+    let out = common::run_lore(&mut cmd);
     Run {
         code: out.status.code().expect("an exit code"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -164,7 +162,11 @@ fn replace_5_a_document_cannot_replace_itself() {
         "insurance/car.md",
         "insurance/../insurance/car.md",
     ];
-    refused(&top, &args, "A document cannot replace itself.");
+    refused(
+        &top,
+        &args,
+        "A document cannot replace itself. Nothing written. Name another file as NEW.",
+    );
 }
 
 #[test]
@@ -280,7 +282,7 @@ fn replace_9_a_decision_names_the_id_of_its_successor() {
     assert!(out.stdout.contains(&line), "{}", out.stdout);
     let back = lore_in(&affairs, &["replace", new, old]);
     let cause = "lore: This replacement would create a cycle (ADR-0007-a.md -> ADR-0008-b.md). \
-                 Nothing written.\n";
+                 Nothing written. Check the successor labels, or name another document.\n";
     assert_eq!((back.code, &*back.stderr), (2, cause));
 }
 
@@ -407,12 +409,12 @@ fn replace_13_a_circle_is_refused() {
     let by = |name: &str| NEW.replace("\n---\n", &format!("\nreplaced_by: {name}\n---\n"));
     write(&top, "affairs/insurance/car-from-2028.md", by("car.md"));
     let cause = "This replacement would create a cycle (car-from-2028.md -> car.md). Nothing \
-                 written.";
+                 written. Check the successor labels, or name another document.";
     refused(&top, &BY_DOCUMENT, cause);
     write(&top, "affairs/insurance/car-from-2028.md", by("b.md"));
     write(&top, "affairs/insurance/b.md", by("car.md"));
     let cause = "This replacement would create a cycle (car-from-2028.md -> b.md -> car.md). \
-                 Nothing written.";
+                 Nothing written. Check the successor labels, or name another document.";
     refused(&top, &BY_DOCUMENT, cause);
 }
 
@@ -423,7 +425,7 @@ fn replace_13_a_circle_is_found_in_every_spelling() {
     let top = collection("replace-13-spelling");
     let by = |label: &str| NEW.replace("\n---\n", &format!("\nreplaced_by: {label}\n---\n"));
     let cause = "This replacement would create a cycle (car-from-2028.md -> car.md). Nothing \
-                 written.";
+                 written. Check the successor labels, or name another document.";
     for label in [
         "CAR.md",
         "./car.md",
@@ -448,7 +450,7 @@ fn replace_13_a_circle_names_the_folders_of_equal_names() {
     let by = |name: &str| NEW.replace("\n---\n", &format!("\nreplaced_by: {name}\n---\n"));
     write(&top, "affairs/contracts/car.md", by("../insurance/car.md"));
     let cause = "This replacement would create a cycle (contracts/car.md -> insurance/car.md). \
-                 Nothing written.";
+                 Nothing written. Check the successor labels, or name another document.";
     let call = ["replace", "insurance/car.md", "contracts/car.md"];
     refused(&top, &call, cause);
 }
@@ -605,4 +607,34 @@ fn g19_a_record_of_codeflow_is_not_replaced() {
         out.stderr
     );
     assert!(before == snapshot(&top));
+}
+
+#[test]
+fn replace_1_replaced_document_is_left_out_by_lore_find() {
+    let top = collection("replace-find-journey");
+    let affairs = top.join("affairs");
+    let out = lore_in(&affairs, &[&FILE_IT[..], &["--write"]].concat());
+    assert_eq!((out.code, &*out.stderr), (0, ""));
+    let found = lore_in(
+        &affairs,
+        &["find", "--type", "insurance", "--as-of", "2027-05-01"],
+    );
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        found.stdout.contains("insurance/car-from-2028.md"),
+        "{}",
+        found.stdout
+    );
+    assert!(
+        !found.stdout.contains("insurance/car.md"),
+        "replaced document must be left out:\n{}",
+        found.stdout
+    );
+    assert!(
+        found
+            .stdout
+            .contains("1 replaced document not shown. Show it with --all."),
+        "{}",
+        found.stdout
+    );
 }

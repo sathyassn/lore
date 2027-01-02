@@ -14,7 +14,7 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "new",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), new),
 });
 
@@ -47,10 +47,7 @@ struct NewArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<NewArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let as_text = |value: &OsString| {
         let text = value.to_str().map(str::to_string);
         text.ok_or_else(|| failed("an argument is not valid Unicode".to_string()))
@@ -66,7 +63,7 @@ fn parse(args: &[OsString]) -> Result<Parsed<NewArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => write = true,
             (Some("--date"), _) => {
                 let value = take_value("--date", inline, &mut iter).map_err(failed)?;
@@ -77,7 +74,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<NewArgs>, ParseError> {
                 name = Some(as_text(&value)?);
             }
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ => words.push(as_text(arg)?),
@@ -114,6 +112,13 @@ pub fn too_large(settings: &Config, text: &str) -> Option<(String, &'static str)
 }
 
 fn new(args: NewArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::NewDocument,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let (root, settings) = open_collection(Path::new("."), None).map_err(|e| e.to_string())?;
     refuse_unfinished(&root)?;
     let saved = args.preview.open()?;

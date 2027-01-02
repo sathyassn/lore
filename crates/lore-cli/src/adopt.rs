@@ -17,7 +17,7 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "adopt",
-    usage: USAGE,
+    usage: || USAGE.to_string(),
     run: |args| answer(parse(args), run),
 });
 
@@ -65,10 +65,7 @@ struct AdoptArgs {
 }
 
 fn parse(args: &[OsString]) -> Result<Parsed<AdoptArgs>, ParseError> {
-    let failed = |message: String| ParseError {
-        message,
-        usage: USAGE,
-    };
+    let failed = |message: String| ParseError::with_usage(message, USAGE);
     let mut parsed = AdoptArgs {
         paths: Vec::new(),
         doc_type: None,
@@ -84,7 +81,7 @@ fn parse(args: &[OsString]) -> Result<Parsed<AdoptArgs>, ParseError> {
             continue;
         }
         match (flag, inline) {
-            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE)),
+            (Some("-h" | "--help"), None) => return Ok(Parsed::Help(USAGE.to_string())),
             (Some("--write"), None) => parsed.write = true,
             (Some("--all"), None) => parsed.all = true,
             (Some("--type"), _) => {
@@ -96,7 +93,8 @@ fn parse(args: &[OsString]) -> Result<Parsed<AdoptArgs>, ParseError> {
                 }
             }
             _ if iter.is_option(arg) => {
-                let name = flag.unwrap_or("this option");
+                let name = flag.map(crate::args::show_arg);
+                let name = name.as_deref().unwrap_or("this option");
                 return Err(failed(format!("unknown option {name}")));
             }
             _ => parsed.paths.push(PathBuf::from(arg)),
@@ -112,6 +110,13 @@ fn parse(args: &[OsString]) -> Result<Parsed<AdoptArgs>, ParseError> {
 }
 
 fn run(args: AdoptArgs) -> Result<Outcome, String> {
+    if args.write || args.preview.save.is_some() {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::EditExisting,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let start = args.paths.first().cloned();
     let start = start.unwrap_or_else(|| PathBuf::from("."));
     let (root, settings) = open_collection(&start, None).map_err(|e| e.to_string())?;
@@ -155,10 +160,46 @@ fn run(args: AdoptArgs) -> Result<Outcome, String> {
         false => format!("Not yet labelled: {before}. After this run: {then}.\n"),
     };
     let documents = count(plan.labelled.len(), "document");
-    let notes = count(plan.new_notes().count(), "note");
+    let notes_count = plan.new_notes().count();
+    let notes = count(notes_count, "note");
+    let still_missing: Vec<&Gap> = plan
+        .labelled
+        .iter()
+        .map(|at| &plan.survey.gaps[*at])
+        .filter(|gap| !gap.missing.is_empty())
+        .collect();
+    let mut missing_names: Vec<&str> = Vec::new();
+    for gap in &still_missing {
+        for label in &gap.missing {
+            if !missing_names.contains(&label.as_str()) {
+                missing_names.push(label.as_str());
+            }
+        }
+    }
+    let lacking = still_missing.len();
+    let lack_verb = if lacking == 1 { "lacks" } else { "lack" };
+    let missing_list = missing_names.join(", ");
     out += &match (plan.is_empty(), args.write) {
         (true, _) => "Nothing to write.\n".to_string(),
+        (_, true) if lacking > 0 && notes_count == 0 => format!(
+            "Labels added to {documents}, {lacking} still {lack_verb} required labels \
+             ({missing_list}).\n"
+        ),
+        (_, true) if lacking > 0 => format!(
+            "Labels added to {documents} and wrote {notes}, {lacking} still {lack_verb} required \
+             labels ({missing_list}).\n"
+        ),
         (_, true) => format!("Added labels to {documents} and wrote {notes}.\n"),
+        (_, false) if lacking > 0 && notes_count == 0 => format!(
+            "Would add labels to {documents}, {lacking} still {lack_verb} required labels \
+             ({missing_list}).\n{}",
+            args.preview.what_next()
+        ),
+        (_, false) if lacking > 0 => format!(
+            "Would add labels to {documents} and write {notes}, {lacking} still {lack_verb} \
+             required labels ({missing_list}).\n{}",
+            args.preview.what_next()
+        ),
         (_, false) => format!(
             "Would add labels to {documents} and write {notes}.\n{}",
             args.preview.what_next()

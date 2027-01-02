@@ -1429,13 +1429,12 @@ fn without_a_collection_the_next_step_is_lore_init() {
     let home = scratch("find-no-collection").canonicalize().unwrap();
     write(&home, "notes/a.md", "# A\n");
     let run = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(["find", "a"])
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["find", "a"])
             .args(args)
             .current_dir(home.join("notes"))
-            .env("HOME", &home)
-            .output()
-            .unwrap();
+            .env("HOME", &home);
+        let out = common::run_lore(&mut cmd);
         assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0));
         String::from_utf8(out.stderr).unwrap()
     };
@@ -1680,7 +1679,7 @@ fn an_absolute_path_among_the_words_is_hidden_when_asked() {
     assert!(!json.to_string().contains("Users"), "{json}");
 
     let shown = lines(&root, &args);
-    let all = "1 of 1 document match \"pump Users example My Papers bill md\"";
+    let all = "1 of 1 document match \"pump Users example My Papers bill.md\"";
     assert!(shown[0].starts_with(all), "{shown:?}");
 
     // The first folder of a path may begin with a blank.
@@ -1756,4 +1755,187 @@ fn two_thousand_documents_in_under_two_seconds_and_the_same_bytes_twice() {
     assert_eq!(json["with_all_words"], json!(4));
     assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     assert!(before == snapshot(&root), "find changed a file");
+}
+
+#[test]
+fn find_2_compound_terms_match_whole_first_and_pieces_after() {
+    let guide = |title: &str, body: &str| {
+        format!("---\ntype: guide\ntitle: {title}\ndate: 2026-12-01\n---\n\n# {title}\n\n{body}")
+    };
+    let root = scratch("find-compound");
+    write(&root, "lore.yaml", SETTINGS);
+    write(
+        &root,
+        "guides/whole-versions.md",
+        guide("Release plan", "Ships 4.3.0, 4.4.0, and 4.5.0 together.\n"),
+    );
+    write(
+        &root,
+        "guides/one-version.md",
+        guide("Patch notes", "Only 4.3.0 is mentioned here.\n"),
+    );
+    write(
+        &root,
+        "guides/pieces-only.md",
+        guide("Numbers", "Step 4 has 3 items and 0 errors in 5 tries.\n"),
+    );
+    write(
+        &root,
+        "guides/noise.md",
+        guide("Single piece", "Just 0 items here.\n"),
+    );
+    write(
+        &root,
+        "guides/unrelated.md",
+        guide("Unrelated", "Nothing relevant here.\n"),
+    );
+    let out = find(&root, &["4.3.0", "4.4.0", "4.5.0"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let json: Value =
+        serde_json::from_str(&find(&root, &["4.3.0", "4.4.0", "4.5.0", "--format", "json"]).stdout)
+            .unwrap();
+    let paths: Vec<&str> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "guides/whole-versions.md",
+            "guides/one-version.md",
+            "guides/pieces-only.md",
+            "guides/noise.md",
+        ],
+        "{}",
+        out.stdout
+    );
+    assert_eq!(json["with_all_words"], json!(1), "{}", out.stdout);
+    assert!(
+        out.stdout
+            .contains("match \"4.3.0 4.4.0 4.5.0\" (1 with all words, 3 with some)"),
+        "{}",
+        out.stdout
+    );
+
+    // Hyphenated term `release-plz`: whole first, both pieces second, single piece third.
+    let hyph_root = scratch("find-compound-hyphen");
+    write(&hyph_root, "lore.yaml", SETTINGS);
+    write(
+        &hyph_root,
+        "guides/has-release-plz.md",
+        guide("Tooling", "We adopt release-plz for releases.\n"),
+    );
+    write(
+        &hyph_root,
+        "guides/has-pieces.md",
+        guide("Notes", "The release note says plz check.\n"),
+    );
+    write(
+        &hyph_root,
+        "guides/only-release.md",
+        guide("Release", "A release without the other word.\n"),
+    );
+    write(
+        &hyph_root,
+        "guides/unrelated.md",
+        guide("Unrelated", "Nothing relevant here.\n"),
+    );
+    let hyph = find(&hyph_root, &["release-plz", "--format", "json"]);
+    let hj: Value = serde_json::from_str(&hyph.stdout).unwrap();
+    let hpaths: Vec<&str> = hj["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        hpaths,
+        vec![
+            "guides/has-release-plz.md",
+            "guides/has-pieces.md",
+            "guides/only-release.md",
+        ]
+    );
+    assert_eq!(hj["with_all_words"], json!(1));
+}
+
+#[test]
+fn find_2_version_inside_longer_number_or_word_is_not_full_match() {
+    let guide = |title: &str, body: &str| {
+        format!("---\ntype: guide\ntitle: {title}\ndate: 2026-12-01\n---\n\n# {title}\n\n{body}")
+    };
+    let root = scratch("find-version-boundary");
+    write(&root, "lore.yaml", SETTINGS);
+    write(
+        &root,
+        "guides/longer-before.md",
+        guide("Release 14.3.0", "Notes for fourteen.\n"),
+    );
+    write(
+        &root,
+        "guides/longer-after.md",
+        guide("Build 4.3.01", "Notes for zero-one.\n"),
+    );
+    write(
+        &root,
+        "guides/letter-before.md",
+        guide("Notes v4.3.0", "Prefixed with letter v.\n"),
+    );
+    write(
+        &root,
+        "guides/exact-body.md",
+        guide("Changelog", "Shipped 4.3.0 today.\n"),
+    );
+    let out = find(&root, &["4.3.0", "--format", "json"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    let paths: Vec<&str> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths.first().copied(),
+        Some("guides/exact-body.md"),
+        "exact body match must rank ahead of 14.3.0/4.3.01/v4.3.0 titles: {paths:?}"
+    );
+    assert_eq!(json["with_all_words"], json!(1), "{}", out.stdout);
+}
+
+#[test]
+fn find_2_quoted_phrase_matches_exact_sequence() {
+    let guide = |title: &str, body: &str| {
+        format!("---\ntype: guide\ntitle: {title}\ndate: 2026-12-01\n---\n\n# {title}\n\n{body}")
+    };
+    let root = scratch("find-phrase");
+    write(&root, "lore.yaml", SETTINGS);
+    write(
+        &root,
+        "guides/exact.md",
+        guide("Exact", "We keep a clean checkout always.\n"),
+    );
+    write(
+        &root,
+        "guides/apart.md",
+        guide("Apart", "We keep a clean and tidy checkout always.\n"),
+    );
+    write(
+        &root,
+        "guides/reversed.md",
+        guide("Reversed", "A checkout that is clean.\n"),
+    );
+    let out = find(&root, &["\"clean checkout\"", "--format", "json"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    let paths: Vec<&str> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["guides/exact.md"]);
+    assert_eq!(json["with_all_words"], json!(1));
 }

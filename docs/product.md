@@ -32,7 +32,7 @@ decision still holds, which insurance ends soon or which links lead nowhere.
 
 <!-- The shape of what is in: major surfaces, platforms, integrations. -->
 
-This is the scope of release 0.1.0, planned for 6 January 2027. The table in
+This is the scope of release 0.1.0, released on 1 January 2027. The table in
 [Rules for every command](cases/every-command.md) says which commands are on main.
 
 - **One program, `lore`,** with twelve commands. They set up a folder, write, file and
@@ -42,13 +42,13 @@ This is the scope of release 0.1.0, planned for 6 January 2027. The table in
   carries its labels.
 - **One settings file for each folder of documents,** `lore.yaml`. It names the
   types of documents and the labels each type needs. Ready sets exist for a
-  technical project, a personal project and personal affairs; one for CodeFlow is
-  planned.
+  technical project, a personal project, personal affairs and a CodeFlow project.
 - **Changes only after a preview.** A command that changes documents first shows
-  what it would do. One exception: `index --output` and `--manifest` write their
-  generated files without a preview.
-- **Systems:** macOS and Linux. Windows is planned for 0.1.0 and comes later if it
-  is not proven by then.
+  what it would do. One exception: `lore index` writes its generated files
+  (`index.md` by default, or the paths given with `--output` and `--manifest`)
+  without a preview unless `--format` (without output paths) or `--check` is given.
+- **Systems:** macOS (Apple silicon) and Linux (x86-64) only for 0.1.0. Windows
+  waits for a Windows machine to try it on (`TSK-013`, after 0.1.0).
 
 ## Non-goals
 
@@ -64,5 +64,6 @@ This is the scope of release 0.1.0, planned for 6 January 2027. The table in
 - **Lore never writes the records of CodeFlow,** its specifications, epics and
   tasks. It only reads them.
 - **Lore has no undo command.** A command that changes documents shows the change
-  first, except `index --output` and `--manifest`, which write their generated
-  files at once. The user saves the earlier state, for example in Git.
+  first, except `lore index`, which writes its generated files at once unless
+  `--format` (without output paths) or `--check` is given. The user saves the
+  earlier state, for example in Git.

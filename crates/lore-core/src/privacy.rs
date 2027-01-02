@@ -17,14 +17,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
 use crate::config::{Config, CONFIG_FILE, DEFAULT_MAX_FILE_BYTES};
 use crate::documents::{Cause, Unread};
-use crate::folder::{cause, NotOpened};
+use crate::folder::{cause, read_bounded, NotOpened, ReadBounded};
 use crate::glob::{Glob, GlobError};
 use crate::index::is_symlink_path;
 use crate::report::{one_line, redact_bytes, Paths, TreePath};
@@ -86,6 +85,112 @@ impl Place {
             Place::FolderName => "folder-name",
         }
     }
+}
+
+/// Built-in non-account home path placeholder form shown in `lore privacy --help`.
+/// Real account names under `/home/` or `/Users/` are never exempted.
+pub const SAMPLE_HOME_PLACEHOLDERS: &[&str] = &["/home/<user>"];
+
+/// GitHub noreply email domain. Only full placeholders or `[bot]` addresses at
+/// this domain are exempted; real account addresses stay findings.
+pub const GITHUB_NOREPLY_DOMAIN: &str = "users.noreply.github.com";
+
+/// Built-in sample email domains that do not stop privacy checks.
+/// Subdomains of `example.*` also count as sample domains.
+pub const SAMPLE_EMAIL_DOMAINS: &[&str] = &[
+    "example.com",
+    "example.org",
+    "example.net",
+    "example.invalid",
+];
+
+/// Built-in documentation IP ranges (RFC 5737, RFC 3849) that do not stop
+/// privacy checks.
+pub const SAMPLE_DOC_IPS: &[&str] = &[
+    "192.0.2.0/24",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "2001:db8::/32",
+];
+
+/// Exact IANA/RFC private-range CIDR block definitions (RFC 1918 and RFC 6598)
+/// that name a standard block rather than a host or narrower subnet.
+pub const SAMPLE_SPEC_CIDRS: &[&str] = &[
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+];
+
+/// One description of the common sample values that do not stop privacy
+/// checks, built from the single lists above and shown by `lore privacy --help`.
+pub fn sample_values_help() -> String {
+    let homes = SAMPLE_HOME_PLACEHOLDERS.join(", ");
+    let domains = SAMPLE_EMAIL_DOMAINS.join(", ");
+    let ips = SAMPLE_DOC_IPS.join(", ");
+    let spec_cidrs = SAMPLE_SPEC_CIDRS.join(", ");
+    format!(
+        "Common sample values that do not stop:\n  \
+         home path placeholders: {homes} (non-account placeholders only)\n  \
+         email domains: {domains} (and subdomains of example.*)\n  \
+         GitHub noreply: full placeholders or [bot] addresses at {GITHUB_NOREPLY_DOMAIN}\n  \
+         documentation IP ranges: {ips}\n  \
+         RFC private-range block names: {spec_cidrs}"
+    )
+}
+
+fn is_sample_email_domain(domain: &str) -> bool {
+    SAMPLE_EMAIL_DOMAINS.iter().any(|sample| {
+        if domain == *sample {
+            return true;
+        }
+        sample.starts_with("example.")
+            && domain.len() > sample.len()
+            && domain.ends_with(sample)
+            && domain.as_bytes()[domain.len() - sample.len() - 1] == b'.'
+    })
+}
+
+/// Whether an address at `users.noreply.github.com` is a robot (`[bot]`
+/// directly before `@` with a name before it) or a full shell-variable
+/// placeholder (`$USER@users.noreply.github.com`). A `[bot]` further left
+/// exempts nothing.
+fn is_github_noreply_exempt(
+    line: &str,
+    last_end: usize,
+    start: usize,
+    at: usize,
+    domain: &str,
+) -> bool {
+    if domain != GITHUB_NOREPLY_DOMAIN {
+        return false;
+    }
+    let before_at = &line[last_end.min(at)..at];
+    if before_at.len() > 5
+        && before_at.as_bytes()[before_at.len() - 5..].eq_ignore_ascii_case(b"[bot]")
+        && before_at[..before_at.len() - 5]
+            .chars()
+            .next_back()
+            .is_some_and(is_email_local_char)
+    {
+        return true;
+    }
+    // Full shell-variable placeholder such as `$USER@users.noreply.github.com`
+    // (bracketed forms like `<id>+<login>@...` end in `>`/`}`/`]` and are
+    // already skipped by `email_start`).
+    let bound = last_end.min(start);
+    let Some(before_dollar) = line[bound..start].strip_suffix('$') else {
+        return false;
+    };
+    if before_dollar
+        .chars()
+        .next_back()
+        .is_some_and(is_email_local_char)
+    {
+        return false;
+    }
+    let var = &line[start..at];
+    !var.is_empty() && var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// One privacy finding in one file.
@@ -625,8 +730,9 @@ pub(crate) fn scan_with_files(
         .chain(extra.allow_paths.iter())
         .collect();
 
-    let is_excluded =
-        |path: &TreePath| config.is_some_and(|config| config.is_excluded(&path.display()));
+    let is_excluded = |path: &TreePath| {
+        config.is_some_and(|config| config.is_excluded_from_privacy(&path.display()))
+    };
 
     let tree = walk::walk(&root);
     let mut report = PrivacyReport {
@@ -712,18 +818,18 @@ fn read_text(
         NotOpened::Unreadable(e) => unreadable(e),
         NotOpened::NoFile | NotOpened::Exchanged => (Cause::File, CHANGED.to_string()),
     })?;
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() as u64 > max_bytes {
-        let settings = config.map_or(CONFIG_FILE, |config| &config.shown);
-        let settings = one_line(settings);
-        let reason = format!(
-            "larger than {max_bytes} bytes, not searched. Raise max_file_bytes in {settings}."
-        );
-        return Err((Cause::TooLarge, reason));
-    }
+    let bytes = read_bounded(&file, max_bytes).map_err(|e| match e {
+        ReadBounded::NotRegular => (Cause::File, CHANGED.to_string()),
+        ReadBounded::TooLarge { .. } => {
+            let settings = config.map_or(CONFIG_FILE, |config| &config.shown);
+            let settings = one_line(settings);
+            let reason = format!(
+                "larger than {max_bytes} bytes, not searched. Raise max_file_bytes in {settings}."
+            );
+            (Cause::TooLarge, reason)
+        }
+        ReadBounded::Io(e) => unreadable(e),
+    })?;
     String::from_utf8(bytes).map_err(|_| (Cause::NotUtf8, "not UTF-8, not searched.".to_string()))
 }
 
@@ -1154,6 +1260,12 @@ fn scan_private_ips(line: &str, words: Words) -> Vec<LineMatch> {
                     Some(&b'.') => !bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric),
                     Some(&c) => !c.is_ascii_alphanumeric() && c != b'_',
                 };
+                if words == Words::Apart {
+                    if let Some(extra) = is_rfc_spec_cidr(line, i, ip, end) {
+                        i = end + extra;
+                        continue;
+                    }
+                }
                 let classified = classify_private_ip(ip).filter(|_| right_ok);
                 if let Some((code, redacted)) = classified {
                     out.push(LineMatch {
@@ -1171,6 +1283,64 @@ fn scan_private_ips(line: &str, words: Words) -> Vec<LineMatch> {
         i += 1;
     }
     out
+}
+
+fn is_rfc_cidr_boundary_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | '\u{2018}'
+                | '\u{2019}'
+                | '\u{201C}'
+                | '\u{201D}'
+                | '`'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '<'
+                | '>'
+                | ','
+                | ';'
+                | ':'
+                | '|'
+        )
+}
+
+fn is_rfc_spec_cidr(line: &str, start: usize, ip: [u8; 4], end: usize) -> Option<usize> {
+    let prefix: &str = match ip {
+        [10, 0, 0, 0] => "/8",
+        [172, 16, 0, 0] => "/12",
+        [192, 168, 0, 0] => "/16",
+        [100, 64, 0, 0] => "/10",
+        _ => return None,
+    };
+    let rest = line.get(end..)?;
+    let after = rest.strip_prefix(prefix)?;
+    let left_ok = match line.get(..start)?.chars().next_back() {
+        None => true,
+        Some(c) => is_rfc_cidr_boundary_char(c),
+    };
+    if !left_ok {
+        return None;
+    }
+    let mut after_chars = after.chars();
+    let right_ok = match after_chars.next() {
+        None => true,
+        Some('.') => match after_chars.next() {
+            None => true,
+            Some(next) => {
+                next.is_whitespace()
+                    || matches!(
+                        next,
+                        '"' | '\'' | '\u{2019}' | '\u{201D}' | '`' | ')' | ']' | '>'
+                    )
+            }
+        },
+        Some(c) => is_rfc_cidr_boundary_char(c),
+    };
+    right_ok.then_some(prefix.len())
 }
 
 fn is_ip_left_neighbor(b: u8) -> bool {
@@ -1371,9 +1541,14 @@ fn scan_emails(line: &str, words: Words) -> Vec<LineMatch> {
         };
         let domain = line[at + 1..end].to_ascii_lowercase();
         // Skip Tailscale hosts (`ssh user@box.ts.net`, already reported as
-        // `network/tailscale-host`), retina asset filenames (`icon@2x.png`) and
-        // units of systemd (`user@1000.service`).
-        if domain.ends_with(".ts.net") || is_retina_asset(&domain) || is_systemd_unit(&domain) {
+        // `network/tailscale-host`), retina asset filenames (`icon@2x.png`),
+        // units of systemd (`user@1000.service`), and built-in sample domains.
+        if domain.ends_with(".ts.net")
+            || is_retina_asset(&domain)
+            || is_systemd_unit(&domain)
+            || is_sample_email_domain(&domain)
+            || is_github_noreply_exempt(line, last_end, start, at, &domain)
+        {
             continue;
         }
         match out.last_mut() {
@@ -1547,8 +1722,54 @@ fn longest_run(bytes: &[u8], pred: impl Fn(&u8) -> bool) -> usize {
     best
 }
 
-/// How an error names a path the user passed to `lore privacy`.
+/// If `path` lies at or below the current user's home folder, returns the
+/// relative path inside that home folder (empty when `path` is the home folder
+/// itself). Never matches `/`.
+pub(crate) fn strip_own_home(path: &Path) -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    let mut prefixes = Vec::with_capacity(2);
+    if home.parent().is_some() {
+        prefixes.push(home.clone());
+    }
+    if let Ok(canon) = home.canonicalize() {
+        if canon.parent().is_some() && !prefixes.contains(&canon) {
+            prefixes.push(canon);
+        }
+    }
+    for prefix in prefixes {
+        if let Ok(rest) = path.strip_prefix(&prefix) {
+            return Some(rest.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Masks any private segment or home user name in `path`, checking both the
+/// literal spelling and percent-decoded forms (up to 8 rounds, matching
+/// [`target_is_private`]). Returns `(masked, changed)`.
+pub(crate) fn mask_path_with_percent(path: &str) -> (String, bool) {
+    let masked = show_names(Paths::Revealed, &TreePath::from(path), &[], true);
+    let changed = masked != path;
+    (masked, changed)
+}
+
+/// How an error or message names a native path: the current user's home folder
+/// is written as `~` so no user name appears, while another person's home
+/// folder and any other private name stay hidden.
 pub fn show_native_path(paths: Paths, path: &Path) -> String {
+    if paths == Paths::Redacted {
+        return redact_bytes(path.as_os_str().as_encoded_bytes());
+    }
+    if let Some(rest) = strip_own_home(path) {
+        if rest.as_os_str().is_empty() {
+            return "~".to_string();
+        }
+        let shown = show_path(
+            paths,
+            &TreePath::from_bytes(rest.as_os_str().as_encoded_bytes().to_vec()),
+        );
+        return format!("~/{shown}");
+    }
     show_path(
         paths,
         &TreePath::from_bytes(path.as_os_str().as_encoded_bytes().to_vec()),
@@ -1585,7 +1806,12 @@ pub(crate) fn show_names(paths: Paths, path: &TreePath, off: &[String], homes: b
     let shown: Vec<String> = private_names(path)
         .into_iter()
         .map(|name| {
-            let is_private = name.found.iter().any(|found| is_on(found.code));
+            let stem = match name.shown.rfind('.') {
+                Some(dot) if name.is_markdown => &name.shown[..dot],
+                _ => name.shown.as_str(),
+            };
+            let is_private = name.found.iter().any(|found| is_on(found.code))
+                || (name.shown.contains('%') && target_is_private(stem, off));
             if !(is_private || hides_homes && name.is_home_user) {
                 name.shown
             } else if name.is_markdown {
@@ -1595,7 +1821,12 @@ pub(crate) fn show_names(paths: Paths, path: &TreePath, off: &[String], homes: b
             }
         })
         .collect();
-    shown.join("/")
+    let joined = shown.join("/");
+    if joined.contains('%') && target_is_private(&joined, off) {
+        HIDDEN.to_string()
+    } else {
+        joined
+    }
 }
 
 /// The kinds of a home path.
@@ -1774,16 +2005,16 @@ mod tests {
 
     #[test]
     fn an_entry_allows_only_the_whole_address() {
-        let text = "types: {doc: {}}\nprivacy: {allow_emails: [bob@example.com]}\n";
+        let text = "types: {doc: {}}\nprivacy: {allow_emails: [bob@corp.test]}\n";
         let settings = Config::parse(text).unwrap();
-        for path in ["bob@example.com.md", "bob@example.com_old.md"] {
+        for path in ["bob@corp.test.md", "bob@corp.test_old.md"] {
             assert_eq!(in_names(Some(&settings), path), [], "{path}");
         }
         for path in [
-            "alice_bob@example.com.md",
-            "o'bob@example.com.md",
-            "zo\u{eb}bob@example.com.md",
-            "bob@example.com.test.md",
+            "alice_bob@corp.test.md",
+            "o'bob@corp.test.md",
+            "zo\u{eb}bob@corp.test.md",
+            "bob@corp.test.org.md",
         ] {
             let found = in_names(Some(&settings), path);
             assert_eq!(found, [("email-address", Place::FileName)], "{path}");
@@ -1792,14 +2023,14 @@ mod tests {
 
     #[test]
     fn an_address_is_found_as_a_whole() {
-        let allowed = ["neil@example.com", "bob@example.com", "b@example.com"];
-        let long = format!("{}bob@example.com", "x".repeat(70));
+        let allowed = ["neil@corp.test", "bob@corp.test", "b@corp.test"];
+        let long = format!("{}bob@corp.test", "x".repeat(70));
         for (address, column) in [
-            ("o'neil@example.com", 5),
-            ("o#neil@example.com", 5),
-            ("zo\u{eb}bob@example.com", 5),
-            (".o'neil@example.com", 6),
-            ("a@corp.test@example.com", 5),
+            ("o'neil@corp.test", 5),
+            ("o#neil@corp.test", 5),
+            ("zo\u{eb}bob@corp.test", 5),
+            (".o'neil@corp.test", 6),
+            ("a@mail.test@corp.test", 5),
             (&long, 5),
         ] {
             let found = scan_single(&format!("ask {address}, please"), &allowed, &[]);
@@ -1811,24 +2042,24 @@ mod tests {
         }
         // Quotes and signs around an address are no part of it.
         for text in [
-            "'neil@example.com'",
-            "a='neil@example.com'",
-            "['neil@example.com','bob@example.com']",
-            "neil@example.com&bob@example.com",
-            "#bob@example.com",
-            "...bob@example.com",
-            "\u{1f600}bob@example.com",
-            "\u{2709}\u{fe0f}bob@example.com",
-            "\u{1f170}bob@example.com",
-            "\u{2460}bob@example.com",
-            "\u{2192}bob@example.com",
-            "\u{a9}bob@example.com",
+            "'neil@corp.test'",
+            "a='neil@corp.test'",
+            "['neil@corp.test','bob@corp.test']",
+            "neil@corp.test&bob@corp.test",
+            "#bob@corp.test",
+            "...bob@corp.test",
+            "\u{1f600}bob@corp.test",
+            "\u{2709}\u{fe0f}bob@corp.test",
+            "\u{1f170}bob@corp.test",
+            "\u{2460}bob@corp.test",
+            "\u{2192}bob@corp.test",
+            "\u{a9}bob@corp.test",
         ] {
             assert_eq!(scan_single(text, &allowed, &[]), [], "{text}");
         }
         // Letters of any script, with their marks, are.
         for before in ["zoe\u{308}", "\u{915}\u{94d}", "\u{6e2c}"] {
-            let found = scan_single(&format!("{before}bob@example.com"), &allowed, &[]);
+            let found = scan_single(&format!("{before}bob@corp.test"), &allowed, &[]);
             assert_eq!(found.len(), 1, "{before}");
             assert_eq!(found[0].column, Some(1), "{before}");
         }
@@ -2339,5 +2570,126 @@ Owner: ops@example.service.test
              stops   docs/secret.md:4: secret (aws-access-key), value hidden. Remove it, or \
              allow it under privacy in lore.yaml.\n"
         );
+    }
+
+    #[test]
+    fn detects_all_six_github_token_kinds() {
+        let tokens = [
+            (
+                "classic personal",
+                "ghp_",
+                "0123456789abcdefghij0123456789ABCDEF",
+            ),
+            (
+                "fine-grained personal",
+                "github_pat_",
+                "11AAAAAA00000000000000_bbbbbbbbbbbb",
+            ),
+            ("OAuth app", "gho_", "zyxwvutsrqponmlkjihg9876543210FEDCBA"),
+            (
+                "user of GitHub App",
+                "ghu_",
+                "abcde12345FGHIJ67890klmno12345PQRSTU",
+            ),
+            (
+                "installation of GitHub App",
+                "ghs_",
+                "12345abcde67890FGHIJ12345klmno67890P",
+            ),
+            ("refresh", "ghr_", "98765zyxwv43210utsrq98765ponml43210K"),
+        ];
+        for (label, prefix, body) in tokens {
+            let token = format!("{prefix}{body}");
+            let findings = scan_single(&format!("token: {token}\n"), &[], &[]);
+            assert_eq!(findings.len(), 1, "{label}");
+            assert_eq!(findings[0].category, PrivacyCategory::Secret, "{label}");
+            assert_eq!(findings[0].code, "github-token", "{label}");
+            let redacted = findings[0].redacted.as_deref().unwrap_or("");
+            assert_eq!(redacted, format!("{prefix}[REDACTED]"), "{label}");
+            assert!(!redacted.contains(body), "{label} leaked secret");
+        }
+    }
+
+    #[test]
+    fn github_noreply_bot_in_adjacent_table_cell_does_not_exempt_real_address() {
+        for (row, expected_masked) in [
+            ("[bot]jo@users.noreply.github.com", "[bot][hidden]"),
+            ("[bot] jo@users.noreply.github.com", "[bot] [hidden]"),
+            (
+                "|x[bot]@users.noreply.github.com|jo@users.noreply.github.com|",
+                "|x[bot]@users.noreply.github.com|[hidden]|",
+            ),
+            ("a[bot],jo@users.noreply.github.com", "a[bot],[hidden]"),
+        ] {
+            let findings = scan_single(&format!("{row}\n"), &[], &[]);
+            assert_eq!(findings.len(), 1, "{row}: {findings:?}");
+            assert_eq!(findings[0].category, PrivacyCategory::Email, "{row}");
+            assert_eq!(findings[0].code, "email-address", "{row}");
+            let masked = conceal(row, &[]);
+            assert_eq!(masked, expected_masked, "{row}");
+        }
+
+        for exempt in [
+            "12345+name[bot]@users.noreply.github.com",
+            "name[BOT]@users.noreply.github.com",
+            "$USER@users.noreply.github.com",
+        ] {
+            let findings = scan_single(&format!("{exempt}\n"), &[], &[]);
+            assert!(findings.is_empty(), "{exempt}: {findings:?}");
+            assert_eq!(conceal(exempt, &[]), exempt, "{exempt}");
+        }
+    }
+
+    #[test]
+    fn rfc_specification_cidr_blocks_are_exempt_while_hosts_and_subnets_still_stop() {
+        for spec_block in [
+            "10.0.0.0/8",
+            "RFC 1918 defines 10.0.0.0/8, 172.16.0.0/12, and 192.168.0.0/16.",
+            "RFC 6598 defines CGNAT `100.64.0.0/10`.",
+            "Ranges: \"10.0.0.0/8\" '172.16.0.0/12' (192.168.0.0/16) [100.64.0.0/10] <10.0.0.0/8>; 172.16.0.0/12: 192.168.0.0/16. Next",
+            "Typographic quotes: \u{201C}10.0.0.0/8\u{201D}, \u{2018}172.16.0.0/12\u{2019}, \u{201C}192.168.0.0/16.\u{201D} \u{2018}100.64.0.0/10.\u{2019}",
+            "|10.0.0.0/8|172.16.0.0/12|192.168.0.0/16|100.64.0.0/10|",
+        ] {
+            let findings = scan_single(spec_block, &[], &[]);
+            assert!(findings.is_empty(), "{spec_block}: {findings:?}");
+        }
+        // Bare network bases, narrower subnets, non-allowlisted neighbors
+        // before or after (including non-ASCII letters, hyphen, slash, equals,
+        // or a non-sentence dot), and host IPs must all remain findings.
+        for must_stop in [
+            "10.0.0.0",
+            "172.16.0.0",
+            "192.168.0.0",
+            "100.64.0.0",
+            "10.0.0.0/24",
+            "172.16.0.0/16",
+            "192.168.0.0/24",
+            "100.64.0.0/16",
+            "10.0.0.0/80",
+            "10.0.0.0/8prod",
+            "10.0.0.0/8_a",
+            "10.0.0.0/8-a",
+            "10.0.0.0/8/x",
+            "10.0.0.0/8ä",
+            "ä10.0.0.0/8",
+            "-10.0.0.0/8",
+            "/10.0.0.0/8",
+            "net=10.0.0.0/8",
+            "10.0.0.0/8=prod",
+            "10.0.0.0/8.com",
+            "10.0.0.0/8.0",
+            "-172.16.0.0/12",
+            "172.16.0.0/12ä",
+            "-192.168.0.0/16",
+            "100.64.0.0/10net",
+            "100.64.0.0/10ü",
+            "10.0.0.1",
+            "172.16.4.2",
+            "192.168.1.1",
+            "100.64.0.1",
+        ] {
+            let findings = scan_single(&format!("addr {must_stop}\n"), &[], &[]);
+            assert_eq!(findings.len(), 1, "{must_stop}: {findings:?}");
+        }
     }
 }

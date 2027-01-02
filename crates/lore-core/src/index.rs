@@ -17,9 +17,11 @@ use crate::config::Config;
 use crate::date::Date;
 use crate::documents::{analyze, Cause, Unread};
 use crate::files::Successor;
-use crate::folder::{cause, Folder, NotOpened};
+use crate::folder::{
+    cause, format_limit, read_bounded_into, Folder, NotOpened, ReadBounded, MAX_OUTPUT_BYTES,
+};
 use crate::links::file_name;
-use crate::privacy::{is_markdown_path, show_names};
+use crate::privacy::{is_markdown_path, show_names, show_native_path};
 use crate::report::{one_line, redact_bytes, Level, Paths, Report, TreePath};
 use crate::{is_special, InputError};
 
@@ -685,26 +687,26 @@ impl DriftReport {
 pub fn check_drift(targets: &[(ArtifactKind, PathBuf, String)]) -> Result<DriftReport, InputError> {
     let mut items = Vec::with_capacity(targets.len());
     for (kind, target, expected) in targets {
+        let shown = crate::privacy::show_native_path(Paths::Revealed, target);
         if is_symlink_path(target) {
-            return Err(InputError(format!(
-                "refusing symbolic link output {}",
-                target.display()
-            )));
+            return Err(InputError(format!("refusing symbolic link output {shown}")));
         }
         if is_special(target) {
-            return Err(InputError(format!(
-                "output {} is not a regular file",
-                target.display()
-            )));
+            return Err(InputError(format!("output {shown} is not a regular file")));
         }
         let status = match read_existing(target) {
             Ok(Existing::Nothing) => DriftStatus::Missing,
             Ok(Existing::Foreign { .. }) => DriftStatus::Foreign,
             Ok(Existing::Own(actual)) => status_of(*kind, &actual, expected),
+            Ok(Existing::TooLarge { limit }) => {
+                return Err(InputError(format!(
+                    "cannot read output {shown}: larger than {}. Nothing written.",
+                    format_limit(limit)
+                )));
+            }
             Err(e) => {
                 return Err(InputError(format!(
-                    "cannot read output {}: {}",
-                    target.display(),
+                    "cannot read output {shown}: {}",
                     cause(e.kind())
                 )));
             }
@@ -730,10 +732,16 @@ pub enum Existing {
     Foreign {
         by_hand: bool,
     },
+    /// An existing file whose beginning looks generated (or is empty) and that
+    /// exceeds the bounded output read limit.
+    TooLarge {
+        limit: u64,
+    },
 }
 
 /// Reads the regular file at `target`, and only the beginning of one that
-/// cannot be an index: such a file may be larger than the memory.
+/// cannot be an index: such a file may be larger than the memory. A file whose
+/// beginning looks generated is also bounded by [`MAX_OUTPUT_BYTES`].
 pub fn read_existing(target: &Path) -> std::io::Result<Existing> {
     let mut file = match open_output(target) {
         Ok(file) => file,
@@ -747,8 +755,12 @@ pub fn read_existing(target: &Path) -> std::io::Result<Existing> {
     if !content.is_empty() && !begins_as_generated(&content) {
         return Ok(Existing::Foreign { by_hand: false });
     }
-    file.read_to_end(&mut content)?;
-    Ok(existing_of(content))
+    match read_bounded_into(&file, &mut content, MAX_OUTPUT_BYTES) {
+        Ok(()) => Ok(existing_of(content)),
+        Err(ReadBounded::NotRegular) => Err(ErrorKind::InvalidInput.into()),
+        Err(ReadBounded::TooLarge { limit, .. }) => Ok(Existing::TooLarge { limit }),
+        Err(ReadBounded::Io(e)) => Err(e),
+    }
 }
 
 /// What the regular file with `content` is to `lore index`.
@@ -861,7 +873,7 @@ pub fn show_target(paths: Paths, target: &Path) -> String {
     match paths {
         Paths::Revealed => {
             let short = target.strip_prefix(".").unwrap_or(target);
-            short.display().to_string()
+            show_native_path(Paths::Revealed, short)
         }
         Paths::Redacted => redact_bytes(target.as_os_str().as_encoded_bytes()),
     }
@@ -1184,6 +1196,18 @@ mod tests {
         assert_eq!(shown, "out/index.md");
         let hidden = show_target(Paths::Redacted, Path::new("/out/index.md"));
         assert!(hidden.starts_with("path#"), "{hidden}");
+    }
+
+    #[test]
+    fn show_target_hides_home_user_name_when_paths_revealed() {
+        for raw in [
+            "/Users/loretestuser/notes/index.md",
+            "/home/loretestuser/notes/index.md",
+        ] {
+            let shown = show_target(Paths::Revealed, Path::new(raw));
+            assert!(!shown.contains("loretestuser"), "{raw} -> {shown}");
+            assert!(shown.contains("[hidden]"), "{raw} -> {shown}");
+        }
     }
 
     #[test]

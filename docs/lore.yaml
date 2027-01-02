@@ -17,11 +17,15 @@ without_labels:
   - decisions/template.md
   # A count made once, kept as it was written.
   - count-of-reports.md
+  # How release archives are built and checked.
+  - release.md
 
-privacy:
-  # The address block 100.64.0.0/10 is public (RFC 6598). capabilities.md names it.
-  # Any other private address stops.
-  allow_private_ips: ["100.64.0.0"]
+# Pages that need no link to them. The first two are Lore's defaults; the roadmap
+# is entered from README.md at the top of the repository, outside docs/.
+entry_points:
+  - README.md
+  - index.md
+  - plans/roadmap.md
 
 types:
   decision:

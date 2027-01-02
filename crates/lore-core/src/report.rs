@@ -11,7 +11,7 @@ use crate::date::Date;
 use crate::documents::Unread;
 use crate::layers::{Base, Layer, ADDED_AT_TOP, ADDED_IN_PRIVACY};
 use crate::privacy::{conceal, show_names, target_is_private, HIDDEN};
-use crate::unfinished::UNFINISHED_RUN;
+use crate::unfinished::{show_call, UNFINISHED_RUN};
 
 /// The report schema identifier.
 pub const SCHEMA: &str = "lore-report/v2";
@@ -148,6 +148,7 @@ impl Level {
 pub enum Part {
     Text(String),
     Path(String),
+    Call(String),
 }
 
 /// One problem in one file. Faults sort before hints.
@@ -198,6 +199,12 @@ impl Finding {
         self
     }
 
+    /// Adds a runnable Lore command to the message.
+    pub fn say_call(mut self, call: impl Into<String>) -> Finding {
+        self.message.push(Part::Call(call.into()));
+        self
+    }
+
     pub fn at(mut self, line: usize) -> Finding {
         self.line = Some(line);
         self
@@ -231,6 +238,10 @@ impl Finding {
         let shown = self.message.iter().map(|part| match part {
             Part::Text(text) => conceal(text, off),
             Part::Path(path) => paths.show(path, off),
+            Part::Call(call) => match paths {
+                Paths::Revealed => show_call(call),
+                Paths::Redacted => redact(call),
+            },
         });
         one_line(&shown.collect::<String>())
     }
@@ -403,7 +414,10 @@ impl Report {
         let mut settings = Map::new();
         settings.insert("extends".into(), layers.collect());
         for list in ADDED_AT_TOP {
-            settings.insert(list.into(), json!(entries(list)));
+            let values = entries(list);
+            if list != "exclude_checks" || !values.is_empty() {
+                settings.insert(list.into(), json!(values));
+            }
         }
         let privacy = ADDED_IN_PRIVACY.map(|list| (list.to_string(), json!(entries(list))));
         settings.insert("privacy".into(), privacy.into_iter().collect());

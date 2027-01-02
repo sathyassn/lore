@@ -16,6 +16,7 @@ lore-core = { path = "../lore-core" }
 lore-edit = { path = "../lore-edit" }
 
 [dev-dependencies]
+lore-edit = { path = "../lore-edit", features = ["test-stops"] }
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

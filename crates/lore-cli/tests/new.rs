@@ -43,11 +43,9 @@ fn collection(name: &str) -> Outside {
 }
 
 fn lore_in(folder: &Path, args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .expect("lore runs");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args).current_dir(folder);
+    let out = common::run_lore(&mut cmd);
     Run {
         code: out.status.code().expect("an exit code"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

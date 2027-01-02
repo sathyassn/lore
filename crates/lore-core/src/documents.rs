@@ -4,14 +4,13 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, SuccessorForm, Switch, TypeRule, CONFIG_FILE, OLD_CONFIG_FILE};
 use crate::date::Date;
 use crate::files::{self, Files, Follow, InInbox, Successor};
 use crate::find::{lost_successors, Lost};
-use crate::folder::{cause, NotOpened};
+use crate::folder::{cause, format_limit, read_bounded, NotOpened, ReadBounded};
 use crate::frontmatter::{self, Field, FieldValue, Fields, Malformed, Split};
 use crate::index::{self, IndexDoc};
 use crate::labels::{check_labels, check_names, check_type, has_value};
@@ -19,8 +18,8 @@ use crate::links::{
     check_links, file_name, ids_of, label_with_id, strip_extension, Between, Resolver,
 };
 use crate::markdown::{self, Body};
-use crate::privacy::{self, is_markdown_path, PrivacyOptions};
-use crate::report::{Check, Fact, Finding, Report, TreePath};
+use crate::privacy::{self, is_markdown_path, show_native_path, PrivacyOptions};
+use crate::report::{Check, Fact, Finding, Paths, Report, TreePath};
 use crate::style::{check_style, Styled};
 use crate::words::name_letters;
 use crate::{unfinished, walk, InputError};
@@ -154,19 +153,30 @@ impl Cause {
 /// settings file of earlier versions is an error. The search ends at the home
 /// folder, or at the top of the disk when `start` lies outside it.
 /// [`Config::load_from_collection`] reads the settings of the folder.
+/// Paths in errors hide home user names in the same way across all commands.
 pub fn find_collection(start: &Path) -> Result<PathBuf, InputError> {
-    find_collection_below(start, std::env::home_dir().as_deref())
+    find_collection_shown(start, Paths::Revealed)
+}
+
+/// [`find_collection`], formatting paths in errors according to `paths`.
+pub fn find_collection_shown(start: &Path, paths: Paths) -> Result<PathBuf, InputError> {
+    find_collection_below_shown(start, std::env::home_dir().as_deref(), paths)
 }
 
 /// [`find_collection`], with `home` as the home folder.
 pub fn find_collection_below(start: &Path, home: Option<&Path>) -> Result<PathBuf, InputError> {
-    let start = fs::canonicalize(start).map_err(|e| {
-        InputError(format!(
-            "cannot open {}: {}",
-            start.display(),
-            cause(e.kind())
-        ))
-    })?;
+    find_collection_below_shown(start, home, Paths::Revealed)
+}
+
+/// [`find_collection_below`], formatting paths in errors according to `paths`.
+pub fn find_collection_below_shown(
+    start: &Path,
+    home: Option<&Path>,
+    paths: Paths,
+) -> Result<PathBuf, InputError> {
+    let show = |path: &Path| show_native_path(paths, path);
+    let start = fs::canonicalize(start)
+        .map_err(|e| InputError(format!("cannot open {}: {}", show(start), cause(e.kind()))))?;
     let start = if start.is_dir() {
         start.as_path()
     } else {
@@ -178,7 +188,7 @@ pub fn find_collection_below(start: &Path, home: Option<&Path>) -> Result<PathBu
         if disk_of(folder) != disk {
             break;
         }
-        refuse_old_settings(folder, &folder.display().to_string())?;
+        refuse_old_settings(folder, &show(folder))?;
         if holds(folder, CONFIG_FILE) {
             return Ok(folder.to_path_buf());
         }
@@ -189,7 +199,7 @@ pub fn find_collection_below(start: &Path, home: Option<&Path>) -> Result<PathBu
     Err(InputError(format!(
         "no {CONFIG_FILE} in {} or a folder above it. Make this folder a collection with: lore \
          init",
-        start.display()
+        show(start)
     )))
 }
 
@@ -240,12 +250,15 @@ fn open(root: &Path) -> Result<PathBuf, InputError> {
     let root = fs::canonicalize(root).map_err(|e| {
         InputError(format!(
             "cannot open tree {}: {}",
-            root.display(),
+            privacy::show_native_path(Paths::Revealed, root),
             cause(e.kind())
         ))
     })?;
     if !root.is_dir() {
-        return Err(InputError(format!("{} is not a directory", root.display())));
+        return Err(InputError(format!(
+            "{} is not a directory",
+            privacy::show_native_path(Paths::Revealed, &root)
+        )));
     }
     Ok(root)
 }
@@ -444,6 +457,20 @@ impl Page {
     }
 }
 
+/// Reads the Markdown body of one walked file through the collection's guarded
+/// reader. Returns `None` if the file was exchanged, is unreadable, is not
+/// valid UTF-8, exceeds `max_file_bytes`, or is a generated index.
+pub(crate) fn read_body(
+    tree: &walk::Tree,
+    file: &walk::File,
+    settings: &Config,
+) -> Option<markdown::Body> {
+    read_page(tree, file, settings, false)
+        .ok()
+        .flatten()
+        .map(|page| page.body)
+}
+
 /// Reads one Markdown file, or nothing if it is an index that Lore wrote. A
 /// page that carries no labels is text from its first line, even if that is a
 /// dividing line. A file that was exchanged since the walk, for a link too, is
@@ -472,17 +499,17 @@ fn read_page(
         // The walk saw a regular file.
         NotOpened::NoFile | NotOpened::Exchanged => changed(),
     })?;
-    let mut bytes = Vec::new();
-    open.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() as u64 > max_bytes {
-        let reason = format!(
-            "larger than {}, not read. Raise max_file_bytes or exclude it.",
-            size(max_bytes)
-        );
-        return Err(Failure::new(Cause::TooLarge, None, reason));
-    }
+    let bytes = read_bounded(&open, max_bytes).map_err(|e| match e {
+        ReadBounded::NotRegular => changed(),
+        ReadBounded::TooLarge { limit, .. } => {
+            let reason = format!(
+                "larger than {}, not read. Raise max_file_bytes or exclude it.",
+                format_limit(limit)
+            );
+            Failure::new(Cause::TooLarge, None, reason)
+        }
+        ReadBounded::Io(e) => unreadable(e),
+    })?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
         let reason = "not UTF-8. Save it as UTF-8.";
         return Err(Failure::new(Cause::NotUtf8, None, reason));
@@ -566,18 +593,6 @@ fn broken_labels(text: &str, malformed: Option<Malformed>) -> Failure {
         ),
     };
     Failure::new(Cause::Labels, line, reason)
-}
-
-/// A number of bytes in the largest unit that needs no fraction.
-fn size(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * KIB;
-    match bytes {
-        0 => "0 bytes".to_string(),
-        _ if bytes.is_multiple_of(MIB) => format!("{} MiB", bytes / MIB),
-        _ if bytes.is_multiple_of(KIB) => format!("{} KiB", bytes / KIB),
-        _ => format!("{bytes} bytes"),
-    }
 }
 
 /// The name of the file at `path` without its ending.
@@ -781,6 +796,7 @@ pub(crate) fn analyze(
     };
     let Between {
         inbound,
+        cited_in_code,
         links_out,
         links_in,
         in_circle,
@@ -831,10 +847,19 @@ pub(crate) fn analyze(
             Switch::Stop => Finding::new,
         };
         let mut finding = new(Check::Orphans, "orphan", doc.path.clone())
-            .say(
-                "no other document links to this one. Link to it, or name it under entry_points \
-                 in lore.yaml.",
-            )
+            .say("no other document links to this one");
+        let mentions = &cited_in_code[index];
+        if let Some(first) = mentions.iter().next() {
+            finding = finding
+                .say(" (mentioned in code in ")
+                .say_path(first.display());
+            if mentions.len() > 1 {
+                finding = finding.say(format!(" and {} more", mentions.len() - 1));
+            }
+            finding = finding.say(")");
+        }
+        let mut finding = finding
+            .say(". Link to it, or name it under entry_points in lore.yaml.")
             .ruled_by(config.layer_of_check("orphans"));
         if let Some(name) = doc_type {
             finding = finding.with(Fact::DocType(name.to_string()));
@@ -1168,5 +1193,20 @@ mod tests {
         ];
         assert_eq!(named, wanted);
         assert_eq!(report.exit_code(), 2);
+    }
+
+    #[test]
+    fn open_masks_home_path_on_missing_tree() {
+        let err = open(Path::new("/Users/loretestuser/missing-tree")).unwrap_err();
+        assert!(
+            !err.0.contains("loretestuser"),
+            "documents::open leaked home user: {}",
+            err.0
+        );
+        assert!(
+            err.0.contains("/Users/[hidden]/missing-tree"),
+            "expected masked home path: {}",
+            err.0
+        );
     }
 }

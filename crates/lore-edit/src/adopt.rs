@@ -298,6 +298,7 @@ impl Plan {
                 next: shown(&stopped.next),
                 done: stopped.done.iter().map(shown).collect(),
                 left: stopped.left.iter().map(shown).collect(),
+                kept_aside: stopped.kept_aside,
             }
         })
     }
@@ -310,6 +311,7 @@ impl Plan {
     }
 
     fn write_with(&self, before: Before) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::EditExisting)?;
         // One note stands for all in its folder.
         let mut folders: BTreeMap<&str, &str> = BTreeMap::new();
         for note in self.new_notes() {
@@ -430,8 +432,10 @@ mod tests {
 
     impl Scratch {
         fn new() -> Scratch {
-            let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-            let name = format!("lore-adopt-{}-{time}", std::process::id());
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("lore-adopt-{}-{n}", std::process::id());
             let root = std::env::temp_dir().join(name);
             fs::create_dir(&root).unwrap(); // fails if the folder exists
             let scratch = Scratch(root.canonicalize().unwrap());

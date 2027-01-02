@@ -10,12 +10,15 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use lore_core::folder::{self, id_of};
+use lore_core::folder::{self, format_limit, id_of, read_bounded, ReadBounded, MAX_OUTPUT_BYTES};
 use lore_core::index::{resolve_location, show_target};
+use lore_core::privacy::show_native_path;
 use lore_core::{ArtifactKind, Paths};
+
+use crate::write::{check_write_support, Platform, WriteKind};
 
 pub const ONE_FILE: &str = "--output and --manifest must be different files";
 
@@ -303,6 +306,8 @@ pub fn write_outputs(
 /// error stands for a step that fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Moment {
+    /// Bytes are written into the temporary output file.
+    Write,
     /// A new output gets its name.
     Link,
     /// An existing output and its new content are exchanged.
@@ -332,6 +337,45 @@ fn write_outputs_with(
     check: Check,
     before: Before,
 ) -> Result<(), String> {
+    write_outputs_for(
+        Platform::current(),
+        outputs,
+        rendered,
+        existed,
+        check,
+        before,
+    )
+}
+
+fn write_outputs_for(
+    platform: Platform,
+    outputs: Outputs,
+    rendered: &[(ArtifactKind, PathBuf, String)],
+    existed: &[Option<FileId>],
+    check: Check,
+    before: Before,
+) -> Result<(), String> {
+    write_outputs_with_limit(
+        platform,
+        outputs,
+        rendered,
+        existed,
+        MAX_OUTPUT_BYTES,
+        check,
+        before,
+    )
+}
+
+fn write_outputs_with_limit(
+    platform: Platform,
+    outputs: Outputs,
+    rendered: &[(ArtifactKind, PathBuf, String)],
+    existed: &[Option<FileId>],
+    limit: u64,
+    check: Check,
+    before: Before,
+) -> Result<(), String> {
+    check_write_support(platform, WriteKind::IndexOutput).map_err(|stopped| stopped.message())?;
     let mode = outputs.1;
     let is_same = outputs.0.len() == rendered.len()
         && outputs
@@ -342,6 +386,15 @@ fn write_outputs_with(
     if !is_same {
         return Err("the outputs are not the ones that were opened".to_string());
     }
+    for (_, path, content) in rendered {
+        if content.len() as u64 > limit {
+            return Err(format!(
+                "cannot write output {}: larger than {}. Nothing written.",
+                show_path(mode, path),
+                format_limit(limit)
+            ));
+        }
+    }
     // Every folder is there before anything is written.
     let mut places = Vec::with_capacity(rendered.len());
     for start in outputs.0 {
@@ -350,7 +403,7 @@ fn write_outputs_with(
     // Every output is complete before the first one is put in place.
     let mut complete = Vec::with_capacity(rendered.len());
     for (place, (_, _, content)) in places.iter().zip(rendered) {
-        complete.push(Unplaced::write(place, content)?);
+        complete.push(Unplaced::write(place, content, before)?);
     }
     for (n, output) in complete.iter().enumerate() {
         let (kind, _, _) = &rendered[n];
@@ -467,6 +520,8 @@ impl Place {
         let failed = |e: io::Error| cannot_write(self.mode, &self.path, &e);
         let (name, file) = free_name(|name| self.folder.create(name, false)).map_err(failed)?;
         let permissions = file.metadata().map(|meta| meta.permissions());
+        #[cfg(not(unix))]
+        drop(file);
         let _ = self.folder.unlink(&name);
         permissions.map_err(failed)
     }
@@ -486,13 +541,20 @@ fn read_at(
         Some(false) => return Err(not_a_regular_file(mode, path)),
         Some(true) => {}
     }
-    let mut file = folder.open_file(name, false).map_err(&failed)?;
+    let file = folder.open_file(name, false).map_err(&failed)?;
     let meta = file.metadata().map_err(&failed)?;
     if !meta.is_file() {
         return Err(not_a_regular_file(mode, path));
     }
-    let mut content = Vec::new();
-    file.read_to_end(&mut content).map_err(&failed)?;
+    let content = read_bounded(&file, MAX_OUTPUT_BYTES).map_err(|e| match e {
+        ReadBounded::NotRegular => not_a_regular_file(mode, path),
+        ReadBounded::TooLarge { limit, .. } => format!(
+            "cannot read output {}: larger than {}. Nothing written.",
+            show_path(mode, path),
+            format_limit(limit)
+        ),
+        ReadBounded::Io(e) => failed(e),
+    })?;
     Ok(Some((id_of(&meta), content)))
 }
 
@@ -500,7 +562,7 @@ fn read_at(
 /// its owner may read it until it takes the permissions of its place.
 /// Dropping it removes that name, unless another file has it by now.
 struct Unplaced<'a> {
-    file: fs::File,
+    file: std::cell::RefCell<Option<fs::File>>,
     name: OsString,
     id: FileId,
     place: &'a Place,
@@ -511,23 +573,35 @@ struct Unplaced<'a> {
 }
 
 impl<'a> Unplaced<'a> {
-    fn write(place: &'a Place, content: &str) -> Result<Unplaced<'a>, String> {
+    fn write(place: &'a Place, content: &str, before: Before) -> Result<Unplaced<'a>, String> {
         let failed = |e: io::Error| cannot_write(place.mode, &place.path, &e);
         let (name, file) = free_name(|name| place.folder.create(name, true)).map_err(failed)?;
         let id = file.metadata().ok().and_then(|meta| id_of(&meta));
+        // Put the drop guard in place before the first write so any write or
+        // flush failure removes the temporary file.
         let output = Unplaced {
-            file,
+            file: std::cell::RefCell::new(Some(file)),
             name,
             id,
             place,
             written: content.as_bytes().to_vec(),
             is_kept: std::cell::Cell::new(false),
         };
-        (&output.file)
-            .write_all(content.as_bytes())
-            .map_err(failed)?;
-        output.file.sync_all().map_err(failed)?;
+        before(Moment::Write, &place.path).map_err(failed)?;
+        {
+            let guard = output.file.borrow();
+            let mut file = guard
+                .as_ref()
+                .ok_or_else(|| failed(ErrorKind::Other.into()))?;
+            file.write_all(content.as_bytes()).map_err(failed)?;
+            file.sync_all().map_err(failed)?;
+        }
         Ok(output)
+    }
+
+    #[cfg(not(unix))]
+    fn close(&self) {
+        self.file.borrow_mut().take();
     }
 
     /// The identity of the file that has the name of this one now.
@@ -543,6 +617,8 @@ impl<'a> Unplaced<'a> {
         let place = self.place;
         let given = place.ordinary_permissions();
         given.and_then(|p| self.set_permissions(p))?;
+        #[cfg(not(unix))]
+        self.close();
         let linked = before(Moment::Link, &place.path)
             .and_then(|()| place.folder.link(&self.name, &place.name));
         match linked {
@@ -621,16 +697,29 @@ impl<'a> Unplaced<'a> {
         if old.3.is_some() {
             return Err(has_access_list(mode, path));
         }
-        if kept_of(&self.file).map_err(failed)?.3.is_some() {
-            return Err(given_access_list(mode, path));
-        }
-        let _ = same_group(&self.file, old.2);
-        let now = kept_of(&self.file).map_err(failed)?;
-        if (now.1, now.2) != (old.1, old.2) {
-            return Err(not_kept(mode, path));
+        {
+            let guard = self.file.borrow();
+            let file = guard
+                .as_ref()
+                .ok_or_else(|| failed(ErrorKind::Other.into()))?;
+            if kept_of(file).map_err(failed)?.3.is_some() {
+                return Err(given_access_list(mode, path));
+            }
+            let _ = same_group(file, old.2);
+            let now = kept_of(file).map_err(failed)?;
+            if (now.1, now.2) != (old.1, old.2) {
+                return Err(not_kept(mode, path));
+            }
         }
         self.set_permissions(permissions)?;
-        if kept_of(&self.file).map_err(failed)? != old {
+        let matches_old = {
+            let guard = self.file.borrow();
+            let file = guard
+                .as_ref()
+                .ok_or_else(|| failed(ErrorKind::Other.into()))?;
+            kept_of(file).map_err(failed)? == old
+        };
+        if !matches_old {
             #[cfg(unix)]
             let _ = self.set_permissions(private());
             return Err(not_kept(mode, path));
@@ -647,14 +736,18 @@ impl<'a> Unplaced<'a> {
                 _ => cannot_write(mode, path, &e),
             })?;
         let holds = |name: &OsStr, content: &[u8]| {
+            // Never read more than `MAX_OUTPUT_BYTES` (plus one probe byte)
+            // during rollback comparison; if comparison is impossible, return
+            // `false` so both files stay preserved on disk.
+            if content.len() as u64 > MAX_OUTPUT_BYTES {
+                return false;
+            }
             place
                 .folder
                 .open_file(name, false)
-                .and_then(|mut file| {
-                    let mut now = Vec::new();
-                    file.read_to_end(&mut now).map(|_| now)
-                })
-                .is_ok_and(|now| now == content)
+                .ok()
+                .and_then(|file| read_bounded(&file, content.len() as u64).ok())
+                .is_some_and(|now| now == content)
         };
         // Rights, owner, group or access list given after the check count as
         // a change too: the old file goes back.
@@ -701,13 +794,19 @@ impl<'a> Unplaced<'a> {
     }
 
     fn set_permissions(&self, permissions: fs::Permissions) -> Result<(), String> {
-        let given = self.file.set_permissions(permissions);
+        let guard = self.file.borrow();
+        let file = guard.as_ref().ok_or_else(|| {
+            cannot_write(self.place.mode, &self.place.path, &ErrorKind::Other.into())
+        })?;
+        let given = file.set_permissions(permissions);
         given.map_err(|e| cannot_write(self.place.mode, &self.place.path, &e))
     }
 }
 
 impl Drop for Unplaced<'_> {
     fn drop(&mut self) {
+        #[cfg(not(unix))]
+        self.close();
         if !self.is_kept.get() && self.id_at(&self.name) == self.id {
             let _ = self.place.folder.unlink(&self.name);
         }
@@ -920,7 +1019,10 @@ impl Held {
             .open(path)
     }
 
-    fn create(&self, name: &OsStr, _is_private: bool) -> io::Result<fs::File> {
+    fn create(&self, name: &OsStr, is_private: bool) -> io::Result<fs::File> {
+        if is_private {
+            return Err(ErrorKind::Unsupported.into());
+        }
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true).open(self.0.join(name))
     }
@@ -944,7 +1046,7 @@ impl Held {
 
 fn show_path(mode: Paths, path: &Path) -> String {
     match mode {
-        Paths::Revealed => path.display().to_string(),
+        Paths::Revealed => show_native_path(Paths::Revealed, path),
         Paths::Redacted => show_target(Paths::Redacted, path),
     }
 }
@@ -1078,8 +1180,10 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-            let name = format!("lore-{name}-{}-{time}", std::process::id());
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("lore-{name}-{}-{n}", std::process::id());
             let folder = std::env::temp_dir().join(name);
             fs::create_dir(&folder).unwrap(); // fails if the folder exists
             Scratch(folder.canonicalize().unwrap())
@@ -1121,13 +1225,16 @@ mod tests {
         Outputs::open(&projects, &paths, Paths::Revealed).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_new_output_is_refused_on_a_disk_that_cannot_link() {
         let scratch = Scratch::new("cannot-link");
         let place = scratch.0.join("index.md");
         let cannot_link = |moment, _: &Path| match moment {
             Moment::Link => Err(ErrorKind::Unsupported.into()),
-            Moment::Exchange | Moment::Look | Moment::TakeBack | Moment::Remove => Ok(()),
+            Moment::Write | Moment::Exchange | Moment::Look | Moment::TakeBack | Moment::Remove => {
+                Ok(())
+            }
             Moment::Project | Moment::Keep => Ok(()),
         };
         let rendered = [output(ArtifactKind::Markdown, &place)];
@@ -1316,6 +1423,7 @@ mod tests {
     /// The way back removes the new output only if it holds what Lore wrote.
     /// Here a program saves into the old output before the exchange, and once
     /// more into the new one while it has the name: both saves stay.
+    #[cfg(unix)]
     #[test]
     fn the_way_back_keeps_a_save_made_into_the_new_output() {
         let scratch = Scratch::new("outputs-way-back");
@@ -1324,9 +1432,12 @@ mod tests {
         let saved = |moment, _: &Path| match moment {
             Moment::Exchange => fs::write(&index, "first save\n"),
             Moment::Look => fs::write(&index, "second save\n"),
-            Moment::Link | Moment::TakeBack | Moment::Remove | Moment::Project | Moment::Keep => {
-                Ok(())
-            }
+            Moment::Write
+            | Moment::Link
+            | Moment::TakeBack
+            | Moment::Remove
+            | Moment::Project
+            | Moment::Keep => Ok(()),
         };
         let rendered = [output(ArtifactKind::Markdown, &index)];
         let existed = [Some(file_id(&index))];
@@ -1345,6 +1456,7 @@ mod tests {
     /// Two outputs that the disk takes for one file: the name goes again, but
     /// not a text that a program saved into the file meanwhile. It stays,
     /// and the message names it.
+    #[cfg(unix)]
     #[test]
     fn a_save_into_an_output_that_is_both_outputs_stays() {
         let scratch = Scratch::new("outputs-one-file-saved");
@@ -1360,7 +1472,10 @@ mod tests {
         let result = write_outputs_with(opened(&rendered), &rendered, &[None, None], &any, &saved);
         let error = result.unwrap_err();
         assert!(error.starts_with(ONE_FILE), "{error}");
-        assert!(error.contains(&index.display().to_string()), "{error}");
+        assert!(
+            error.contains(&show_path(Paths::Revealed, &index)),
+            "{error}"
+        );
         assert_eq!(fs::read_to_string(&index).unwrap(), "saved meanwhile\n");
         assert_eq!(scratch.names(""), ["index.md"]);
     }
@@ -1368,6 +1483,7 @@ mod tests {
     /// A program that saves at the place between the comparison and the
     /// removal, as editors do with a new file and a rename, keeps its text:
     /// what goes is the output that was compared, under a name of its own.
+    #[cfg(unix)]
     #[test]
     fn a_save_between_the_comparison_and_the_removal_stays() {
         let scratch = Scratch::new("outputs-one-file-removal");
@@ -1474,5 +1590,150 @@ mod tests {
         write_outputs_with(outputs, &rendered, &[None], &any, &|_, _| Ok(())).unwrap();
         assert_eq!(scratch.names("elsewhere"), Vec::<String>::new());
         assert_eq!(scratch.names("project/out"), ["index.md"]);
+    }
+
+    /// If writing into the temporary output fails before it is placed, the
+    /// drop guard removes the temporary file so nothing is left behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_into_the_temporary_output_leaves_no_file() {
+        let scratch = Scratch::new("outputs-write-guard");
+        let place = scratch.0.join("index.md");
+        let rendered = [output(ArtifactKind::Markdown, &place)];
+        let fail_write = |moment, _: &Path| match moment {
+            Moment::Write => Err(ErrorKind::StorageFull.into()),
+            _ => Ok(()),
+        };
+        let result = write_outputs_with(opened(&rendered), &rendered, &[None], &any, &fail_write);
+        assert!(result.is_err());
+        assert_eq!(
+            scratch.names(""),
+            Vec::<String>::new(),
+            "temporary file leaked on write error"
+        );
+    }
+
+    fn tree_snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        fn collect(
+            base: &Path,
+            dir: &Path,
+            out: &mut std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>,
+        ) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                if path.is_dir() {
+                    out.insert(rel, None);
+                    collect(base, &path, out);
+                } else {
+                    out.insert(rel, Some(fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        collect(root, root, &mut out);
+        out
+    }
+
+    #[test]
+    fn windows_index_output_is_refused_before_any_folder_or_file_is_made() {
+        let scratch = Scratch::new("outputs-windows-refusal");
+        let existing = scratch.0.join("existing.md");
+        fs::write(&existing, "<!-- generated -->\n").unwrap();
+        let nested_new = scratch.0.join("missing/index.md");
+        let before = tree_snapshot(&scratch.0);
+
+        let new_rendered = [output(ArtifactKind::Markdown, &nested_new)];
+        let err = write_outputs_for(
+            Platform::Windows,
+            opened(&new_rendered),
+            &new_rendered,
+            &[None],
+            &any,
+            &|_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("not supported on Windows in Lore 0.1.0"),
+            "{err}"
+        );
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let old_rendered = [output(ArtifactKind::Markdown, &existing)];
+        let err = write_outputs_for(
+            Platform::Windows,
+            opened(&old_rendered),
+            &old_rendered,
+            &[Some(file_id(&existing))],
+            &any,
+            &|_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("not supported on Windows in Lore 0.1.0"),
+            "{err}"
+        );
+        assert_eq!(before, tree_snapshot(&scratch.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_write_outputs_refuses_new_and_existing_outputs() {
+        let scratch = Scratch::new("outputs-windows-live");
+        let nested_new = scratch.0.join("missing/index.md");
+        let before = tree_snapshot(&scratch.0);
+        let rendered = [output(ArtifactKind::Markdown, &nested_new)];
+        let err = write_outputs(opened(&rendered), &rendered, &[None], &any).unwrap_err();
+        assert!(
+            err.contains("not supported on Windows in Lore 0.1.0"),
+            "{err}"
+        );
+        assert_eq!(before, tree_snapshot(&scratch.0));
+    }
+
+    #[test]
+    fn writer_messages_hide_home_user_name_in_output_path() {
+        for raw in [
+            "/Users/loretestuser/out/index.md",
+            "/home/loretestuser/out/index.md",
+        ] {
+            let path = Path::new(raw);
+            let shown = show_path(Paths::Revealed, path);
+            assert!(!shown.contains("loretestuser"), "{raw} -> {shown}");
+            assert!(shown.contains("[hidden]"), "{raw} -> {shown}");
+            let msg = not_a_regular_file(Paths::Revealed, path);
+            assert!(!msg.contains("loretestuser"), "{raw} -> {msg}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_oversized_rendered_output_keeps_the_old_one_and_makes_no_folder_or_temp() {
+        let scratch = Scratch::new("outputs-oversized-rendered");
+        let existing = scratch.0.join("index.md");
+        fs::write(&existing, "old good index\n").unwrap();
+        let nested = scratch.0.join("missing/sub/manifest.json");
+        let rendered = [
+            (
+                ArtifactKind::Markdown,
+                existing.clone(),
+                "0123456789abcdef0123456789abcdef".to_string(),
+            ),
+            (ArtifactKind::Manifest, nested.clone(), "small".to_string()),
+        ];
+        let err = write_outputs_with_limit(
+            Platform::current(),
+            opened(&rendered),
+            &rendered,
+            &[Some(file_id(&existing)), None],
+            16,
+            &any,
+            &|_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "old good index\n");
+        assert!(!scratch.0.join("missing").exists());
+        assert_eq!(scratch.names(""), ["index.md"]);
     }
 }

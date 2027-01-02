@@ -474,6 +474,21 @@ fn wikilinks_resolve_by_stem_path_and_extension() {
 }
 
 #[test]
+fn svg_image_naming_a_pdf_without_a_note_still_reports_without_note() {
+    let root = scratch("svg-image-pdf-without-note");
+    write(&root, "lore.yaml", CONFIG);
+    write(
+        &root,
+        "README.md",
+        doc("# Home\n\n<svg><image href=\"scan.pdf\"/></svg>\n"),
+    );
+    write(&root, "scan.pdf", "%PDF-1.4\n");
+    let (code, found) = revealed(&root);
+    assert_eq!(code, 0);
+    assert_eq!(found, pairs(&[("scan.pdf", "files/without-note")]));
+}
+
+#[test]
 fn a_check_writes_nothing() {
     let root = scratch("read-only");
     write(&root, "lore.yaml", CONFIG);

@@ -5,8 +5,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
 use common::{doc, scratch, write, AS_OF, CONFIG};
 
@@ -29,22 +28,11 @@ fn collection(name: &str, docs: &[(&str, &str)]) -> (PathBuf, PathBuf) {
 /// The exit code and the lines of `lore check` with `args` in `folder`. A run
 /// that has not ended after 20 seconds waits for something and is stopped.
 fn run(folder: &Path, args: &[&str]) -> (i32, Vec<String>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(["check", "--as-of", AS_OF])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["check", "--as-of", AS_OF])
         .args(args)
-        .current_dir(folder)
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("lore runs");
-    let start = Instant::now();
-    while child.try_wait().expect("a state").is_none() {
-        if start.elapsed() > Duration::from_secs(20) {
-            child.kill().expect("lore is stopped");
-            panic!("lore does not end");
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let out = child.wait_with_output().expect("the output");
+        .current_dir(folder);
+    let out = common::run_lore(&mut cmd);
     let text = String::from_utf8(out.stdout).expect("UTF-8");
     (
         out.status.code().expect("an exit code"),

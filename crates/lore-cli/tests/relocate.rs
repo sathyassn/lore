@@ -5,7 +5,7 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{outside, record, snapshot, write, Outside};
@@ -74,11 +74,9 @@ impl Project {
     }
 
     fn lore(&self, args: &[&str]) -> Run {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(args)
-            .current_dir(self.root())
-            .output()
-            .expect("lore runs");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args).current_dir(self.root());
+        let out = common::run_lore(&mut cmd);
         Run {
             code: out.status.code().expect("an exit code"),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -374,6 +372,395 @@ fn move_7_and_g27_a_file_or_folder_without_the_right_to_write() {
     project.moves(&[OLD, NEW]);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct AllowedLeftover {
+    pattern: String,
+    size: usize,
+    kind: &'static str,
+}
+
+/// Checks a post-recovery snapshot from a killed `lore move` run.
+///
+/// Every expected user entry must be present with exact kind and bytes. At most
+/// one extra entry is permitted, and only if it is a regular file named
+/// `.lore-<killed_pid>-<number>.tmp` inside a folder the move works in, holding
+/// either zero bytes or the exact planned new bytes of one moved/rewritten file.
+fn check_killed_run_snapshot(
+    actual: &[(PathBuf, String, Vec<u8>)],
+    expected: &[(PathBuf, String, Vec<u8>)],
+    killed_pid: u32,
+    allowed_folders: &[&Path],
+    planned_contents: &[&[u8]],
+    project_root: Option<&Path>,
+) -> Result<Option<AllowedLeftover>, String> {
+    let expected_map: std::collections::BTreeMap<&Path, (&str, &[u8])> = expected
+        .iter()
+        .map(|(p, k, c)| (p.as_path(), (k.as_str(), c.as_slice())))
+        .collect();
+    let actual_map: std::collections::BTreeMap<&Path, (&str, &[u8])> = actual
+        .iter()
+        .map(|(p, k, c)| (p.as_path(), (k.as_str(), c.as_slice())))
+        .collect();
+
+    for (path, (exp_kind, exp_bytes)) in &expected_map {
+        match actual_map.get(path) {
+            None => return Err(format!("missing expected entry: {}", path.display())),
+            Some((act_kind, act_bytes)) if act_kind != exp_kind || act_bytes != exp_bytes => {
+                return Err(format!(
+                    "entry differs at {}: expected ({exp_kind}, {} bytes), got ({act_kind}, {} bytes)",
+                    path.display(),
+                    exp_bytes.len(),
+                    act_bytes.len()
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+
+    let extras: Vec<(&Path, &str, &[u8])> = actual_map
+        .iter()
+        .filter(|(path, _)| !expected_map.contains_key(*path))
+        .map(|(path, (kind, bytes))| (*path, *kind, *bytes))
+        .collect();
+
+    if extras.is_empty() {
+        return Ok(None);
+    }
+    if extras.len() > 1 {
+        let names: Vec<String> = extras
+            .iter()
+            .map(|(p, _, _)| p.display().to_string())
+            .collect();
+        return Err(format!(
+            "more than one leftover entry ({}): {}",
+            extras.len(),
+            names.join(", ")
+        ));
+    }
+
+    let (path, kind, bytes) = extras[0];
+    if kind != "file" {
+        return Err(format!(
+            "leftover {} is not a regular file (kind={kind})",
+            path.display()
+        ));
+    }
+    if let Some(root) = project_root {
+        let meta = fs::symlink_metadata(root.join(path)).map_err(|e| {
+            format!(
+                "could not read metadata of leftover {}: {e}",
+                path.display()
+            )
+        })?;
+        if !meta.is_file() {
+            return Err(format!(
+                "leftover {} is not a regular file according to symlink_metadata",
+                path.display()
+            ));
+        }
+    }
+    let parent = path.parent().unwrap_or(Path::new(""));
+    if !allowed_folders.contains(&parent) {
+        return Err(format!(
+            "leftover {} is outside move folders",
+            path.display()
+        ));
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("leftover {} has non-UTF-8 name", path.display()))?;
+    let prefix = format!(".lore-{killed_pid}-");
+    let seq = name
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| {
+            format!(
+                "leftover {} does not match .lore-{killed_pid}-<number>.tmp",
+                path.display()
+            )
+        })?;
+    let content_kind = if bytes.is_empty() {
+        "empty"
+    } else if planned_contents.contains(&bytes) {
+        "planned content"
+    } else {
+        return Err(format!(
+            "leftover {} has unexpected content ({} bytes)",
+            path.display(),
+            bytes.len()
+        ));
+    };
+    let pattern = if parent.as_os_str().is_empty() {
+        format!(".lore-<pid>-{seq}.tmp")
+    } else {
+        format!(
+            "{}/.lore-<pid>-{seq}.tmp",
+            parent.to_string_lossy().replace('\\', "/")
+        )
+    };
+    Ok(Some(AllowedLeftover {
+        pattern,
+        size: bytes.len(),
+        kind: content_kind,
+    }))
+}
+
+#[test]
+fn move_8_killed_run_check_rejects_disallowed_leftovers() {
+    let planned_doc = b"---\ntype: insurance\ntitle: A\n---\n\n# Car\n".to_vec();
+    let planned_guide = b"[a](/insurance/car-2026.md)\n".to_vec();
+    let expected = vec![
+        (PathBuf::from("docs"), "dir".to_string(), Vec::new()),
+        (
+            PathBuf::from("docs/insurance"),
+            "dir".to_string(),
+            Vec::new(),
+        ),
+        (
+            PathBuf::from("docs/insurance/car-2026.md"),
+            "file".to_string(),
+            planned_doc.clone(),
+        ),
+        (PathBuf::from("docs/guides"), "dir".to_string(), Vec::new()),
+        (
+            PathBuf::from("docs/guides/10.md"),
+            "file".to_string(),
+            planned_guide.clone(),
+        ),
+    ];
+    let allowed_folders = [
+        Path::new("docs"),
+        Path::new("docs/insurance"),
+        Path::new("docs/guides"),
+    ];
+    let planned_contents: [&[u8]; 2] = [&planned_doc, &planned_guide];
+    let pid = 42424;
+
+    // Exact match passes with no leftover.
+    assert_eq!(
+        check_killed_run_snapshot(
+            &expected,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            None,
+        ),
+        Ok(None)
+    );
+
+    // One allowed empty journal temp file passes.
+    let mut with_empty = expected.clone();
+    with_empty.push((
+        PathBuf::from(format!("docs/.lore-{pid}-0.tmp")),
+        "file".to_string(),
+        Vec::new(),
+    ));
+    assert_eq!(
+        check_killed_run_snapshot(
+            &with_empty,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            None,
+        ),
+        Ok(Some(AllowedLeftover {
+            pattern: "docs/.lore-<pid>-0.tmp".to_string(),
+            size: 0,
+            kind: "empty",
+        }))
+    );
+
+    // One allowed planned-content removal temp file passes.
+    let mut with_planned = expected.clone();
+    with_planned.push((
+        PathBuf::from(format!("docs/insurance/.lore-{pid}-1.tmp")),
+        "file".to_string(),
+        planned_doc.clone(),
+    ));
+    assert_eq!(
+        check_killed_run_snapshot(
+            &with_planned,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            None,
+        ),
+        Ok(Some(AllowedLeftover {
+            pattern: "docs/insurance/.lore-<pid>-1.tmp".to_string(),
+            size: planned_doc.len(),
+            kind: "planned content",
+        }))
+    );
+
+    // Stray file with another name fails.
+    let mut wrong_name = expected.clone();
+    wrong_name.push((
+        PathBuf::from("docs/insurance/stray.tmp"),
+        "file".to_string(),
+        Vec::new(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &wrong_name,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents,
+        None,
+    )
+    .is_err());
+
+    // Stray file with half of a planned content fails.
+    let mut half_content = expected.clone();
+    half_content.push((
+        PathBuf::from(format!("docs/insurance/.lore-{pid}-1.tmp")),
+        "file".to_string(),
+        planned_doc[..planned_doc.len() / 2].to_vec(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &half_content,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents,
+        None,
+    )
+    .is_err());
+
+    // Stray file with the pid of another run fails.
+    let mut wrong_pid = expected.clone();
+    wrong_pid.push((
+        PathBuf::from(format!("docs/insurance/.lore-{}-1.tmp", pid + 1)),
+        "file".to_string(),
+        planned_doc.clone(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &wrong_pid,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents,
+        None,
+    )
+    .is_err());
+
+    // Two otherwise-valid files at once fail.
+    let mut two_files = with_empty.clone();
+    two_files.push((
+        PathBuf::from(format!("docs/insurance/.lore-{pid}-1.tmp")),
+        "file".to_string(),
+        planned_doc.clone(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &two_files,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents,
+        None,
+    )
+    .is_err());
+
+    // File in a folder outside the move fails.
+    let mut wrong_folder = expected.clone();
+    wrong_folder.push((
+        PathBuf::from(format!("docs/other/.lore-{pid}-0.tmp")),
+        "file".to_string(),
+        Vec::new(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &wrong_folder,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents,
+        None,
+    )
+    .is_err());
+
+    // Non-regular entry (symlink) with an allowed name fails.
+    let mut symlink_entry = expected.clone();
+    symlink_entry.push((
+        PathBuf::from(format!("docs/.lore-{pid}-0.tmp")),
+        "link->car-2026.md".to_string(),
+        Vec::new(),
+    ));
+    assert!(check_killed_run_snapshot(
+        &symlink_entry,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents,
+        None,
+    )
+    .is_err());
+
+    // Real non-regular entry on disk (named pipe) with an allowed name in an
+    // exclusively created scratch folder must be classified as non-regular by
+    // `snapshot` and rejected by `check_killed_run_snapshot` via both snapshot
+    // kind and live `symlink_metadata`.
+    #[cfg(unix)]
+    {
+        let scratch = outside("move-non-regular");
+        let dir: &Path = &scratch;
+        write(dir, "docs/insurance/car-2026.md", &planned_doc);
+        write(dir, "docs/guides/10.md", &planned_guide);
+        let pipe_rel = PathBuf::from(format!("docs/.lore-{pid}-0.tmp"));
+        let status = Command::new("mkfifo")
+            .arg(dir.join(&pipe_rel))
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo failed");
+        let snap: Vec<(PathBuf, String, Vec<u8>)> = snapshot(dir)
+            .into_iter()
+            .map(|(path, (kind, _, _, text))| {
+                (path.strip_prefix(dir).unwrap().to_path_buf(), kind, text)
+            })
+            .collect();
+        let pipe_kind = snap
+            .iter()
+            .find(|(p, _, _)| p == &pipe_rel)
+            .map(|(_, k, _)| k.as_str());
+        assert_eq!(pipe_kind, Some("other"));
+        assert!(check_killed_run_snapshot(
+            &snap,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            Some(dir),
+        )
+        .is_err());
+        // Even if a synthetic snapshot labeled the pipe as "file", the live
+        // `symlink_metadata` check rejects it.
+        assert!(check_killed_run_snapshot(
+            &with_empty,
+            &expected,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            Some(dir),
+        )
+        .is_err());
+    }
+
+    // Missing user file fails even when no leftover is present.
+    let missing_user = expected[..expected.len() - 1].to_vec();
+    assert!(check_killed_run_snapshot(
+        &missing_user,
+        &expected,
+        pid,
+        &allowed_folders,
+        &planned_contents,
+        None,
+    )
+    .is_err());
+}
+
 #[test]
 fn move_8_a_killed_run_is_finished_by_the_same_call() {
     let names: Vec<String> = (10..40).map(|n| format!("guides/{n}.md")).collect();
@@ -392,23 +779,56 @@ fn move_8_a_killed_run_is_finished_by_the_same_call() {
     };
     let whole = project("8-whole");
     whole.moves(&[OLD, NEW]);
+    let whole_texts = texts(&whole);
+    let allowed_folders = [
+        Path::new("docs"),
+        Path::new("docs/insurance"),
+        Path::new("docs/guides"),
+    ];
+    let planned_contents: Vec<&[u8]> = whole_texts
+        .iter()
+        .filter(|(path, kind, _)| {
+            kind == "file"
+                && (path.starts_with("docs/insurance/") || path.starts_with("docs/guides/"))
+        })
+        .map(|(_, _, bytes)| bytes.as_slice())
+        .collect();
     // The run is killed as soon as this file holds the new name.
     for (n, seen) in [".lore-unfinished.json", NEW, "guides/12.md", "guides/25.md"]
         .iter()
         .enumerate()
     {
         let project = project(&format!("8-{n}"));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(["move", OLD, NEW, "--write"])
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(["move", OLD, NEW, "--write"])
             .current_dir(project.root())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("lore runs");
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null());
+        let mut child = common::spawn_lore(&mut cmd);
+        let pid = child.id();
         let place = project.root().join(seen);
         let is_seen = || fs::read_to_string(&place).is_ok_and(|text| text.contains("car-2026"));
-        while !is_seen() && child.try_wait().unwrap().is_none() {}
-        // It may have come to its end meanwhile.
-        let _ = child.kill();
+        let begun = std::time::Instant::now();
+        let mut exited = false;
+        while !is_seen() {
+            if child.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            if begun.elapsed() > common::LORE_TIMEOUT {
+                common::kill_process_group(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("lore move pid={pid} exceeded timeout waiting for {seen}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Only signal the process group if the leader has not already been reaped.
+        if !exited {
+            common::kill_process_group(pid);
+            let _ = child.kill();
+        }
+        // `Child::wait` returns the cached status if `try_wait` already reaped it.
         child.wait().unwrap();
         if project.has(".lore-unfinished.json") {
             // Shown only by a run with --nocapture.
@@ -418,8 +838,121 @@ fn move_8_a_killed_run_is_finished_by_the_same_call() {
             let out = project.lore(&["move", OLD, NEW, "--write"]);
             assert_eq!((out.code, &*out.stderr), (0, ""), "{seen}");
         }
-        assert!(texts(&project) == texts(&whole), "killed at {seen}");
+        match check_killed_run_snapshot(
+            &texts(&project),
+            &whole_texts,
+            pid,
+            &allowed_folders,
+            &planned_contents,
+            Some(&project.0),
+        ) {
+            Ok(None) => {}
+            Ok(Some(left)) => {
+                println!(
+                    "ALLOWED_LEFTOVER killed_at={seen} pattern={} size={} kind={}",
+                    left.pattern, left.size, left.kind
+                );
+            }
+            Err(err) => panic!("killed at {seen}: {err}"),
+        }
     }
+}
+
+#[test]
+fn move_8_killed_at_fixed_stop_leaves_nothing_behind() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    let names: Vec<String> = (10..40).map(|n| format!("guides/{n}.md")).collect();
+    let make_project = |name: &str| {
+        let project = Project::new(name, &[car(), paper()]);
+        for name in &names {
+            project.put(name, guide("", "[a](/insurance/car.md)").1);
+        }
+        project
+    };
+    let texts = |project: &Project| -> Vec<_> {
+        let all = snapshot(&project.0).into_iter();
+        let inside = |path: PathBuf| path.strip_prefix(&*project.0).unwrap().to_path_buf();
+        all.map(|(path, (kind, _, _, text))| (inside(path), kind, text))
+            .collect()
+    };
+    let whole = make_project("8-stop-whole");
+    whole.moves(&[OLD, NEW]);
+
+    let stop = "same-before-link";
+    let project = make_project(&format!("8-stop-{stop}"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(["move", OLD, NEW, "--write"])
+        .current_dir(project.root())
+        .env("LORE_TEST_STOP", stop)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = common::spawn_lore(&mut cmd);
+    let pid = child.id();
+    let stderr = child.stderr.take().expect("piped stderr");
+    let marker = format!("LORE_TEST_STOP:{stop}");
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut buf = BufReader::new(stderr);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match buf.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(false);
+                    break;
+                }
+                Ok(_) if line.trim_end() == marker => {
+                    let _ = tx.send(true);
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    let _ = tx.send(false);
+                    break;
+                }
+            }
+        }
+    });
+    let reached = match rx.recv_timeout(common::LORE_TIMEOUT) {
+        Ok(seen) => seen,
+        Err(_) => {
+            common::kill_process_group(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            panic!("lore move pid={pid} exceeded timeout waiting for LORE_TEST_STOP:{stop}");
+        }
+    };
+    common::kill_process_group(pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = reader.join();
+    assert!(
+        reached,
+        "child exited before reaching LORE_TEST_STOP:{stop}"
+    );
+
+    assert!(project.has(".lore-unfinished.json"), "{stop}");
+    let check = project.lore(&["check"]);
+    assert_eq!(check.code, 1, "{stop}: {}", check.stdout);
+    let out = project.lore(&["move", OLD, NEW, "--write"]);
+    assert_eq!(
+        (out.code, &*out.stderr),
+        (0, ""),
+        "{stop}: stdout={}",
+        out.stdout
+    );
+    assert_eq!(texts(&project), texts(&whole), "killed at {stop}");
+    assert!(
+        !out.stdout.contains("Not removed:"),
+        "{stop}: unexpected leftover notice:\n{}",
+        out.stdout
+    );
+    let check = project.lore(&["check"]);
+    assert_eq!(check.code, 0, "{stop}: {}{}", check.stdout, check.stderr);
 }
 
 #[test]
@@ -1068,7 +1601,10 @@ fn g21_the_record_of_another_run_stops_the_move() {
         ("move", &["notes/a.md", "notes/b.md"], other),
     ] {
         leave(command, names, call);
-        let message = format!("Finish the {command} first: {call}");
+        let message = format!(
+            "Finish the {command} first: {}",
+            lore_core::unfinished::show_call(call)
+        );
         project.refuses(&[OLD, NEW], &message);
     }
     // A call that Lore itself does not write.

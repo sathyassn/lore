@@ -12,13 +12,15 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use lore_core::folder::{cause, NotOpened};
+use lore_core::folder::{
+    cause, read_bounded, read_bounded_into, NotOpened, ReadBounded, MAX_OUTPUT_BYTES,
+};
 use lore_core::frontmatter::{self, FieldValue, Split};
 use lore_core::index::is_generated;
 use lore_core::labels::same_name;
 use lore_core::privacy::hidden;
 use lore_core::targets::{is_page, may_name, Kind, Lead, Page, Place, Reference, Targets, Tree};
-use lore_core::unfinished::breaks_a_line;
+use lore_core::unfinished::{breaks_a_line, show_call};
 use lore_core::walk::{self, walk};
 use lore_core::{Config, TreePath, CONFIG_FILE};
 
@@ -128,7 +130,8 @@ fn plan_with(
         if record.command != "move" || !names.as_ref().is_ok_and(is_same) {
             return Err(format!(
                 "Finish the {} first: {}",
-                record.command, record.call
+                record.command,
+                show_call(&record.call)
             ));
         }
     }
@@ -191,8 +194,11 @@ fn name_in(root: &Path, given: &Path) -> Result<String, String> {
     match place.strip_prefix(root) {
         Ok(inside) => as_name(given, inside),
         Err(_) => {
-            let root = root.file_name().unwrap_or_default().to_string_lossy();
-            let shown = given.display();
+            let root = lore_core::privacy::show_native_path(
+                lore_core::Paths::Revealed,
+                Path::new(root.file_name().unwrap_or_default()),
+            );
+            let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given);
             Err(format!("{shown} lies outside {root}/. Nothing written."))
         }
     }
@@ -200,7 +206,12 @@ fn name_in(root: &Path, given: &Path) -> Result<String, String> {
 
 /// The whole path of `given`, with the folders above it as [`name_in`] says.
 pub(crate) fn real_place(given: &Path) -> Result<PathBuf, String> {
-    let refuse = |cause: &str| Err(format!("{} {cause}. Nothing written.", given.display()));
+    let refuse = |cause: &str| {
+        Err(format!(
+            "{} {cause}. Nothing written.",
+            lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given)
+        ))
+    };
     let Ok(whole) = std::path::absolute(given) else {
         return refuse("is no path");
     };
@@ -226,7 +237,7 @@ pub(crate) fn as_name(given: &Path, path: &Path) -> Result<String, String> {
     let Some(parts) = parts else {
         return Err(format!(
             "{} is not UTF-8. Nothing written.",
-            given.display()
+            lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given)
         ));
     };
     // The first part of a whole path is a slash itself.
@@ -937,7 +948,7 @@ impl Planner<'_> {
                 }
                 None => format!(
                     "{}: no such file or folder. Nothing written.",
-                    given.display()
+                    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, given)
                 ),
             });
         }
@@ -1021,22 +1032,24 @@ impl Planner<'_> {
         let limit = self.settings.max_file_bytes;
         let unread = |e: std::io::Error| (cause(e.kind()), "Make it readable");
         let read = || {
-            let mut open = walked.open(file).map_err(|e| match e {
+            let open = walked.open(file).map_err(|e| match e {
                 NotOpened::Unreadable(e) => unread(e),
                 NotOpened::NoFile | NotOpened::Exchanged => (
                     "it changed meanwhile".to_string(),
                     "Look at what has its name now",
                 ),
             })?;
-            if open.metadata().map_err(unread)?.len() > limit {
-                return Err((
+            read_bounded(&open, limit).map_err(|e| match e {
+                ReadBounded::NotRegular => (
+                    "it changed meanwhile".to_string(),
+                    "Look at what has its name now",
+                ),
+                ReadBounded::TooLarge { limit, .. } => (
                     format!("larger than {limit} bytes"),
                     "Raise max_file_bytes in lore.yaml",
-                ));
-            }
-            let mut content = Vec::new();
-            open.read_to_end(&mut content).map_err(unread)?;
-            Ok(content)
+                ),
+                ReadBounded::Io(e) => unread(e),
+            })
         };
         let content = read();
         let content = match content {
@@ -1566,11 +1579,10 @@ impl Planner<'_> {
                 let wanted = TreePath::from(&**path);
                 let mut files = self.walked.files.iter();
                 let file = files.find(|file| file.path == wanted);
+                let limit = self.settings.max_file_bytes.max(MAX_OUTPUT_BYTES);
                 let content = file.and_then(|file| {
-                    let mut content = Vec::new();
-                    let mut open = self.walked.open(file).ok()?;
-                    open.read_to_end(&mut content).ok()?;
-                    Some(content)
+                    let open = self.walked.open(file).ok()?;
+                    read_bounded(&open, limit).ok()
                 });
                 let sum = content.map(|content| preview::checksum(&content));
                 sum.is_some() && sum == *checksum
@@ -1648,7 +1660,7 @@ impl Planner<'_> {
         let is_here = here.is_ok_and(|here| here == self.root);
         let name = |name: &str| {
             in_quotes(&match is_here {
-                true if name.starts_with('-') => format!("./{name}"),
+                true if name.starts_with('-') || name.starts_with('~') => format!("./{name}"),
                 true => name.to_string(),
                 false => self.root.join(name).to_string_lossy().into_owned(),
             })
@@ -1668,10 +1680,12 @@ fn is_resource(link: &Reference) -> bool {
 }
 
 fn cannot_verify(name: &str, cause: &str, next: &str) -> String {
+    let name = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(name));
     format!("Cannot verify links in {name}: {cause}. Nothing moved. {next}, then run again.")
 }
 
 fn not_searched(name: &str, cause: &str) -> String {
+    let name = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(name));
     format!("Not searched for links: {name} ({cause}).")
 }
 
@@ -1710,7 +1724,10 @@ fn text_in(mut file: File, limit: u64) -> Option<String> {
         return None;
     }
     let mut content = Vec::new();
-    file.by_ref().take(1024).read_to_end(&mut content).ok()?;
+    file.by_ref()
+        .take(1024.min(limit))
+        .read_to_end(&mut content)
+        .ok()?;
     let is_text = match std::str::from_utf8(&content) {
         Ok(_) => true,
         // The first bytes may end inside a letter.
@@ -1719,7 +1736,7 @@ fn text_in(mut file: File, limit: u64) -> Option<String> {
     if !is_text || content.contains(&0) {
         return None;
     }
-    file.read_to_end(&mut content).ok()?;
+    read_bounded_into(&file, &mut content, limit).ok()?;
     String::from_utf8(content).ok()
 }
 
@@ -1758,6 +1775,7 @@ impl Plan {
     }
 
     fn write_with(&self, before: Before) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::MoveOrRemove)?;
         self.may_be_written(before)?;
         let mut record = match &self.found {
             Some(record) if self.has_document => self.go_on(record),
@@ -1790,6 +1808,7 @@ impl Plan {
                     next: format!("{} {again}", next.trim()).trim().to_string(),
                     done: all[..done].to_vec(),
                     left: all[done..].to_vec(),
+                    kept_aside: stopped.kept_aside,
                 }
             })
     }
@@ -2044,6 +2063,7 @@ fn stopped(cause: String) -> Stopped {
         next: "Run the same command again to finish.".to_string(),
         done: Vec::new(),
         left: Vec::new(),
+        kept_aside: false,
     }
 }
 
@@ -2529,21 +2549,38 @@ mod tests {
             list(&["-N"]);
         }
         let message = written.unwrap_err();
+        let rest = message
+            .strip_prefix("notes/Plan.pdf has an access list that forbids to move it. ")
+            .unwrap_or_else(|| panic!("{message}"));
+        let is_copy = rest.starts_with("Its copy ");
+        let is_copies = rest.starts_with("Its copies ");
         assert!(
-            message.starts_with(
-                "notes/Plan.pdf has an access list that forbids to move it. Its copies "
-            ),
+            (is_copy || is_copies) && rest.contains("Nothing written."),
             "{message}"
         );
-        for name in files.keys().filter(|name| is_temporary(file_of(name))) {
-            assert!(message.contains(name), "{name}: {message}");
+        let temps: Vec<_> = files
+            .keys()
+            .filter(|name| is_temporary(file_of(name)))
+            .collect();
+        assert!(
+            if is_copy {
+                temps.len() == 1
+            } else {
+                temps.len() >= 2
+            },
+            "{temps:?}: {message}"
+        );
+        for name in &temps {
+            assert!(message.contains(name.as_str()), "{name}: {message}");
             let unlocked = std::process::Command::new("/bin/chmod")
                 .arg("-N")
                 .arg(scratch.0.join(name))
                 .status();
             assert!(unlocked.unwrap().success());
         }
-        for (name, text) in Scratch::new().files() {
+        let before = Scratch::new().files();
+        assert_eq!(files.len(), before.len() + temps.len());
+        for (name, text) in before {
             assert_eq!(files.get(&name), Some(&text), "{name}");
         }
     }
@@ -3214,11 +3251,10 @@ mod tests {
     #[test]
     fn g20_a_record_with_a_foreign_temporary_path_is_refused() {
         let scratch = stopped_at(Step::Exchange, "b.md");
-        let other = std::env::temp_dir().join(format!(
-            "lore-move-victim-{}-{}",
-            std::process::id(),
-            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
-        ));
+        static VICTIM_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = VICTIM_COUNT.fetch_add(1, Ordering::Relaxed);
+        let other =
+            std::env::temp_dir().join(format!("lore-move-victim-{}-{n}", std::process::id(),));
         fs::create_dir(&other).unwrap();
         let victim = other.join(".lore-99-0.tmp");
         fs::write(&victim, "precious").unwrap();
@@ -3237,5 +3273,74 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
         let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_missing_record_stops_before_linking_an_attachment() {
+        for when in [Step::Fill, Step::Link] {
+            let scratch = Scratch::new();
+            let before = scratch.files();
+            let record = scratch.0.join(UNFINISHED);
+            let new_pdf = scratch.0.join("notes/idea.pdf");
+            let removed = std::cell::Cell::new(false);
+            let take_record = |step: Step, name: &str| {
+                if step == when && name == "notes/idea.pdf" && record.exists() && !removed.get() {
+                    removed.set(true);
+                    fs::remove_file(&record)?;
+                }
+                Ok(())
+            };
+            let stopped = scratch
+                .plan(NEW)
+                .unwrap()
+                .write_with(&take_record)
+                .unwrap_err();
+            assert!(removed.get(), "{when:?}: hook did not fire");
+            assert_eq!(
+                stopped.cause, ".lore-unfinished.json changed while Lore was writing.",
+                "{when:?}"
+            );
+            assert!(
+                !new_pdf.exists(),
+                "{when:?}: attachment was published at new name without journal"
+            );
+            assert_eq!(
+                scratch.files(),
+                before,
+                "{when:?}: user files changed after journal disappeared"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_moved_before_direct_link_stops_before_linking() {
+        let scratch = Scratch::new();
+        let record = scratch.0.join(UNFINISHED);
+        let notes = scratch.0.join("notes");
+        let moved_notes = scratch.0.join("notes-moved");
+        let moved = std::cell::Cell::new(false);
+        let move_folder = |step: Step, name: &str| {
+            if step == Step::Link && name == "notes/idea.pdf" && record.exists() && !moved.get() {
+                moved.set(true);
+                fs::rename(&notes, &moved_notes)?;
+                fs::create_dir(&notes)?;
+            }
+            Ok(())
+        };
+        let stopped = scratch
+            .plan(NEW)
+            .unwrap()
+            .write_with(&move_folder)
+            .unwrap_err();
+        assert!(moved.get(), "hook did not fire");
+        assert!(
+            stopped
+                .cause
+                .contains("was moved or exchanged while Lore was writing"),
+            "{}",
+            stopped.cause
+        );
+        assert!(!notes.join("idea.pdf").exists());
+        assert!(!moved_notes.join("idea.pdf").exists());
     }
 }

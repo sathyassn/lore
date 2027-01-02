@@ -6,10 +6,10 @@
 //! compares: any difference stops it before the first write.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::Path;
 
+use lore_core::folder::{format_limit, read_path_bounded, ReadBounded, MAX_CONTROL_BYTES};
 use lore_core::privacy::private_kind;
 use lore_core::report::redact;
 use serde_json::{json, Value};
@@ -71,24 +71,46 @@ impl Preview {
             "written": self.written,
         });
         let text = format!("{value:#}\n");
+        if text.len() as u64 > MAX_CONTROL_BYTES {
+            return Err(Stopped {
+                cause: format!(
+                    "{} ({}) is larger than the {} limit.",
+                    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, file),
+                    format_limit(text.len() as u64),
+                    format_limit(MAX_CONTROL_BYTES)
+                ),
+                next: String::new(),
+                done: Vec::new(),
+                left: Vec::new(),
+                kept_aside: false,
+            });
+        }
         let folder = folder.unwrap_or(Path::new("."));
         write::create(folder, Path::new(name), text.as_bytes())
     }
 
     /// Reads the preview that an earlier call has saved.
     pub fn open(file: &Path) -> Result<Preview, String> {
-        let shown = file.display();
+        let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, file);
         let unread = |e: io::Error| {
             format!(
                 "{shown} cannot be read: {}. Nothing written.",
                 lore_core::folder::cause(e.kind())
             )
         };
-        // Reading a pipe would wait for ever.
-        if !fs::metadata(file).map_err(unread)?.is_file() {
-            return Err(format!("{shown} is not a regular file. Nothing written."));
-        }
-        let text = fs::read_to_string(file).map_err(unread)?;
+        let bytes = read_path_bounded(file, MAX_CONTROL_BYTES).map_err(|e| match e {
+            ReadBounded::NotRegular => {
+                format!("{shown} is not a regular file. Nothing written.")
+            }
+            ReadBounded::TooLarge { size, limit } => format!(
+                "{shown} ({}) is larger than the {} limit. Nothing written.",
+                format_limit(size),
+                format_limit(limit)
+            ),
+            ReadBounded::Io(e) => unread(e),
+        })?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| unread(io::Error::new(io::ErrorKind::InvalidData, "not UTF-8")))?;
         let value: Option<Value> = serde_json::from_str(&text).ok();
         value.as_ref().and_then(parsed).ok_or_else(|| {
             format!("{shown} is not a preview that this version of Lore can read. Nothing written.")
@@ -245,6 +267,19 @@ mod tests {
         assert_eq!(
             preview.read["a.md"],
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn open_masks_home_path() {
+        let err = Preview::open(Path::new("/Users/loretestuser/missing-preview.json")).unwrap_err();
+        assert!(
+            !err.contains("loretestuser"),
+            "Preview::open leaked home user: {err}"
+        );
+        assert!(
+            err.contains("/Users/[hidden]/missing-preview.json"),
+            "expected masked home path: {err}"
         );
     }
 }

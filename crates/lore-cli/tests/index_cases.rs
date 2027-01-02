@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{lore, scratch, snapshot, write, Output};
+use common::{lore, scratch, shown_path, snapshot, write, Output};
 
 const SETTINGS: &str = "\
 checks: {orphans: off}
@@ -486,8 +486,9 @@ fn index_8_check_says_how_much_has_changed() {
     assert_eq!(snapshot(&root).len(), before.len() + 1);
 
     // A manifest is compared in the same way.
-    let place = scratch("index-8-out");
-    let place = place.to_str().unwrap();
+    let place_path = scratch("index-8-out");
+    let place = place_path.to_str().unwrap();
+    let place_shown = shown_path(&place_path);
     assert_eq!(index(&root, &["--output", place]).code, 0);
     write(
         &root,
@@ -496,8 +497,8 @@ fn index_8_check_says_how_much_has_changed() {
     );
     let old = index(&root, &["--output", place, "--check"]);
     let expected = format!(
-        "{place}/index.md is out of date: 1 document changed.\n\
-         {place}/manifest.json is out of date: 1 document changed.\n{NONE}"
+        "{place_shown}/index.md is out of date: 1 document changed.\n\
+         {place_shown}/manifest.json is out of date: 1 document changed.\n{NONE}"
     );
     assert_eq!((old.code, old.stdout), (1, expected));
 
@@ -539,14 +540,20 @@ fn index_10_an_output_below_an_ordinary_file_is_refused_before_the_documents_are
     let base = scratch("index-10-out");
     write(&base, "plain.txt", "text");
     let before = snapshot(&base);
-    let plain = base.join("plain.txt").display().to_string();
+    let plain_path = base.join("plain.txt");
+    let plain = plain_path.display().to_string();
+    let plain_shown = shown_path(&plain_path);
     for below in ["index.md", "deeper/index.md"] {
         for extra in [&[][..], &["--check"]] {
             let output = format!("{plain}/{below}");
+            let output_shown = shown_path(&plain_path.join(below));
             let mut args = vec!["--output", output.as_str()];
             args.extend(extra);
             let out = index(&root, &args);
-            let expected = format!("lore: {output}: {plain} is a file. Nothing written.\n");
+            let expected = format!(
+                "lore: {output_shown}: {plain_shown} is a file. Nothing written. Give another path \
+                 with --output or --manifest.\n"
+            );
             assert_eq!((out.code, out.stderr), (2, expected));
             assert_eq!(out.stdout, "");
         }
@@ -566,12 +573,11 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
         write(&root, &format!("more/{n}.md"), more);
     }
     let before = snapshot(&root);
-    let out = std::process::Command::new("sh")
-        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
         .arg(env!("CARGO_BIN_EXE_lore"))
-        .args(["index", root.to_str().unwrap(), "--as-of", DAY])
-        .output()
-        .unwrap();
+        .args(["index", root.to_str().unwrap(), "--as-of", DAY]);
+    let out = common::run_lore(&mut cmd);
     let error = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{error}");
     assert!(
@@ -598,9 +604,9 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
         "md={md_len}, json={json_len}, blocks={blocks}"
     );
     let before_both = snapshot(&both);
-    let cmd = format!("trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$@\"");
-    let out = std::process::Command::new("sh")
-        .args(["-c", &cmd])
+    let cmd_text = format!("trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$@\"");
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", &cmd_text])
         .arg(env!("CARGO_BIN_EXE_lore"))
         .args([
             "index",
@@ -609,9 +615,8 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
             DAY,
             "--output",
             &both_dir,
-        ])
-        .output()
-        .unwrap();
+        ]);
+    let out = common::run_lore(&mut cmd);
     let error = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{error}");
     assert!(
@@ -624,24 +629,198 @@ fn index_10_a_full_disk_leaves_the_old_index_whole() {
 /// Point 78: such a file may be larger than the memory.
 #[test]
 fn index_10_a_very_large_file_of_somebody_else_is_not_read() {
+    use lore_core::folder::{read_bounded_into, ReadBounded, MAX_OUTPUT_BYTES};
+    use std::io::Seek;
+
     let root = collection("index-10-large");
     let base = scratch("index-10-large-out");
-    // It takes no room on the disk, but reading it would take minutes.
-    let large = fs::File::create(base.join("large.md")).unwrap();
-    large.set_len(1 << 40).unwrap();
+    let over = MAX_OUTPUT_BYTES + 1;
     let place = base.join("large.md");
-    let place = place.to_str().unwrap();
+    let large = fs::File::create(&place).unwrap();
+    large.set_len(over).unwrap();
+    let place_str = place.to_str().unwrap();
     let begun = std::time::Instant::now();
-    assert_eq!(index(&root, &["--output", place]).code, 2);
-    let check = index(&root, &["--output", place, "--check"]);
-    assert_eq!(check.code, 1);
+    let out = index(&root, &["--output", place_str]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("large.md")
+            && out.stderr.contains("64 MiB")
+            && out.stderr.contains("Nothing written."),
+        "{}",
+        out.stderr
+    );
+    let check = index(&root, &["--output", place_str, "--check"]);
+    assert_eq!(check.code, 1, "{}", check.stderr);
     assert!(
         check.stdout.contains("is not the index"),
         "{}",
         check.stdout
     );
     assert!(begun.elapsed() < std::time::Duration::from_secs(20));
-    assert_eq!(large.metadata().unwrap().len(), 1 << 40);
+    assert_eq!(large.metadata().unwrap().len(), over);
+    // Prove the bounded helper refuses before reading past the limit.
+    let mut probe = fs::File::open(&place).unwrap();
+    let mut buf = Vec::new();
+    assert!(matches!(
+        read_bounded_into(&probe, &mut buf, MAX_OUTPUT_BYTES),
+        Err(ReadBounded::TooLarge { size, limit }) if size == over && limit == MAX_OUTPUT_BYTES
+    ));
+    assert!(buf.len() as u64 <= MAX_OUTPUT_BYTES);
+    assert_eq!(buf.len(), 0);
+    assert_eq!(probe.stream_position().unwrap(), 0);
+}
+
+#[test]
+fn index_10_a_very_large_file_with_lores_mark_is_refused_on_check() {
+    use lore_core::folder::{read_bounded_into, ReadBounded, MAX_OUTPUT_BYTES};
+    use std::io::{Read, Seek, Write};
+
+    let root = collection("index-10-large-marked");
+    let base = scratch("index-10-large-marked-out");
+    let over = MAX_OUTPUT_BYTES + 1;
+    let place = base.join("marked.md");
+    let mut marked = fs::File::create(&place).unwrap();
+    marked
+        .write_all(
+            b"<!-- Made by lore index on 2026-12-24 from 3 documents and 1 file. Do not edit. -->\n",
+        )
+        .unwrap();
+    marked.set_len(over).unwrap();
+    let place_str = place.to_str().unwrap();
+    let begun = std::time::Instant::now();
+    let check = index(&root, &["--output", place_str, "--check"]);
+    assert_eq!(check.code, 2, "{}", check.stderr);
+    assert!(
+        check.stderr.contains("marked.md")
+            && check.stderr.contains("64 MiB")
+            && check.stderr.contains("Nothing written."),
+        "{}",
+        check.stderr
+    );
+    let write_out = index(&root, &["--output", place_str]);
+    assert_eq!(write_out.code, 2, "{}", write_out.stderr);
+    assert!(
+        write_out.stderr.contains("marked.md")
+            && write_out.stderr.contains("64 MiB")
+            && write_out.stderr.contains("Nothing written."),
+        "{}",
+        write_out.stderr
+    );
+    assert!(begun.elapsed() < std::time::Duration::from_secs(20));
+    assert_eq!(marked.metadata().unwrap().len(), over);
+    // After reading the 64-byte header, the bounded continuation reads no more.
+    let mut probe = fs::File::open(&place).unwrap();
+    let mut buf = Vec::new();
+    Read::by_ref(&mut probe)
+        .take(64)
+        .read_to_end(&mut buf)
+        .unwrap();
+    assert!(matches!(
+        read_bounded_into(&probe, &mut buf, MAX_OUTPUT_BYTES),
+        Err(ReadBounded::TooLarge { size, limit }) if size == over && limit == MAX_OUTPUT_BYTES
+    ));
+    assert_eq!(buf.len(), 64);
+    assert_eq!(probe.stream_position().unwrap(), 64);
+}
+
+#[test]
+fn read_bounded_enforces_exact_limit_and_limit_plus_one() {
+    use lore_core::folder::{
+        read_bounded, read_bounded_from_reader, read_bounded_into, ReadBounded,
+    };
+    use std::io::{Read, Seek};
+    let base = scratch("read-bounded-helper");
+    let exact_path = base.join("exact.txt");
+    let over_path = base.join("over.txt");
+    fs::write(&exact_path, vec![b'a'; 16]).unwrap();
+    fs::write(&over_path, vec![b'b'; 17]).unwrap();
+
+    let exact = fs::File::open(&exact_path).unwrap();
+    assert_eq!(read_bounded(&exact, 16).unwrap(), vec![b'a'; 16]);
+
+    let mut over = fs::File::open(&over_path).unwrap();
+    let mut over_buf = Vec::new();
+    assert!(matches!(
+        read_bounded_into(&over, &mut over_buf, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(over_buf.len(), 0);
+    assert_eq!(over.stream_position().unwrap(), 0);
+
+    let mut exact_prefixed = fs::File::open(&exact_path).unwrap();
+    let mut buf = Vec::new();
+    Read::by_ref(&mut exact_prefixed)
+        .take(8)
+        .read_to_end(&mut buf)
+        .unwrap();
+    read_bounded_into(&exact_prefixed, &mut buf, 16).unwrap();
+    assert_eq!(buf.len(), 16);
+
+    let mut over_prefixed = fs::File::open(&over_path).unwrap();
+    let mut buf = Vec::new();
+    Read::by_ref(&mut over_prefixed)
+        .take(8)
+        .read_to_end(&mut buf)
+        .unwrap();
+    assert!(matches!(
+        read_bounded_into(&over_prefixed, &mut buf, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(buf.len(), 8);
+    assert_eq!(over_prefixed.stream_position().unwrap(), 8);
+
+    // Deterministic growth after metadata length was read: reader reports 8
+    // bytes (<= 16) but actually yields 100 bytes; read stops after 16 + 1
+    // probe byte and refuses.
+    struct CountingReader {
+        data: Vec<u8>,
+        pos: usize,
+    }
+    impl Read for CountingReader {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let left = &self.data[self.pos..];
+            let n = left.len().min(out.len());
+            out[..n].copy_from_slice(&left[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    let mut growing = CountingReader {
+        data: vec![b'g'; 100],
+        pos: 0,
+    };
+    let mut grown = Vec::new();
+    assert!(matches!(
+        read_bounded_from_reader(&mut growing, &mut grown, 8, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(grown.len(), 17);
+    assert_eq!(growing.pos, 17);
+
+    let mut growing_prefixed = CountingReader {
+        data: vec![b'p'; 50],
+        pos: 0,
+    };
+    let mut grown_prefixed = vec![b'h'; 8];
+    assert!(matches!(
+        read_bounded_from_reader(&mut growing_prefixed, &mut grown_prefixed, 8, 16),
+        Err(ReadBounded::TooLarge {
+            size: 17,
+            limit: 16
+        })
+    ));
+    assert_eq!(grown_prefixed.len(), 17);
+    assert_eq!(growing_prefixed.pos, 9);
 }
 
 #[test]
@@ -677,7 +856,7 @@ fn index_14_the_manifest_has_tags_files_and_what_is_not_labelled() {
     write(&root, "notes/latin.md", b"caf\xe9\n");
     let place = scratch("index-14-out");
     write(&place, "manifest.json", OLD_MANIFEST);
-    let shown = place.display();
+    let shown = shown_path(&place);
     let out = index(&root, &["--output", place.to_str().unwrap()]);
     assert_eq!(out.code, 2);
     assert_eq!(
@@ -729,10 +908,14 @@ fn index_14_the_manifest_has_tags_files_and_what_is_not_labelled() {
 #[test]
 fn index_15_two_outputs_that_are_one_file_are_refused() {
     let root = collection("index-15");
-    let place = scratch("index-15-out").join("one.md");
-    let place = place.to_str().unwrap();
+    let place_path = scratch("index-15-out").join("one.md");
+    let place = place_path.to_str().unwrap();
+    let shown = shown_path(&place_path);
     let out = index(&root, &["--output", place, "--manifest", place]);
-    let expected = format!("lore: {place} and {place} would be the same file. Nothing written.\n");
+    let expected = format!(
+        "lore: {shown} and {shown} would be the same file. Nothing written. Give two different \
+         paths with --output and --manifest.\n"
+    );
     assert_eq!((out.code, out.stderr), (2, expected));
     assert!(!Path::new(place).exists());
 }
@@ -1282,13 +1465,14 @@ fn every_link_leads_to_its_file_whatever_signs_the_name_has() {
 #[test]
 fn index_8_a_file_that_comes_to_a_note_is_counted() {
     let root = collection("index-8-file");
-    let place = scratch("index-8-file-out");
-    let place = place.to_str().unwrap();
+    let place_path = scratch("index-8-file-out");
+    let place = place_path.to_str().unwrap();
+    let shown = shown_path(&place_path);
     assert_eq!(index(&root, &["--output", place]).code, 0);
     write(&root, "insurance/car.jpg", "paper");
     let old = index(&root, &["--output", place, "--check"]);
     let changed = "is out of date: 1 document and 1 file changed.";
-    let expected = format!("{place}/index.md {changed}\n{place}/manifest.json {changed}\n{NONE}");
+    let expected = format!("{shown}/index.md {changed}\n{shown}/manifest.json {changed}\n{NONE}");
     assert_eq!((old.code, old.stdout), (1, expected));
 
     // Another title of the note changes nothing about its files.
@@ -1297,7 +1481,7 @@ fn index_8_a_file_that_comes_to_a_note_is_counted() {
     write(&root, "insurance/car.md", car);
     let old = index(&root, &["--output", place, "--check"]);
     let changed = "is out of date: 1 document changed.";
-    let expected = format!("{place}/index.md {changed}\n{place}/manifest.json {changed}\n{NONE}");
+    let expected = format!("{shown}/index.md {changed}\n{shown}/manifest.json {changed}\n{NONE}");
     assert_eq!((old.code, old.stdout), (1, expected));
 }
 
@@ -1315,4 +1499,115 @@ fn index_14_a_manifest_with_another_number_of_files_was_changed_by_hand() {
     assert_eq!(out.code, 2, "{}", out.stdout);
     assert!(out.stderr.contains("was changed by hand"), "{}", out.stderr);
     assert_eq!(fs::read_to_string(&place).unwrap(), edited);
+}
+
+#[test]
+fn index_hide_paths_masks_extra_arg_unknown_option_and_bad_values() {
+    let root = collection("index-hide-paths-parse");
+    let secret_path = "/Users/loretestuser/secret-extra.md";
+
+    // Extra positional argument before --hide-paths must be redacted.
+    let extra = common::lore(["index", root.to_str().unwrap(), secret_path, "--hide-paths"]);
+    assert_eq!(extra.code, 2, "{}", extra.stdout);
+    assert!(!extra.stderr.contains("loretestuser"), "{}", extra.stderr);
+    assert!(!extra.stderr.contains("secret-extra"), "{}", extra.stderr);
+    assert!(extra.stderr.contains("path#"), "{}", extra.stderr);
+
+    // Unknown option with =value or path-like name before --hide-paths must not leak.
+    let bad_val_opt = common::lore([
+        "index",
+        "--bogus=/Users/loretestuser/secret-val",
+        "--hide-paths",
+    ]);
+    assert_eq!(bad_val_opt.code, 2, "{}", bad_val_opt.stdout);
+    assert!(
+        !bad_val_opt.stderr.contains("loretestuser"),
+        "{}",
+        bad_val_opt.stderr
+    );
+    assert!(
+        !bad_val_opt.stderr.contains("secret-val"),
+        "{}",
+        bad_val_opt.stderr
+    );
+
+    let bad_path_opt = common::lore(["index", "--/Users/loretestuser/secret-opt", "--hide-paths"]);
+    assert_eq!(bad_path_opt.code, 2, "{}", bad_path_opt.stdout);
+    assert!(
+        !bad_path_opt.stderr.contains("loretestuser"),
+        "{}",
+        bad_path_opt.stderr
+    );
+    assert!(
+        bad_path_opt.stderr.contains("path#"),
+        "{}",
+        bad_path_opt.stderr
+    );
+
+    // Bad --as-of value before --hide-paths must also be redacted.
+    let bad_date = common::lore([
+        "index",
+        "--as-of",
+        "/Users/loretestuser/bad-date",
+        "--hide-paths",
+    ]);
+    assert_eq!(bad_date.code, 2, "{}", bad_date.stdout);
+    assert!(
+        !bad_date.stderr.contains("loretestuser"),
+        "{}",
+        bad_date.stderr
+    );
+    assert!(bad_date.stderr.contains("path#"), "{}", bad_date.stderr);
+
+    // Confirm lore check already masks the same calls.
+    let check_extra = common::lore(["check", root.to_str().unwrap(), secret_path, "--hide-paths"]);
+    assert_eq!(check_extra.code, 2, "{}", check_extra.stdout);
+    assert!(
+        !check_extra.stderr.contains("loretestuser"),
+        "{}",
+        check_extra.stderr
+    );
+    assert!(
+        check_extra.stderr.contains("path#"),
+        "{}",
+        check_extra.stderr
+    );
+}
+
+#[test]
+fn unknown_option_with_home_path_masks_username_without_hide_paths() {
+    for cmd in ["index", "check", "privacy", "find", "due"] {
+        let out = common::lore([cmd, "--/Users/loretestuser/notes"]);
+        assert_eq!(out.code, 2, "{cmd}: {}", out.stdout);
+        assert!(
+            !out.stderr.contains("loretestuser"),
+            "{cmd} leaked home user: {}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("--/Users/[hidden]/notes"),
+            "{cmd} missing masked option: {}",
+            out.stderr
+        );
+    }
+
+    // Invalid option values in find and due must also mask home paths.
+    for args in [
+        vec!["find", "--format", "/Users/loretestuser/notes"],
+        vec!["due", "--format", "/Users/loretestuser/notes"],
+        vec!["due", "/Users/loretestuser/notes"],
+    ] {
+        let out = common::lore(args.iter().copied());
+        assert_eq!(out.code, 2, "{args:?}: {}", out.stdout);
+        assert!(
+            !out.stderr.contains("loretestuser"),
+            "{args:?} leaked home user: {}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("/Users/[hidden]/notes"),
+            "{args:?} missing masked path: {}",
+            out.stderr
+        );
+    }
 }

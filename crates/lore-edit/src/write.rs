@@ -1,22 +1,34 @@
 //! Replaces documents as a whole and creates new ones, only inside the
 //! collection. A document is there, old or new, at every moment.
 //!
-//! A text that another program saves meanwhile is not lost: the new file and
-//! the document are exchanged in one step, and what came out is compared with
-//! what was read. One limit is left. A program that has held the old file open
-//! since before may write into it after that last look, when it has no name any
-//! more.
+//! On macOS and Linux, a text that another program saves meanwhile is not lost:
+//! the new file and the document are exchanged in one step, and what came out
+//! is compared with what was read. One limit is left. A program that has held
+//! the old file open since before may write into it after that last look, when
+//! it has no name any more.
+//!
+//! On Windows in Lore 0.1.0, Lore stays without unsafe code (ADR-0004).
+//! Reading, checking, and creating a new document where nothing stands work
+//! (via Rust's standard library `CreateHardLink`, followed by removing the
+//! temporary name; refused when the target exists or the disk lacks hard
+//! links). Every other writing command is refused at command entry by
+//! [`check_write_support`] before any draft, log line, folder or lock is made,
+//! because `std::fs` cannot keep a concurrent save between comparison and
+//! rename or preserve a private file's access rights.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use lore_core::folder::{cause, id_of, Folder, NotOpened};
+use lore_core::folder::{
+    cause, format_limit, id_of, open_dir_nonblock, open_regular_nonblock, read_bounded, Folder,
+    NotOpened, ReadBounded, MAX_CONTROL_BYTES, MAX_OUTPUT_BYTES,
+};
 use lore_core::labels::same_name;
 use lore_core::TreePath;
 
@@ -49,6 +61,93 @@ pub struct Replacement {
     pub content: Vec<u8>,
 }
 
+/// The operating system for which Lore decides whether a writing command is
+/// supported in 0.1.0. Passed as a value so every branch is testable on macOS
+/// and Linux as well as Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Unix,
+    Windows,
+    Other,
+}
+
+impl Platform {
+    pub const fn current() -> Platform {
+        #[cfg(unix)]
+        {
+            Platform::Unix
+        }
+        #[cfg(windows)]
+        {
+            Platform::Windows
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Platform::Other
+        }
+    }
+}
+
+/// The kind of write a command asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteKind {
+    /// Creating a new document where nothing stands (`lore new`).
+    NewDocument,
+    /// Editing or replacing an existing file (`lore set`, `lore adopt`,
+    /// `lore check --fix`, `lore init`).
+    EditExisting,
+    /// Moving or removing an existing file (`lore move`, `lore put`,
+    /// `lore replace`).
+    MoveOrRemove,
+    /// Writing an index or manifest file (`lore index`), new or existing.
+    IndexOutput,
+}
+
+fn write_support_trouble(platform: Platform, kind: WriteKind) -> Result<(), Trouble> {
+    match (platform, kind) {
+        (Platform::Unix, _) | (Platform::Windows | Platform::Other, WriteKind::NewDocument) => {
+            Ok(())
+        }
+        (Platform::Windows, WriteKind::EditExisting) => Err(trouble(
+            "Editing or replacing an existing document is not supported on Windows in Lore 0.1.0, \
+             because Rust's standard library cannot keep a concurrent save or preserve Windows \
+             file access rights."
+                .to_string(),
+            "On Windows 0.1.0, reading, checking, and creating new documents work; edit existing \
+             files by hand.",
+        )),
+        (Platform::Windows, WriteKind::MoveOrRemove) => Err(trouble(
+            "Moving or removing an existing file is not supported on Windows in Lore 0.1.0, \
+             because Rust's standard library cannot keep a concurrent save or preserve Windows \
+             file access rights."
+                .to_string(),
+            "On Windows 0.1.0, reading, checking, and creating new documents work; move or remove \
+             files by hand.",
+        )),
+        (Platform::Windows, WriteKind::IndexOutput) => Err(trouble(
+            "Writing index or manifest files is not supported on Windows in Lore 0.1.0, because \
+             Rust's standard library cannot keep a concurrent save or preserve Windows file \
+             access rights."
+                .to_string(),
+            "On Windows 0.1.0, reading, checking, and creating new documents work; use lore index \
+             --format markdown or --format json to print to standard output.",
+        )),
+        (Platform::Other, _) => Err(trouble(
+            "This writing command is not supported on this platform in Lore 0.1.0, because atomic \
+             file exchange and access-right checks are only built for macOS and Linux."
+                .to_string(),
+            "Reading, checking, and creating new documents work here.",
+        )),
+    }
+}
+
+/// Decides at the entry of a writing command whether `kind` is supported on
+/// `platform` in Lore 0.1.0, before any draft, log line, folder or lock is
+/// made.
+pub fn check_write_support(platform: Platform, kind: WriteKind) -> Result<(), Stopped> {
+    write_support_trouble(platform, kind).map_err(nothing_written)
+}
+
 /// Why a run ended early, and how far it came.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stopped {
@@ -58,6 +157,8 @@ pub struct Stopped {
     /// The documents with their new content, and those without.
     pub done: Vec<String>,
     pub left: Vec<String>,
+    /// Whether an earlier version was kept aside beside a concurrent save.
+    pub(crate) kept_aside: bool,
 }
 
 impl Stopped {
@@ -80,6 +181,8 @@ struct Trouble {
     next: &'static str,
     /// Whether the new content is in place all the same.
     is_placed: bool,
+    /// Whether an earlier version was kept aside beside a concurrent save.
+    kept_aside: bool,
 }
 
 const AGAIN: &str = "Run the same command again to finish.";
@@ -89,6 +192,7 @@ fn trouble(cause: String, next: &'static str) -> Trouble {
         cause,
         next,
         is_placed: false,
+        kept_aside: false,
     }
 }
 
@@ -98,6 +202,7 @@ fn nothing_written(trouble: Trouble) -> Stopped {
         next: trouble.next.to_string(),
         done: Vec::new(),
         left: Vec::new(),
+        kept_aside: trouble.kept_aside,
     }
 }
 
@@ -163,7 +268,7 @@ pub(crate) type Before<'a> = &'a dyn Fn(Step, &str) -> io::Result<()>;
 /// Reads the document at `path`. It must lie inside the folder `root`, also
 /// when a link leads to it.
 pub fn look(root: &Path, path: &Path) -> Result<Seen, Stopped> {
-    let given = path.display();
+    let given = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, path);
     let refuse = |cause: String| nothing_written(trouble(cause, ""));
     let unread = |e: io::Error| refuse(format!("{given} cannot be read: {}.", cause(e.kind())));
     let root = root.canonicalize().map_err(unread)?;
@@ -199,7 +304,7 @@ pub fn look_anywhere(root: &Path, path: &Path) -> Result<Seen, Stopped> {
 /// Reads the file `place`, a path without links, which is `inside` the folder
 /// `root` and was given as `path`.
 fn look_at(root: &Path, path: &Path, place: &Path, inside: &Path) -> Result<Seen, Stopped> {
-    let given = path.display();
+    let given = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, path);
     let refuse = |cause: String| nothing_written(trouble(cause, ""));
     let unread = |e: io::Error| refuse(format!("{given} cannot be read: {}.", cause(e.kind())));
     let not_opened = |e| match e {
@@ -217,11 +322,18 @@ fn look_at(root: &Path, path: &Path, place: &Path, inside: &Path) -> Result<Seen
     // From here on only what was opened counts, whatever takes its place.
     let folder = Folder::open(root).and_then(|root| root.folder(above));
     let folder = folder.map_err(not_opened)?;
-    let mut open = folder.file(Path::new(file)).map_err(not_opened)?;
+    let open = folder.file(Path::new(file)).map_err(not_opened)?;
     let id = open.metadata().map(|meta| id_of(&meta)).map_err(unread)?;
     let rights = changed_at(&open).map_err(unread)?;
-    let mut content = Vec::new();
-    open.read_to_end(&mut content).map_err(unread)?;
+    let content = read_bounded(&open, MAX_OUTPUT_BYTES).map_err(|e| match e {
+        ReadBounded::NotRegular => not_opened(NotOpened::NoFile),
+        ReadBounded::TooLarge { size, limit } => refuse(format!(
+            "{given} ({}) is larger than the {} limit.",
+            format_limit(size),
+            format_limit(limit)
+        )),
+        ReadBounded::Io(e) => unread(e),
+    })?;
     let path = tree_path(inside);
     Ok(Seen {
         name: path.display().into_owned(),
@@ -291,14 +403,43 @@ impl Log<'_> {
     }
 
     fn write_noted(&self, files: &[Noted]) -> Result<(), Trouble> {
+        let text = (self.text)(files);
+        if text.len() as u64 > MAX_CONTROL_BYTES {
+            return Err(trouble(
+                format!(
+                    "{} ({}) is larger than the {} limit.",
+                    self.name,
+                    format_limit(text.len() as u64),
+                    format_limit(MAX_CONTROL_BYTES)
+                ),
+                "",
+            ));
+        }
         let failed = |e: io::Error| could_not_write(self.name, &e);
         let here = env::current_dir().map_err(failed)?;
         let back = hold(Path::new(".")).map_err(failed)?;
         let place = place_of_own(self.root, self.name).map_err(failed)?;
         go_into(&hold(self.root).map_err(failed)?).map_err(failed)?;
-        let renewed = renew_here(place, self.name, (self.text)(files).as_bytes());
+        let renewed = renew_here(place, self.name, text.as_bytes());
         let is_back = go_into(&back).is_ok();
         renewed?;
+        let inside = here.strip_prefix(self.root).unwrap_or(&here);
+        let moved = || exchanged(&here, &folder_name(self.root, inside));
+        is_back.then_some(()).ok_or_else(moved)
+    }
+
+    /// Checks that the record is still there and still what this program wrote
+    /// or read last, without writing a temporary file. The program stands in a
+    /// pinned folder and does so again afterwards.
+    fn check(&self) -> Result<(), Trouble> {
+        let failed = |e: io::Error| could_not_write(self.name, &e);
+        let here = env::current_dir().map_err(failed)?;
+        let back = hold(Path::new(".")).map_err(failed)?;
+        let place = place_of_own(self.root, self.name).map_err(failed)?;
+        go_into(&hold(self.root).map_err(failed)?).map_err(failed)?;
+        let checked = compare_own(&place, self.name);
+        let is_back = go_into(&back).is_ok();
+        checked?;
         let inside = here.strip_prefix(self.root).unwrap_or(&here);
         let moved = || exchanged(&here, &folder_name(self.root, inside));
         is_back.then_some(()).ok_or_else(moved)
@@ -311,14 +452,25 @@ pub(crate) fn replace_noted(
     log: Option<&Log>,
     before: Before,
 ) -> Result<(), Stopped> {
+    replace_with_record_for(Platform::current(), changes, log, before)
+}
+
+fn replace_with_record_for(
+    platform: Platform,
+    changes: &[Replacement],
+    log: Option<&Log>,
+    before: Before,
+) -> Result<(), Stopped> {
+    check_write_support(platform, WriteKind::EditExisting)?;
     let stop = |n: usize, trouble: Trouble| {
-        let names = |changes: &[Replacement]| changes.iter().map(|c| c.seen.name.clone()).collect();
+        let names = |changes: &[Replacement]| changes.iter().map(|c| c.seen.shown_name()).collect();
         let (done, left) = changes.split_at(n + usize::from(trouble.is_placed));
         Stopped {
             cause: trouble.cause,
             next: trouble.next.to_string(),
             done: names(done),
             left: names(left),
+            kept_aside: trouble.kept_aside,
         }
     };
     let nothing = |trouble| stop(0, trouble);
@@ -449,6 +601,11 @@ impl Seen {
         }
     }
 
+    /// The document name as shown in user-facing messages.
+    fn shown_name(&self) -> String {
+        lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&self.name))
+    }
+
     /// Replacing a file asks nothing of the file itself, so this asks what
     /// writing into it would have asked.
     fn may_be_written(&self) -> Result<(), Trouble> {
@@ -456,11 +613,11 @@ impl Seen {
         match OpenOptions::new().write(true).open(&self.file) {
             Ok(_) => Ok(()),
             Err(e) if is_refused(&e) => Err(trouble(
-                format!("{} is read-only.", self.name),
+                format!("{} is read-only.", self.shown_name()),
                 "Make it writable or leave it out.",
             )),
             Err(e) if e.kind() == ErrorKind::NotFound => Err(self.changed()),
-            Err(e) => Err(could_not_write(&self.name, &e)),
+            Err(e) => Err(could_not_write(&self.shown_name(), &e)),
         }
     }
 
@@ -473,7 +630,7 @@ impl Seen {
     /// Checks, from one open file, that `file` is still `self`: same identity,
     /// bytes, rights, group and attributes.
     fn check_file(&self, file: &Path) -> Result<(), Trouble> {
-        let Some((id, rights, bytes)) = read_once_rights(file) else {
+        let Some((id, rights, bytes)) = read_once_rights(file, self.content.len() as u64) else {
             return Err(self.changed());
         };
         if id != self.id || bytes != self.content {
@@ -486,7 +643,7 @@ impl Seen {
     }
 
     fn changed(&self) -> Trouble {
-        let cause = format!("{} changed while Lore was writing.", self.name);
+        let cause = format!("{} changed while Lore was writing.", self.shown_name());
         trouble(cause, AGAIN)
     }
 
@@ -532,7 +689,7 @@ impl Seen {
             format!(
                 "Lore cannot give the new file of {} the group of the document, so its group \
                  would change.",
-                self.name
+                self.shown_name()
             ),
             "Give the document a group that you belong to, or change it by hand.",
         )
@@ -541,7 +698,7 @@ impl Seen {
     fn rights_changed(&self) -> Trouble {
         let cause = format!(
             "The rights or the access list of {} changed while Lore was writing.",
-            self.name
+            self.shown_name()
         );
         trouble(cause, AGAIN)
     }
@@ -551,7 +708,7 @@ impl Seen {
             format!(
                 "Lore cannot carry the access list and the other attributes of {} over to \
                  {shown}, so they would be lost.",
-                self.name
+                self.shown_name()
             ),
             "Keep the collection on another disk, or change the document by hand.",
         )
@@ -570,7 +727,7 @@ impl Seen {
             format!(
                 "{} has an access list that forbids to {what} it. Its copies {kept} have the \
                  same list and stay.",
-                self.name
+                self.shown_name()
             ),
             "Change that list, remove the copies, or leave the document out.",
         )
@@ -589,7 +746,7 @@ impl Seen {
         before: Before,
     ) -> Result<(), Trouble> {
         let failed = |e: &io::Error| {
-            let cause = format!("Could not remove {}: {}.", self.name, e.kind());
+            let cause = format!("Could not remove {}: {}.", self.shown_name(), e.kind());
             trouble(cause, AGAIN)
         };
         let required: Vec<&Confirmed> = [copy, note].into_iter().flatten().collect();
@@ -597,7 +754,7 @@ impl Seen {
         let name = Path::new(&self.file);
         self.check_file(name)?;
         if let Some(lost) = required.iter().find(|file| !file.is_there()) {
-            return Err(lost.lost(&self.name));
+            return Err(lost.lost(&self.shown_name()));
         }
         // Find a free hidden name and write it into the record with the
         // document's own device, inode, size and content BEFORE moving the
@@ -636,7 +793,7 @@ impl Seen {
             let _ = before(Step::Remove, &self.name);
             if let Some(lost) = required.iter().find(|file| !file.is_there()) {
                 let kept = match in_one_step::rename_to_free(&aside, name) {
-                    Ok(()) => self.name.clone(),
+                    Ok(()) => self.shown_name(),
                     Err(_) => self.beside(&self.set_aside(&aside)),
                 };
                 write_folder_through();
@@ -680,7 +837,7 @@ impl Seen {
             }
             if let Some(lost) = required.iter().find(|file| !file.is_there()) {
                 let kept = match in_one_step::rename_to_free(&kept, name) {
-                    Ok(()) => self.name.clone(),
+                    Ok(()) => self.shown_name(),
                     Err(_) => self.beside(&self.set_aside(&kept)),
                 };
                 write_folder_through();
@@ -717,7 +874,7 @@ impl Seen {
         }
         before(Step::Respell, &self.name)
             .and_then(|()| fs::rename(&self.file, new))
-            .map_err(|e| could_not_write(&self.name, &e))?;
+            .map_err(|e| could_not_write(&self.shown_name(), &e))?;
         write_folder_through();
         Ok(())
     }
@@ -725,16 +882,23 @@ impl Seen {
     /// The file `aside` in the folder of the document, as the user reads it.
     fn beside(&self, aside: &Path) -> String {
         let folder = &self.name[..self.name.rfind('/').map_or(0, |i| i + 1)];
-        format!("{folder}{}", aside.display())
+        let name = aside.display().to_string();
+        let suffix = lore_aside_suffix(&name);
+        let head = &name[..name.len() - suffix.len()];
+        let joined = format!("{folder}{head}");
+        let masked =
+            lore_core::privacy::show_native_path(lore_core::Paths::Revealed, Path::new(&joined));
+        format!("{masked}{suffix}")
     }
 
     fn both_kept(&self, aside: &Path, is_placed: bool) -> Trouble {
-        let name = &self.name;
+        let name = self.shown_name();
         let aside = self.beside(aside);
         Trouble {
             cause: format!("{name} was saved while Lore wrote. Both are kept: {name} and {aside}."),
             next: "Compare them and keep what you need.",
             is_placed,
+            kept_aside: true,
         }
     }
 
@@ -756,6 +920,20 @@ impl Seen {
         }
         beside.to_path_buf()
     }
+}
+
+/// The `.lore-aside` or `.lore-aside-<number>` suffix of a file's own name.
+fn lore_aside_suffix(name: &str) -> &str {
+    if name.ends_with(".lore-aside") {
+        return ".lore-aside";
+    }
+    if let Some(at) = name.rfind(".lore-aside-") {
+        let rest = &name[at + ".lore-aside-".len()..];
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return &name[at..];
+        }
+    }
+    ""
 }
 
 /// Whether the current folder still has the path `folder`.
@@ -794,7 +972,7 @@ impl Replacement {
                     failed(e)
                 }
             })?;
-            owner_of(&other.file).map_err(failed)?
+            owner_of(other.open().map_err(failed)?).map_err(failed)?
         };
         let source = Folder::open(Path::new("."))
             .and_then(|here| here.file(Path::new(&seen.file)))
@@ -838,6 +1016,12 @@ impl Replacement {
     /// and the access list may forbid to move or remove the new file. `what`
     /// is what this run does with the document.
     fn try_exchange(&self, new: &Temporary, what: &str, before: Before) -> Result<(), Trouble> {
+        let kind = if what == "move" {
+            WriteKind::MoveOrRemove
+        } else {
+            WriteKind::EditExisting
+        };
+        write_support_trouble(Platform::current(), kind)?;
         let seen = &self.seen;
         let _pinned = seen.pin()?;
         let failed = |e: io::Error| could_not_write(&seen.name, &e);
@@ -917,12 +1101,13 @@ impl Replacement {
         seen.compare()?;
         let meta = meta.map_err(failed)?;
         // The group first: a new group takes some rights away again.
-        same_group(&new.file, &meta).map_err(|_| seen.group_stays())?;
-        give_permissions(&new.file, meta.permissions()).map_err(failed)?;
+        let new_file = new.open().map_err(failed)?;
+        same_group(new_file, &meta).map_err(|_| seen.group_stays())?;
+        give_permissions(new_file, meta.permissions()).map_err(failed)?;
         // The copy carries the rights of the document as they were. Changed
         // since, they would be lost, so the document stays as it is.
         if !new.is_original_as_copied() {
-            narrow_private(&new.file).map_err(failed)?;
+            narrow_private(new_file).map_err(failed)?;
             return Err(seen.rights_changed());
         }
         // Whatever another program saves here from now on comes out.
@@ -1010,7 +1195,7 @@ impl Replacement {
 /// Writes the names in the current folder through to the disk. Not every
 /// system can.
 fn write_folder_through() {
-    let _ = File::open(".").and_then(|folder| write_through(&folder));
+    let _ = open_dir_nonblock(Path::new(".")).and_then(|folder| write_through(&folder));
 }
 
 /// Writes the file or folder through to the disk. The unit tests of this crate
@@ -1027,41 +1212,41 @@ fn write_through(file: &File) -> io::Result<()> {
 /// and its bytes come from one open file, opened once without following a
 /// link.
 fn holds(file: &Path, id: FileId, content: &[u8]) -> bool {
-    read_once(file, &|| ()).is_some_and(|(now, bytes)| now == id && bytes == content)
+    read_once(file, content.len() as u64, &|| ())
+        .is_some_and(|(now, bytes)| now == id && bytes == content)
 }
 
 /// The identity and the content of the regular file `file`, both from one open
-/// file. `between` happens after the identity is known and before the bytes
-/// are read; the tests let a file take the name there.
-fn read_once(file: &Path, between: &dyn Fn()) -> Option<(FileId, Vec<u8>)> {
+/// file, bounded by `limit` bytes. `between` happens after the identity is
+/// known and before the bytes are read; the tests let a file take the name
+/// there.
+fn read_once(file: &Path, limit: u64, between: &dyn Fn()) -> Option<(FileId, Vec<u8>)> {
     let (above, name) = (file.parent()?, file.file_name()?);
     let above = if above.as_os_str().is_empty() {
         Path::new(".")
     } else {
         above
     };
-    let mut open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
+    let open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
     let id = id_of(&open.metadata().ok()?);
     between();
-    let mut bytes = Vec::new();
-    open.read_to_end(&mut bytes).ok()?;
+    let bytes = read_bounded(&open, limit).ok()?;
     Some((id, bytes))
 }
 
 /// The identity, rights/attributes and content of the regular file `file`, all
-/// from one open file without following a link.
-fn read_once_rights(file: &Path) -> Option<(FileId, Changed, Vec<u8>)> {
+/// from one open file without following a link, bounded by `limit` bytes.
+fn read_once_rights(file: &Path, limit: u64) -> Option<(FileId, Changed, Vec<u8>)> {
     let (above, name) = (file.parent()?, file.file_name()?);
     let above = if above.as_os_str().is_empty() {
         Path::new(".")
     } else {
         above
     };
-    let mut open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
+    let open = Folder::open(above).ok()?.file(Path::new(name)).ok()?;
     let id = id_of(&open.metadata().ok()?);
     let rights = changed_at(&open).ok()?;
-    let mut bytes = Vec::new();
-    open.read_to_end(&mut bytes).ok()?;
+    let bytes = read_bounded(&open, limit).ok()?;
     Some((id, rights, bytes))
 }
 
@@ -1093,13 +1278,11 @@ fn remove_if_exact(path: &Path, id: FileId, content: &[u8]) -> bool {
     remove_as_judged(path, &|file| holds(file, id, content)).is_none()
 }
 
-/// Reads all bytes of an already-open file from its start.
-fn read_open_bytes(mut file: &File) -> Option<Vec<u8>> {
+/// Reads all bytes of an already-open file from its start, bounded by `limit`.
+fn read_open_bytes(mut file: &File, limit: u64) -> Option<Vec<u8>> {
     use std::io::Seek;
     file.seek(io::SeekFrom::Start(0)).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    read_bounded(file, limit).ok()
 }
 
 /// Removes the file `name` only if `is_it` says that it is the one to go. It
@@ -1277,6 +1460,18 @@ pub(crate) fn take_away(
     log: Option<&Log>,
     before: Before,
 ) -> Result<(), Stopped> {
+    take_away_for(Platform::current(), seen, copy, note, log, before)
+}
+
+fn take_away_for(
+    platform: Platform,
+    seen: &Seen,
+    copy: Option<&Confirmed>,
+    note: Option<&Confirmed>,
+    log: Option<&Log>,
+    before: Before,
+) -> Result<(), Stopped> {
+    check_write_support(platform, WriteKind::MoveOrRemove)?;
     seen.take_away(copy, note, log, before)
         .map_err(nothing_written)
 }
@@ -1305,7 +1500,7 @@ fn open_own(
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(OwnFile::Missing),
         Err(e) => return Err(e),
     };
-    let mut file = match folder.file(Path::new(name)) {
+    let file = match folder.file(Path::new(name)) {
         Ok(file) => file,
         Err(NotOpened::Unreadable(e)) if e.kind() == ErrorKind::NotFound => {
             return Ok(OwnFile::Missing);
@@ -1320,8 +1515,11 @@ fn open_own(
     if !meta.is_file() || id_of(&meta) != Some(id) {
         return Ok(OwnFile::NotOurs);
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = match read_bounded(&file, MAX_OUTPUT_BYTES) {
+        Ok(bytes) => bytes,
+        Err(ReadBounded::NotRegular | ReadBounded::TooLarge { .. }) => return Ok(OwnFile::NotOurs),
+        Err(ReadBounded::Io(e)) => return Err(e),
+    };
     if checksum(&bytes) != expected_sum {
         return Ok(OwnFile::NotOurs);
     }
@@ -1361,7 +1559,7 @@ pub(crate) fn give_rights(
             return Err(unchanged());
         };
         before(Step::Rights, &shown).map_err(failed)?;
-        let Some(bytes) = read_open_bytes(file) else {
+        let Some(bytes) = read_open_bytes(file, content.len() as u64) else {
             return Err(unchanged());
         };
         if checksum(&bytes) != checksum(content) {
@@ -1433,6 +1631,11 @@ pub(crate) fn make_private_own(
 /// the disk can give it a free name in one step. It need not be able to
 /// exchange two files, which some USB sticks cannot.
 pub(crate) fn may_take_away(seen: &Seen, before: Before) -> Result<(), Stopped> {
+    may_take_away_for(Platform::current(), seen, before)
+}
+
+fn may_take_away_for(platform: Platform, seen: &Seen, before: Before) -> Result<(), Stopped> {
+    check_write_support(platform, WriteKind::MoveOrRemove)?;
     let may = || {
         seen.may_be_written()?;
         let _pinned = seen.pin()?;
@@ -1440,8 +1643,9 @@ pub(crate) fn may_take_away(seen: &Seen, before: Before) -> Result<(), Stopped> 
             true => trouble(format!("{} cannot be written.", seen.folder_name), ""),
             false => could_not_write(&seen.name, &e),
         };
-        let one = Temporary::new(&seen.folder, true).map_err(failed)?;
-        let owner = owner_of(&one.file).map_err(failed)?;
+        let mut one = Temporary::new(&seen.folder, true).map_err(failed)?;
+        let owner = owner_of(one.open().map_err(failed)?).map_err(failed)?;
+        one.close();
         // A copy has the access list of the file, which may keep it here. A stop
         // must not leave the paper in it, so its content goes at once. It is
         // made from the open file, never through its name.
@@ -1498,10 +1702,15 @@ impl Confirmed<'_> {
             path.symlink_metadata().is_ok_and(|meta| meta.is_file()) && file_id(&path) == self.id
         };
         let holds_the_same = || -> io::Result<bool> {
-            let mut file = File::open(&path)?;
-            let id = id_of(&file.metadata()?);
-            let mut now = Vec::new();
-            file.read_to_end(&mut now)?;
+            let file = open_regular_nonblock(&path)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Ok(false);
+            }
+            let id = id_of(&meta);
+            let Ok(now) = read_bounded(&file, self.content.len() as u64) else {
+                return Ok(false);
+            };
             Ok(id == self.id && now == self.content)
         };
         let is_folder = self
@@ -1554,14 +1763,18 @@ pub(crate) fn confirm<'a>(
             return Ok(false);
         }
         let name = Path::new(path.file_name().unwrap_or_default());
-        let file = File::open(name)?;
-        id = id_of(&file.metadata()?);
+        let file = open_regular_nonblock(name)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Ok(false);
+        }
+        id = id_of(&meta);
         if !holds(name, id, content) {
             return Ok(false);
         }
         write_through(&file)?;
         for folder in above.ancestors() {
-            write_through(&File::open(root.join(folder))?)?;
+            write_through(&open_dir_nonblock(&root.join(folder))?)?;
         }
         Ok(true)
     };
@@ -1605,13 +1818,29 @@ pub(crate) fn give_back(root: &Path, aside: &Path, path: &Path) -> Result<(), St
 /// Gives the file the name `new` in its folder, which is another spelling of
 /// its own, in one single step.
 pub(crate) fn respell(seen: &Seen, new: &str, before: Before) -> Result<(), Stopped> {
+    respell_for(Platform::current(), seen, new, before)
+}
+
+fn respell_for(platform: Platform, seen: &Seen, new: &str, before: Before) -> Result<(), Stopped> {
+    check_write_support(platform, WriteKind::MoveOrRemove)?;
     let respelled = seen.respell(OsStr::new(new), before);
     respelled.map_err(nothing_written)
 }
 
 /// Whether the disk takes `new`, a name in the same folder, for the document.
 pub(crate) fn is_same_name(seen: &Seen, new: &str) -> bool {
-    file_id(&seen.folder.join(new)) == seen.id
+    #[cfg(unix)]
+    {
+        file_id(&seen.folder.join(new)) == seen.id
+    }
+    #[cfg(not(unix))]
+    {
+        let candidate = seen.folder.join(new);
+        candidate.symlink_metadata().is_ok()
+            && candidate
+                .canonicalize()
+                .is_ok_and(|real| real == seen.folder.join(&seen.file))
+    }
 }
 
 /// Fails if the document is no longer what was read.
@@ -1640,8 +1869,9 @@ pub(crate) fn clear(root: &Path, path: &Path, is_ours: &dyn Fn(FileId, &[u8]) ->
     let Ok(_pinned) = Pinned::into(&folder) else {
         return;
     };
-    let is_it =
-        |file: &Path| read_once(file, &|| ()).is_some_and(|(id, bytes)| is_ours(id, &bytes));
+    let is_it = |file: &Path| {
+        read_once(file, MAX_OUTPUT_BYTES, &|| ()).is_some_and(|(id, bytes)| is_ours(id, &bytes))
+    };
     remove_as_judged(Path::new(name), &is_it);
 }
 
@@ -1656,8 +1886,19 @@ pub(crate) fn is_temporary(name: &str) -> bool {
         .is_some_and(|(a, b)| is_number(a) && is_number(b))
 }
 
+#[cfg(feature = "test-stops")]
+pub(crate) fn test_stop(point: &str) {
+    if env::var_os("LORE_TEST_STOP").as_deref() == Some(OsStr::new(point)) {
+        use std::io::Read;
+        let _ = writeln!(io::stderr(), "LORE_TEST_STOP:{point}");
+        let _ = io::stderr().flush();
+        let mut buf = [0u8; 1];
+        let _ = io::stdin().read(&mut buf);
+    }
+}
+
 /// Returns the identity and initial rights of the new file, or for
-/// [`Source::Same`] the identity of an empty one that was beside it.
+/// [`Source::Same`] the identity of the linked source file.
 fn put_with(
     root: &Path,
     path: &Path,
@@ -1665,6 +1906,11 @@ fn put_with(
     log: Option<&Log>,
     before: Before,
 ) -> Result<Made, Trouble> {
+    let kind = match source {
+        Source::Text(_) => WriteKind::NewDocument,
+        Source::Like(_, _) | Source::Same(_) => WriteKind::MoveOrRemove,
+    };
+    write_support_trouble(Platform::current(), kind)?;
     let shown = slashed(path);
     let failed = |e: io::Error| could_not_write(&shown, &e);
     let whole = std::path::absolute(root.join(path)).map_err(failed)?;
@@ -1698,6 +1944,57 @@ fn put_with(
             failed(e)
         }
     };
+    if let Source::Same(seen) = source {
+        if let Some(log) = log {
+            log.check()?;
+        }
+        before(Step::Fill, &shown).map_err(failed)?;
+        #[cfg(feature = "test-stops")]
+        test_stop("same-before-link");
+        // The identity of the file that gets the second name, looked up anew.
+        let from_id = || seen.held().ok()?.file_id(Path::new(&seen.file));
+        let not_linked = |e: io::Error| match e.kind() {
+            _ if Path::new(file).symlink_metadata().is_ok() => exists(),
+            ErrorKind::StorageFull => failed(e),
+            _ if is_refused(&e) => cannot_be_written(&root, &folder),
+            _ => is_unprotected(),
+        };
+        before(Step::Link, &shown).map_err(not_linked)?;
+        // Check the journal before `stands_in`, so nothing stands between the
+        // final check on the folder and `link_from`.
+        if let Some(log) = log {
+            log.check()?;
+        }
+        // Only a folder that is moved between this look and the link is missed.
+        if !stands_in(&folder) {
+            let inside = folder.strip_prefix(&root).unwrap_or(&folder);
+            return Err(exchanged(&folder, &folder_name(&root, inside)));
+        }
+        seen.held()
+            .and_then(|held| link_from(&held, &seen.file, file))
+            .map_err(not_linked)?;
+        let linked = Created::at(Path::new(file), &seen.content);
+        if linked.id != seen.id {
+            // Another program has put a file there. If it was put where the first
+            // name leads, that name still holds it, so only the duplicate link goes.
+            let linked_id = linked.id;
+            linked.keep();
+            if linked_id == from_id() {
+                remove_as_judged(Path::new(file), &|f| {
+                    is_file_id(f, linked_id) && from_id() == linked_id
+                });
+            }
+            return Err(seen.changed());
+        }
+        linked.keep();
+        write_folder_through();
+        made.0.clear(); // They stay.
+        return Ok(Made {
+            id: seen.id,
+            rights: (0, 0, 0, Vec::new()),
+            file: None,
+        });
+    }
     let mut new = match source {
         // The new file is made from the open document, never through its name,
         // and starts readable for its owner only (0o600). It gets the rights of
@@ -1706,8 +2003,9 @@ fn put_with(
             let rights = seen.rights().map_err(|_| seen.changed())?;
             let owner = {
                 let own = Temporary::new(&folder, true).map_err(refused)?;
-                same_group(&own.file, &rights).map_err(|_| seen.group_stays())?;
-                owner_of(&own.file).map_err(failed)?
+                let own_file = own.open().map_err(failed)?;
+                same_group(own_file, &rights).map_err(|_| seen.group_stays())?;
+                owner_of(own_file).map_err(failed)?
             };
             let copy = seen.attributes_copied(&folder, owner);
             let copy = copy.ok_or_else(|| seen.attributes_stay(&shown))?;
@@ -1721,7 +2019,7 @@ fn put_with(
             copy
         }
         Source::Text(_) => Temporary::new(&folder, false).map_err(refused)?,
-        Source::Same(_) => Temporary::new(&folder, false).map_err(refused)?,
+        Source::Same(_) => unreachable!(),
     };
     // Counted from the folder itself, so that it goes even if its path leads
     // elsewhere by then.
@@ -1753,14 +2051,17 @@ fn put_with(
                 return Err(seen.is_locked("move", &names.join(", ")));
             }
         }
-        Source::Same(_) => {}
+        Source::Same(_) => unreachable!(),
     }
+    new.close();
     let expected: &[u8] = match source {
         Source::Text(content) | Source::Like(content, _) => content,
-        Source::Same(seen) => &seen.content,
+        Source::Same(_) => unreachable!(),
     };
     // Keep the open file from before it gets its name so `give_rights` never
-    // has to open it again.
+    // has to open it again on Unix. On Windows keeping it open blocks removal
+    // of the temporary name.
+    #[cfg(unix)]
     let (kept_file, made_rights) = if let Source::Like(_, _) = source {
         let open = Folder::open(Path::new("."))
             .and_then(|here| here.file(Path::new(&new.name)))
@@ -1776,11 +2077,10 @@ fn put_with(
     } else {
         (None, (0, 0, 0, Vec::new()))
     };
+    #[cfg(not(unix))]
+    let (kept_file, made_rights): (Option<File>, Changed) = (None, (0, 0, 0, Vec::new()));
     // The identity of the file that gets the second name, looked up anew.
-    let from_id = || match source {
-        Source::Same(seen) => seen.held().ok()?.file_id(Path::new(&seen.file)),
-        _ => file_id(Path::new(&new.name)),
-    };
+    let from_id = || file_id(Path::new(&new.name));
     let not_linked = |e: io::Error| match e.kind() {
         _ if Path::new(file).symlink_metadata().is_ok() => exists(),
         ErrorKind::StorageFull => failed(e),
@@ -1797,17 +2097,8 @@ fn put_with(
             return Err(seen.rights_changed());
         }
     }
-    match source {
-        Source::Same(seen) => seen
-            .held()
-            .and_then(|held| link_from(&held, &seen.file, file)),
-        _ => fs::hard_link(&new.name, file),
-    }
-    .map_err(not_linked)?;
-    let id = match source {
-        Source::Same(seen) => seen.id,
-        _ => temporary.id,
-    };
+    fs::hard_link(&new.name, file).map_err(not_linked)?;
+    let id = temporary.id;
     let linked = Created::at(Path::new(file), expected);
     if linked.id != id {
         // Another program has put a file there. If it was put where the first
@@ -1819,10 +2110,10 @@ fn put_with(
                 is_file_id(f, linked_id) && from_id() == linked_id
             });
         }
-        return Err(match source {
-            Source::Same(seen) => seen.changed(),
-            _ => trouble(format!("{shown} changed while Lore was writing."), AGAIN),
-        });
+        return Err(trouble(
+            format!("{shown} changed while Lore was writing."),
+            AGAIN,
+        ));
     }
     if let Source::Like(_, seen) = source {
         let keep_both = || {
@@ -1849,7 +2140,7 @@ fn put_with(
             return Err(seen.rights_changed());
         }
         let is_unchanged = kept_file.as_ref().is_some_and(|open| {
-            read_open_bytes(open).is_some_and(|bytes| bytes == expected)
+            read_open_bytes(open, expected.len() as u64).is_some_and(|bytes| bytes == expected)
                 && changed_at(open).is_ok_and(|now| now == made_rights)
         });
         if !is_unchanged {
@@ -1928,10 +2219,9 @@ fn probe(folder: &Folder) -> io::Result<()> {
     // Only the file that was made, still readable and empty, goes.
     let made = File::from(file).metadata().map(|meta| id_of(&meta))?;
     let is_empty_own = || -> Option<bool> {
-        let mut open = folder.file(Path::new(&name)).ok()?;
+        let open = folder.file(Path::new(&name)).ok()?;
         let id = id_of(&open.metadata().ok()?);
-        let mut bytes = Vec::new();
-        open.read_to_end(&mut bytes).ok()?;
+        let bytes = read_bounded(&open, 0).ok()?;
         Some(id == made && bytes.is_empty())
     };
     if is_empty_own() == Some(true) {
@@ -1981,7 +2271,7 @@ fn without_access_list(_: &File) -> io::Result<()> {
 #[cfg(not(unix))]
 fn probe(folder: &Folder) -> io::Result<()> {
     let _pinned = Pinned::into(folder)?;
-    Temporary::new(folder.path(), true).map(drop)
+    Temporary::new(folder.path(), false).map(drop)
 }
 
 /// Whether a file can get the name `new` in one step, which nothing else can
@@ -2003,7 +2293,7 @@ pub(crate) fn may_link(
             let _pinned = seen.pin()?;
             let owner = {
                 let own = Temporary::new(&seen.folder, true).map_err(failed)?;
-                owner_of(&own.file).map_err(failed)?
+                owner_of(own.open().map_err(failed)?).map_err(failed)?
             };
             let copy = seen.attributes_copied(&seen.folder, owner);
             if let Some(Err(kept)) = copy.map(|copy| copy.can_go()) {
@@ -2013,7 +2303,8 @@ pub(crate) fn may_link(
         let folder = root.join(inside);
         let held = hold(root).and_then(|root| below(&root, inside));
         let _pinned = held.and_then(|held| Pinned::into(&held)).map_err(failed)?;
-        let made = Temporary::new(&folder, true).map_err(failed)?;
+        let mut made = Temporary::new(&folder, true).map_err(failed)?;
+        made.close();
         let link = |second: &OsStr| match old {
             Some(seen) => seen
                 .held()
@@ -2066,6 +2357,15 @@ pub fn may_replace(seen: &Seen) -> Result<(), Stopped> {
 /// are still what was read. For a run that replaces many documents one after
 /// the other: a file of Lore's own lies beside only one of them at a time.
 pub(crate) fn may_replace_all(changes: &[Replacement], before: Before) -> Result<(), Stopped> {
+    may_replace_all_for(Platform::current(), changes, before)
+}
+
+fn may_replace_all_for(
+    platform: Platform,
+    changes: &[Replacement],
+    before: Before,
+) -> Result<(), Stopped> {
+    check_write_support(platform, WriteKind::EditExisting)?;
     for change in changes {
         let may = || {
             change.seen.may_be_written()?;
@@ -2093,6 +2393,12 @@ pub(crate) fn may_move(seen: &Seen) -> Result<(), Stopped> {
 }
 
 fn may_be_exchanged(seen: &Seen, what: &str) -> Result<(), Stopped> {
+    let kind = if what == "move" {
+        WriteKind::MoveOrRemove
+    } else {
+        WriteKind::EditExisting
+    };
+    check_write_support(Platform::current(), kind)?;
     seen.may_be_written().map_err(nothing_written)?;
     let as_it_is = Replacement {
         seen: seen.clone(),
@@ -2157,6 +2463,11 @@ fn compare_own(place: &Path, name: &str) -> Result<(), Trouble> {
 /// there between that look and the exchange loses it, so this is not for
 /// documents.
 pub fn renew(root: &Path, name: &str, content: &[u8]) -> Result<(), Stopped> {
+    renew_for(Platform::current(), root, name, content)
+}
+
+fn renew_for(platform: Platform, root: &Path, name: &str, content: &[u8]) -> Result<(), Stopped> {
+    check_write_support(platform, WriteKind::EditExisting)?;
     let renew = || {
         let failed = |e: io::Error| could_not_write(name, &e);
         let place = place_of_own(root, name).map_err(failed)?;
@@ -2172,8 +2483,10 @@ fn renew_here(place: PathBuf, name: &str, content: &[u8]) -> Result<(), Trouble>
     let folder = place.parent().unwrap_or(&place);
     let mut new = Temporary::new(folder, false).map_err(failed)?;
     new.fill(content).map_err(failed)?;
+    new.close();
     compare_own(&place, name)?;
     fs::rename(&new.name, name).map_err(failed)?;
+    new._created.keep();
     own_files().insert(place, (new._created.id, content.to_vec()));
     write_folder_through();
     Ok(())
@@ -2182,6 +2495,11 @@ fn renew_here(place: PathBuf, name: &str, content: &[u8]) -> Result<(), Trouble>
 /// Removes a file of Lore's own from the folder `root`, if it is the one that
 /// this program wrote or read last. One that is gone already is no trouble.
 pub fn remove(root: &Path, name: &str) -> Result<(), Stopped> {
+    remove_for(Platform::current(), root, name)
+}
+
+fn remove_for(platform: Platform, root: &Path, name: &str) -> Result<(), Stopped> {
+    check_write_support(platform, WriteKind::MoveOrRemove)?;
     let remove = || {
         let kept = |kind| trouble(format!("Could not remove {name}: {kind}."), AGAIN);
         let failed = |e: io::Error| kept(e.kind());
@@ -2240,21 +2558,68 @@ fn enter(
     shown: &str,
     made: &mut MadeFolders,
 ) -> Result<(PathBuf, Folder), Trouble> {
+    enter_for(Platform::current(), root, top, names, shown, made)
+}
+
+#[cfg(test)]
+type EnterHook = Box<dyn FnMut(&Path, &OsStr)>;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_ENTER: std::cell::RefCell<Option<EnterHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_enter_hook(parent: &Path, name: &OsStr) {
+    BEFORE_ENTER.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(parent, name);
+        }
+    });
+}
+
+fn enter_for(
+    platform: Platform,
+    root: &Path,
+    top: Folder,
+    names: &[&OsStr],
+    shown: &str,
+    made: &mut MadeFolders,
+) -> Result<(PathBuf, Folder), Trouble> {
     let failed = |e: io::Error| could_not_write(shown, &e);
     let mut folder = top;
     for name in names {
         free_of_capitals(name, None, shown)?;
-        let new = match fs::create_dir(name) {
-            Ok(()) => folder_id(Path::new(name)),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
-            Err(e) if is_refused(&e) => return Err(cannot_be_written(root, folder.path())),
-            Err(e) => return Err(failed(e)),
-        };
-        if new.is_some() {
-            made.0.push((name.into(), new));
+        #[cfg(test)]
+        run_enter_hook(folder.path(), name);
+        if platform == Platform::Unix {
+            let new = match fs::create_dir(name) {
+                Ok(()) => folder_id(Path::new(name)),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+                Err(e) if is_refused(&e) => return Err(cannot_be_written(root, folder.path())),
+                Err(e) => return Err(failed(e)),
+            };
+            if new.is_some() {
+                made.0.push((name.into(), new));
+            }
         }
         let next = match folder.folder(Path::new(name)) {
             Ok(next) => next,
+            Err(NotOpened::Unreadable(e))
+                if platform != Platform::Unix && e.kind() == ErrorKind::NotFound =>
+            {
+                let at = folder.path().join(name);
+                let inside = at.strip_prefix(root).unwrap_or(&at);
+                return Err(trouble(
+                    format!(
+                        "{} does not exist, and Lore cannot create missing folders safely on \
+                         this platform in 0.1.0.",
+                        folder_name(root, inside)
+                    ),
+                    "Create the folder first, then run again.",
+                ));
+            }
             Err(NotOpened::Exchanged)
                 if Path::new(name)
                     .symlink_metadata()
@@ -2378,9 +2743,32 @@ fn tree_path(inside: &Path) -> TreePath {
 }
 
 fn slashed(path: &Path) -> String {
-    let parts: Vec<_> = path.iter().map(OsStr::to_string_lossy).collect();
-    // The first part of a whole path is a slash itself.
-    parts.join("/").replacen("//", "/", 1)
+    let mut out = String::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(prefix) => out.push_str(&prefix.as_os_str().to_string_lossy()),
+            Component::RootDir => out.push('/'),
+            Component::CurDir => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push('.');
+            }
+            Component::ParentDir => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str("..");
+            }
+            Component::Normal(name) => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(&name.to_string_lossy());
+            }
+        }
+    }
+    out
 }
 
 /// A folder of the collection as the user reads it, as `guides/`. The root
@@ -2548,9 +2936,9 @@ fn owner_of(file: &File) -> io::Result<u32> {
 
 /// New content under a name of its own, beside its place.
 struct Temporary {
-    file: File,
     name: OsString,
     _created: Created,
+    file: Option<File>,
     /// The open document that this is a copy of, and its rights as they were
     /// right before the copy.
     original: Option<(File, Changed)>,
@@ -2661,20 +3049,36 @@ fn same_group(_: &File, _: &fs::Metadata) -> io::Result<()> {
 }
 
 impl Temporary {
+    fn open(&self) -> io::Result<&File> {
+        self.file.as_ref().ok_or_else(|| ErrorKind::Other.into())
+    }
+
+    /// Closes the open write handle on non-Unix systems so Windows can remove
+    /// the temporary name after creating a new document. On Unix the handle
+    /// stays open so the inode cannot be reused while cleanup holds the name.
+    fn close(&mut self) {
+        #[cfg(not(unix))]
+        {
+            self.file = None;
+        }
+    }
+
     /// Makes the file in the current folder, which is `folder`.
     fn new(folder: &Path, is_private: bool) -> io::Result<Temporary> {
+        #[cfg(not(unix))]
+        if is_private {
+            return Err(ErrorKind::Unsupported.into());
+        }
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         if is_private {
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         }
-        #[cfg(not(unix))]
-        let _ = is_private;
         let (name, file) = with_free_name(|name| options.open(name))?;
         let _created = Created::at(&folder.join(&name), b"");
         Ok(Temporary {
-            file,
+            file: Some(file),
             name,
             _created,
             original: None,
@@ -2740,7 +3144,7 @@ impl Temporary {
             }
             give_permissions(&file, fs::Permissions::from_mode(0o600))?;
             Ok(Some(Temporary {
-                file,
+                file: Some(file),
                 name,
                 _created,
                 original: Some((source, changed)),
@@ -2756,7 +3160,7 @@ impl Temporary {
             let mut new = Temporary::new(folder, true)?;
             // The document has no access list, so its new file has none
             // either, also if its folder hands one to every new file.
-            without_access_list(&new.file)?;
+            without_access_list(new.open()?)?;
             new.original = Some((source, changed));
             Ok(Some(new))
         }
@@ -2774,15 +3178,16 @@ impl Temporary {
     /// Whether the name of the file still leads to it.
     fn is_at_its_name(&self) -> Option<()> {
         let at_name = Path::new(&self.name).symlink_metadata().ok()?;
-        let opened = self.file.metadata().ok()?;
+        let opened = self.file.as_ref()?.metadata().ok()?;
         let is_same = at_name.is_file() && id_of(&at_name) == id_of(&opened);
         is_same.then_some(())
     }
 
     fn fill(&mut self, content: &[u8]) -> io::Result<()> {
-        self.file.set_len(0)?;
-        (&self.file).write_all(content)?;
-        write_through(&self.file)?;
+        let mut file = self.open()?;
+        file.set_len(0)?;
+        file.write_all(content)?;
+        write_through(file)?;
         self._created.set_content(content);
         Ok(())
     }
@@ -2928,6 +3333,7 @@ mod tests {
 
     /// Shows only a file that is put there before the guard checks the identity.
     /// One that comes between this check and the removal would be removed.
+    #[cfg(unix)]
     #[test]
     fn a_file_put_in_the_place_of_the_old_document_is_not_removed() {
         let scratch = Scratch::with(&["a.md"]);
@@ -2975,6 +3381,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn documents_are_replaced_and_nothing_else_is_left() {
         let scratch = Scratch::with(&["a.md", "bills/b.md", "c.md"]);
@@ -2982,6 +3389,7 @@ mod tests {
         assert_eq!(scratch.files(), ["a.md=new", "bills/b.md=new", "c.md=old"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_file_with_a_name_like_those_of_lore_is_lost() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3235,6 +3643,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_full_disk_leaves_every_document_whole() {
         let scratch = Scratch::with(&["a.md", "b.md"]);
@@ -3249,6 +3658,7 @@ mod tests {
         assert_eq!(scratch.files(), ["a.md=old", "b.md=old"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_document_that_changed_before_the_first_write_stops_all() {
         for text in [Some("mine"), None] {
@@ -3269,6 +3679,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_change_in_the_middle_stops_there_and_the_same_call_finishes() {
         let names = ["a.md", "b.md", "c.md"];
@@ -3290,6 +3701,7 @@ mod tests {
         assert_eq!(scratch.files(), ["a.md=new", "b.md=new", "c.md=new"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stop_at_any_step_leaves_the_old_or_the_new_document() {
         let names = ["a.md", "b.md"];
@@ -3330,6 +3742,7 @@ mod tests {
 
     /// Saves `text` as the document `name`, as an editor does: into the file, or
     /// as a new file in its place.
+    #[cfg(unix)]
     fn save(scratch: &Scratch, name: &str, text: &str, in_a_new_file: bool) -> io::Result<()> {
         let place = scratch.root().join(name);
         if !in_a_new_file {
@@ -3340,6 +3753,7 @@ mod tests {
         fs::rename(draft, place)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_text_saved_before_the_exchange_stays_where_it_is() {
         for step in [Step::CompareAgain, Step::Exchange] {
@@ -3361,6 +3775,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_document_removed_before_the_exchange_stays_away() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3374,6 +3789,7 @@ mod tests {
 
     /// Saves `first` before the exchange, so that it has to go back, and does
     /// `then` right before that.
+    #[cfg(unix)]
     fn while_it_goes_back(
         scratch: &Scratch,
         name: &str,
@@ -3387,6 +3803,7 @@ mod tests {
         replace_with(&scratch.changes(&[name]), &steps).unwrap_err()
     }
 
+    #[cfg(unix)]
     #[test]
     fn two_texts_saved_around_the_exchange_are_both_kept() {
         for in_a_new_file in [true, false] {
@@ -3410,6 +3827,7 @@ mod tests {
     }
 
     /// The old document and `mine` are both there, and Lore names both.
+    #[cfg(unix)]
     fn both_are_kept(scratch: &Scratch, steps: Before, case: &str) {
         let stopped = replace_with(&scratch.changes(&["a.md"]), steps).expect_err(case);
         assert_eq!(
@@ -3422,6 +3840,7 @@ mod tests {
         assert_eq!(files, ["a.md.lore-aside=old", "a.md=mine"], "{case}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_document_saved_after_the_exchange_is_kept_with_the_old_one() {
         for in_a_new_file in [true, false] {
@@ -3433,6 +3852,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_new_text_replaced_before_the_exchange_does_not_end_as_done() {
         for step in [Step::Compare, Step::CompareAgain, Step::Exchange] {
@@ -3448,6 +3868,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_document_removed_after_the_exchange_gets_its_old_text_back() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3464,6 +3885,7 @@ mod tests {
     }
 
     /// Lore must not name a second file that is not there.
+    #[cfg(unix)]
     #[test]
     fn an_old_document_that_somebody_removed_is_not_called_kept() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3477,6 +3899,7 @@ mod tests {
         assert_eq!(scratch.files(), ["a.md=new"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_text_goes_back_also_if_the_new_document_is_gone() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3486,6 +3909,7 @@ mod tests {
         assert_eq!(scratch.files(), ["a.md=first"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_text_that_cannot_go_back_is_kept_beside_the_new_document() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3498,6 +3922,7 @@ mod tests {
         assert_eq!(scratch.files(), ["a.md.lore-aside=first", "a.md=new"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_disk_that_cannot_exchange_is_refused_before_the_first_write() {
         for kind in [ErrorKind::Unsupported, ErrorKind::InvalidInput] {
@@ -3517,6 +3942,7 @@ mod tests {
 
     /// In each round another program saves one text while Lore replaces the
     /// document, every time a little later. Whatever Lore says, it is there.
+    #[cfg(unix)]
     #[test]
     fn a_text_saved_at_any_moment_is_there_afterwards() {
         const ROUNDS: u32 = 200;
@@ -3546,6 +3972,7 @@ mod tests {
         assert!(stopped > 0, "{written} written, no text came in between");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_document_that_cannot_be_put_in_place_keeps_its_old_text() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3612,7 +4039,8 @@ mod tests {
         for path in ["out.md", "out/b.md", "../out.md"] {
             let path = root.join(path);
             let stopped = look(&root, &path).unwrap_err();
-            let message = format!("{} lies outside affairs/. Nothing written.", path.display());
+            let shown = lore_core::privacy::show_native_path(lore_core::Paths::Revealed, &path);
+            let message = format!("{shown} lies outside affairs/. Nothing written.");
             assert_eq!(stopped.message(), message);
         }
         let new = create(&root, Path::new("out/new.md"), b"new").unwrap_err();
@@ -3623,6 +4051,7 @@ mod tests {
         assert_eq!(fs::read_dir(scratch.0.join("out")).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn what_is_no_document_is_refused() {
         let scratch = Scratch::with(&["bills/a.md"]);
@@ -3690,6 +4119,7 @@ mod tests {
         assert_eq!(scratch.files(), ["a.md=old", "guides/b.md=mine"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_new_text_replaced_before_it_gets_its_name_does_not_end_as_done() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3722,6 +4152,7 @@ mod tests {
         assert!(!root.join("new").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_of_lores_own_is_renewed_and_removed() {
         let scratch = Scratch::with(&["a.md"]);
@@ -3757,6 +4188,7 @@ mod tests {
         assert_eq!(scratch.files(), ["x/b.md=new", "x/b.pdf=old"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_text_saved_while_a_document_is_taken_away_is_kept() {
         for (step, in_a_new_file) in [
@@ -3803,6 +4235,7 @@ mod tests {
         assert_eq!(scratch.files(), ["b.tmp=mine"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_that_lore_did_not_write_or_read_is_no_file_of_its_own() {
         let scratch = Scratch::with(&["a.md", "own.json"]);
@@ -3958,6 +4391,7 @@ mod tests {
         }
     }
     /// The file that Lore made for a moment in `folder`, if there is one.
+    #[cfg(unix)]
     fn temporary_in(folder: &Path) -> io::Result<PathBuf> {
         let names = fs::read_dir(folder)?.flatten();
         let mut found = names.filter(|entry| entry.file_name().to_str().is_some_and(is_temporary));
@@ -3965,6 +4399,7 @@ mod tests {
         Ok(entry.path())
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_save_into_the_old_document_right_before_it_goes_stays() {
         let scratch = Scratch::with(&["bills/a.md"]);
@@ -4031,6 +4466,7 @@ mod tests {
         assert!(!root.join("bills/new.md").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn identity_and_bytes_come_from_one_open_file() {
         let scratch = Scratch::with(&["a.md", "b.md"]);
@@ -4039,7 +4475,7 @@ mod tests {
         let id = file_id(&a);
         // Another file takes the name between the two looks.
         let swap = || fs::rename(&b, &a).unwrap();
-        let (now, bytes) = read_once(&a, &swap).unwrap();
+        let (now, bytes) = read_once(&a, MAX_OUTPUT_BYTES, &swap).unwrap();
         assert_eq!((now, bytes), (id, b"mine".to_vec()));
         // The file now under that name holds "old", but it is not `id`.
         assert!(!holds(&a, id, b"old"));
@@ -4066,6 +4502,7 @@ mod tests {
         );
         assert!(!root.join("bills/c.md").exists());
     }
+    #[cfg(unix)]
     #[test]
     fn a_save_into_a_document_right_before_it_is_taken_away_stays() {
         let scratch = Scratch::with(&["bills/a.md"]);
@@ -4508,6 +4945,7 @@ mod tests {
         assert_eq!(fs::read(&dst).unwrap(), b"edited late");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_copy_changed_while_its_trial_link_exists_keeps_its_text() {
         let scratch = Scratch::with(&["a.md"]);
@@ -4536,5 +4974,258 @@ mod tests {
             fs::read_to_string(&copy2_name).unwrap(),
             "changed before can_go"
         );
+    }
+
+    #[test]
+    fn slashed_formats_relative_and_absolute_paths_cleanly() {
+        assert_eq!(slashed(Path::new("bills/a.md")), "bills/a.md");
+        assert_eq!(slashed(Path::new("/b.md")), "/b.md");
+        assert_eq!(slashed(Path::new("../b.md")), "../b.md");
+        assert_eq!(slashed(Path::new("./guides/c.md")), "./guides/c.md");
+        assert_eq!(slashed(Path::new("")), "");
+        #[cfg(windows)]
+        {
+            assert_eq!(slashed(Path::new(r"C:\docs\a.md")), "C:/docs/a.md");
+            assert_eq!(slashed(Path::new(r"bills\a.md")), "bills/a.md");
+        }
+    }
+
+    fn tree_snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                if path.is_dir() {
+                    out.insert(rel, None);
+                    collect(base, &path, out);
+                } else {
+                    out.insert(rel, Some(fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        collect(root, root, &mut out);
+        out
+    }
+
+    #[test]
+    fn check_write_support_decides_by_platform_and_kind() {
+        for kind in [
+            WriteKind::NewDocument,
+            WriteKind::EditExisting,
+            WriteKind::MoveOrRemove,
+            WriteKind::IndexOutput,
+        ] {
+            assert!(check_write_support(Platform::Unix, kind).is_ok());
+        }
+        assert!(check_write_support(Platform::Windows, WriteKind::NewDocument).is_ok());
+        for kind in [
+            WriteKind::EditExisting,
+            WriteKind::MoveOrRemove,
+            WriteKind::IndexOutput,
+        ] {
+            let msg = check_write_support(Platform::Windows, kind)
+                .unwrap_err()
+                .message();
+            assert!(
+                msg.contains("not supported on Windows in Lore 0.1.0"),
+                "{msg}"
+            );
+            assert!(msg.contains("concurrent save"), "{msg}");
+            assert!(msg.contains("access rights"), "{msg}");
+            assert!(
+                msg.contains("reading, checking, and creating new documents work"),
+                "{msg}"
+            );
+        }
+        assert!(check_write_support(Platform::Other, WriteKind::NewDocument).is_ok());
+        assert!(check_write_support(Platform::Other, WriteKind::EditExisting).is_err());
+    }
+
+    #[test]
+    fn windows_refusal_leaves_folder_untouched() {
+        let scratch = Scratch::with(&["a.md", "bills/b.md"]);
+        let root = scratch.root();
+        let changes = scratch.changes(&["a.md", "bills/b.md"]);
+        let seen = look(&root, &root.join("a.md")).unwrap();
+        let nothing: Before = &|_, _| Ok(());
+        let before = tree_snapshot(&scratch.0);
+
+        let err = replace_with_record_for(Platform::Windows, &changes, None, nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = may_replace_all_for(Platform::Windows, &changes, nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = take_away_for(Platform::Windows, &seen, None, None, None, nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = may_take_away_for(Platform::Windows, &seen, nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = respell_for(Platform::Windows, &seen, "A.md", nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = renew_for(Platform::Windows, &root, "own.json", b"new").unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = remove_for(Platform::Windows, &root, "own.json").unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+    }
+
+    #[test]
+    fn enter_for_refuses_missing_folder_on_windows_without_creating_it() {
+        let scratch = Scratch::with(&["notes/a.md"]);
+        let root = scratch.root();
+        let before = tree_snapshot(&scratch.0);
+
+        // Missing folder: refused before `create_dir`, nothing written.
+        {
+            let top = hold(&root).unwrap();
+            let _pinned = Pinned::into(&top).unwrap();
+            let mut made = MadeFolders(Vec::new());
+            let err = enter_for(
+                Platform::Windows,
+                &root,
+                top,
+                &[OsStr::new("missing"), OsStr::new("sub")],
+                "missing/sub/doc.md",
+                &mut made,
+            )
+            .unwrap_err();
+            assert!(
+                err.cause
+                    .contains("cannot create missing folders safely on this platform in 0.1.0"),
+                "{}",
+                err.cause
+            );
+            assert!(made.0.is_empty());
+        }
+        assert!(!root.join("missing").exists());
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        // Existing folder: still opens cleanly on Windows so `lore new` works.
+        {
+            let top = hold(&root).unwrap();
+            let _pinned = Pinned::into(&top).unwrap();
+            let mut made = MadeFolders(Vec::new());
+            let (inside, _folder) = enter_for(
+                Platform::Windows,
+                &root,
+                top,
+                &[OsStr::new("notes")],
+                "notes/fresh.md",
+                &mut made,
+            )
+            .unwrap();
+            assert_eq!(inside, root.join("notes"));
+            assert!(made.0.is_empty());
+        }
+
+        // Folder exists when `enter_for` starts, then disappears inside
+        // `enter_for` via a test-only hook (where an earlier `exists()` check
+        // would already have passed). Outside Unix, `enter_for` never calls
+        // `create_dir`, so it refuses and does not recreate the removed folder.
+        struct ResetEnterHook;
+        impl Drop for ResetEnterHook {
+            fn drop(&mut self) {
+                BEFORE_ENTER.with(|cell| *cell.borrow_mut() = None);
+            }
+        }
+        let ephemeral = root.join("ephemeral");
+        fs::create_dir(&ephemeral).unwrap();
+        assert!(ephemeral.is_dir());
+        let removed = std::rc::Rc::new(Cell::new(false));
+        let removed_flag = std::rc::Rc::clone(&removed);
+        BEFORE_ENTER.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move |parent, name| {
+                if name == OsStr::new("ephemeral") {
+                    fs::remove_dir(parent.join(name)).unwrap();
+                    removed_flag.set(true);
+                }
+            }));
+        });
+        let _reset = ResetEnterHook;
+        {
+            let top = hold(&root).unwrap();
+            let _pinned = Pinned::into(&top).unwrap();
+            let mut made = MadeFolders(Vec::new());
+            let err = enter_for(
+                Platform::Windows,
+                &root,
+                top,
+                &[OsStr::new("ephemeral")],
+                "ephemeral/fresh.md",
+                &mut made,
+            )
+            .unwrap_err();
+            assert!(
+                err.cause.contains("ephemeral/")
+                    && err
+                        .cause
+                        .contains("cannot create missing folders safely on this platform in 0.1.0"),
+                "{}",
+                err.cause
+            );
+            assert!(made.0.is_empty());
+        }
+        assert!(removed.get(), "test hook did not run");
+        assert!(!ephemeral.exists());
+        assert_eq!(before, tree_snapshot(&scratch.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_replace_and_remove_refuse_without_touching_disk() {
+        let scratch = Scratch::with(&["a.md"]);
+        let root = scratch.root();
+        let seen = look(&root, &root.join("a.md")).unwrap();
+        let nothing: Before = &|_, _| Ok(());
+        let before = tree_snapshot(&scratch.0);
+
+        let err = replace(&scratch.changes(&["a.md"])).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = may_take_away(&seen, nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = take_away(&seen, None, None, None, nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
+
+        let err = respell(&seen, "A.md", nothing).unwrap_err();
+        assert!(err
+            .message()
+            .contains("not supported on Windows in Lore 0.1.0"));
+        assert_eq!(before, tree_snapshot(&scratch.0));
     }
 }

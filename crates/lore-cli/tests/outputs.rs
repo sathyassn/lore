@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{scratch, write};
+use common::{scratch, shown_path, write};
 use lore_core::ArtifactKind::{self, Manifest, Markdown};
 use lore_core::Paths;
 use lore_edit::outputs::{file_id, write_outputs, Outputs};
@@ -44,7 +44,7 @@ fn a_file_that_appears_before_the_reservation_is_kept() {
     assert_eq!(read(&target), "hand-written\n");
     let expected = format!(
         "{} changed since this run began. Nothing written. Run again.",
-        target.display()
+        shown_path(&target)
     );
     assert_eq!(result.unwrap_err(), expected);
     assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
@@ -74,7 +74,7 @@ fn a_file_that_takes_the_place_of_a_reservation_is_kept() {
     assert_eq!(read(&first), "generated\n");
     let expected = format!(
         "{} changed since this run began. Only the file before it was written. Run again.",
-        second.display()
+        shown_path(&second)
     );
     assert_eq!(result.unwrap_err(), expected);
     assert_eq!(fs::read_dir(&base).unwrap().count(), 2);

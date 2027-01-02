@@ -5,9 +5,137 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+/// The largest existing output or document that Lore reads back into memory
+/// when no smaller `max_file_bytes` applies: 64 MiB.
+pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The largest settings file (`lore.yaml` or an extended file) that Lore
+/// reads: 4 MiB.
+pub const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The largest control or auxiliary file (preview, unfinished record,
+/// `.gitignore`, `AGENTS.md`, skill, or Git hook) that Lore reads: 16 MiB.
+pub const MAX_CONTROL_BYTES: u64 = 16 * 1024 * 1024;
+/// Why a bounded read of an open file stopped.
+#[derive(Debug)]
+pub enum ReadBounded {
+    /// The path or open handle is not a regular file (e.g. a directory,
+    /// named pipe, or device).
+    NotRegular,
+    /// The file exceeds `limit` bytes, either by its metadata length or while
+    /// reading.
+    TooLarge {
+        size: u64,
+        limit: u64,
+    },
+    Io(io::Error),
+}
+
+/// A number of bytes in the largest binary unit that needs no fraction.
+pub fn format_limit(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    match bytes {
+        0 => "0 bytes".to_string(),
+        _ if bytes.is_multiple_of(MIB) => format!("{} MiB", bytes / MIB),
+        _ if bytes.is_multiple_of(KIB) => format!("{} KiB", bytes / KIB),
+        _ => format!("{bytes} bytes"),
+    }
+}
+
+/// Reads from `reader` into `bytes`, refusing if `reported_len` or the total
+/// bytes read exceed `limit`.
+///
+/// Checks `reported_len > limit` first so an already-oversized file is
+/// rejected without reading any bytes, then reads through
+/// `take(remaining.saturating_add(1))`: if a file grows after its metadata
+/// length was read, at most one extra probe byte past `limit` is read to
+/// detect the overflow and return [`ReadBounded::TooLarge`].
+pub fn read_bounded_from_reader<R: Read>(
+    reader: R,
+    bytes: &mut Vec<u8>,
+    reported_len: u64,
+    limit: u64,
+) -> Result<(), ReadBounded> {
+    if reported_len > limit {
+        return Err(ReadBounded::TooLarge {
+            size: reported_len,
+            limit,
+        });
+    }
+    let already = bytes.len() as u64;
+    if already > limit {
+        return Err(ReadBounded::TooLarge {
+            size: already,
+            limit,
+        });
+    }
+    let remaining = limit - already;
+    reader
+        .take(remaining.saturating_add(1))
+        .read_to_end(bytes)
+        .map_err(ReadBounded::Io)?;
+    if bytes.len() as u64 > limit {
+        return Err(ReadBounded::TooLarge {
+            size: bytes.len() as u64,
+            limit,
+        });
+    }
+    Ok(())
+}
+
+/// Reads the rest of an open `file` into `bytes`, refusing if the file's
+/// metadata length or the total bytes read exceed `limit`.
+///
+/// Checks `file.metadata()?.len() > limit` first so a huge file is rejected
+/// before allocating, then delegates to [`read_bounded_from_reader`], which
+/// reads at most one extra probe byte past `limit` to detect a file that grows
+/// while being read.
+pub fn read_bounded_into(file: &File, bytes: &mut Vec<u8>, limit: u64) -> Result<(), ReadBounded> {
+    let meta = file.metadata().map_err(ReadBounded::Io)?;
+    if !meta.is_file() {
+        return Err(ReadBounded::NotRegular);
+    }
+    read_bounded_from_reader(file, bytes, meta.len(), limit)
+}
+/// Reads an open `file` from its current position, refusing if it exceeds
+/// `limit` bytes.
+pub fn read_bounded(file: &File, limit: u64) -> Result<Vec<u8>, ReadBounded> {
+    let mut bytes = Vec::new();
+    read_bounded_into(file, &mut bytes, limit)?;
+    Ok(bytes)
+}
+
+/// Opens `path` read-only without blocking on a named pipe on Unix. Callers
+/// must still check `file.metadata()?.is_file()` before reading.
+pub fn open_regular_nonblock(path: &Path) -> io::Result<File> {
+    system::open_regular_nonblock(path)
+}
+
+/// Opens an existing directory at `path` read-only without blocking on Unix.
+pub fn open_dir_nonblock(path: &Path) -> io::Result<File> {
+    system::open_dir_nonblock(path)
+}
+
+/// Opens the regular file at `path` (non-blocking on Unix so a pipe race never
+/// hangs) and reads it with [`read_bounded`].
+pub fn read_path_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ReadBounded> {
+    let meta = path.metadata().map_err(ReadBounded::Io)?;
+    if !meta.is_file() {
+        return Err(ReadBounded::NotRegular);
+    }
+    if meta.len() > limit {
+        return Err(ReadBounded::TooLarge {
+            size: meta.len(),
+            limit,
+        });
+    }
+    let file = open_regular_nonblock(path).map_err(ReadBounded::Io)?;
+    read_bounded(&file, limit)
+}
 /// What a folder holds under a name. A link is not followed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -162,6 +290,18 @@ mod system {
         retry_on_intr(|| openat(above.as_fd(), name, flags, Mode::empty())).map_err(refused)
     }
 
+    pub fn open_regular_nonblock(path: &Path) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = retry_on_intr(|| openat(CWD, path.as_os_str(), flags, Mode::empty()))?;
+        Ok(File::from(fd))
+    }
+
+    pub fn open_dir_nonblock(path: &Path) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = retry_on_intr(|| openat(CWD, path.as_os_str(), flags, Mode::empty()))?;
+        Ok(File::from(fd))
+    }
+
     pub fn open(path: &Path) -> Result<Handle, NotOpened> {
         open_at(CWD, path.as_os_str(), OFlags::DIRECTORY)
     }
@@ -248,6 +388,14 @@ mod system {
     use std::{fs, io};
 
     pub type Handle = PathBuf;
+
+    pub fn open_regular_nonblock(path: &Path) -> io::Result<File> {
+        File::open(path)
+    }
+
+    pub fn open_dir_nonblock(path: &Path) -> io::Result<File> {
+        File::open(path)
+    }
 
     fn without_links(path: &Path) -> Result<(), NotOpened> {
         match fs::canonicalize(path) {

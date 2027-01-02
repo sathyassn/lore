@@ -1,0 +1,8 @@
+extends: codeflow
+enforce: block
+checks:
+  style: list
+  orphans: list
+types:
+  guide:
+    max_age_days: 30

@@ -65,8 +65,9 @@ pub fn plan(root: &Path, settings: &Config, report: &Report, wish: &Wish) -> Res
     };
     let root = root.canonicalize().map_err(unread)?;
     refuse_unfinished(&root)?;
-    let tree = Tree::new(&root, &walk(&root));
-    let links = broken_links(report, &tree, settings);
+    let walked = walk(&root);
+    let tree = Tree::new(&root, &walked);
+    let links = broken_links(report, &tree, &walked, settings);
     let planner = Planner {
         root: &root,
         settings,
@@ -95,6 +96,7 @@ impl Plan {
     }
 
     fn write_with(&self, before: Before) -> Result<(), Stopped> {
+        write::check_write_support(write::Platform::current(), write::WriteKind::EditExisting)?;
         write::replace_with(&self.changes, before)
     }
 }
@@ -251,7 +253,7 @@ impl Planner<'_> {
         let line = fault.line.map_or(String::new(), |line| format!(":{line}"));
         Err(format!(
             "{}{line}: {} Nothing written.",
-            fault.path.display(),
+            name_shown(&fault.path.display()),
             fault.sentence(Paths::Revealed)
         ))
     }
@@ -442,8 +444,10 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-            let name = format!("lore-fix-{name}-{}-{time}", std::process::id());
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("lore-fix-{name}-{}-{n}", std::process::id());
             let root = std::env::temp_dir().join(name);
             fs::create_dir(&root).unwrap(); // fails if the folder exists
             let scratch = Scratch(root.canonicalize().unwrap());

@@ -75,3 +75,141 @@ fn the_documents_of_lore_pass_lore_check() {
     assert!(!out.stdout.contains("would stop"), "{}", out.stdout);
     assert!(!out.stdout.contains("Not labelled yet"), "{}", out.stdout);
 }
+
+/// TSK-015 AC-2: adding a document with the right type into Lore's own `docs/`
+/// passes `lore check` and is listed by `lore find` among all documents of
+/// that type.
+#[test]
+fn an_added_document_with_the_right_type_is_found_among_its_type() {
+    let root = scratch("own-docs-find-journey");
+    for folder in ["docs", "sets"] {
+        fs::create_dir(root.join(folder)).unwrap();
+        copy_tree(&docs().join("..").join(folder), &root.join(folder));
+    }
+    let added = "references/path-rules.md";
+    write(
+        &root,
+        &format!("docs/{added}"),
+        "---\n\
+         type: reference\n\
+         title: Path rules for collections\n\
+         date: 2026-12-28\n\
+         status: stable\n\
+         ---\n\n\
+         # Path rules for collections\n\n\
+         Synthetic reference document added to verify `lore find` on Lore's own docs.\n",
+    );
+
+    let copy_docs = root.join("docs");
+    let checked = lore([Path::new("check"), &copy_docs]);
+    assert_eq!(checked.code, 0, "{}{}", checked.stdout, checked.stderr);
+    assert!(checked.stdout.contains(", 0 stop, "), "{}", checked.stdout);
+    assert!(!checked.stdout.contains("would stop"), "{}", checked.stdout);
+    assert!(
+        !checked.stdout.contains("Not labelled yet"),
+        "{}",
+        checked.stdout
+    );
+
+    let text_out = lore([
+        "find".as_ref(),
+        "--folder".as_ref(),
+        copy_docs.as_os_str(),
+        "--type".as_ref(),
+        "reference".as_ref(),
+        "--limit".as_ref(),
+        "1000".as_ref(),
+    ]);
+    assert_eq!(text_out.code, 0, "{}{}", text_out.stdout, text_out.stderr);
+    assert!(text_out.stderr.is_empty(), "{}", text_out.stderr);
+    assert!(text_out.stdout.contains(added), "{}", text_out.stdout);
+    assert!(
+        text_out.stdout.contains("cases/every-command.md"),
+        "{}",
+        text_out.stdout
+    );
+
+    let json_out = lore([
+        "find".as_ref(),
+        "--folder".as_ref(),
+        copy_docs.as_os_str(),
+        "--type".as_ref(),
+        "reference".as_ref(),
+        "--limit".as_ref(),
+        "1000".as_ref(),
+        "--format".as_ref(),
+        "json".as_ref(),
+    ]);
+    assert_eq!(json_out.code, 0, "{}{}", json_out.stdout, json_out.stderr);
+    assert!(json_out.stderr.is_empty(), "{}", json_out.stderr);
+    let report: serde_json::Value = serde_json::from_str(&json_out.stdout).expect("valid json");
+    let paths: Vec<&str> = report["results"]
+        .as_array()
+        .expect("results array")
+        .iter()
+        .map(|entry| entry["path"].as_str().expect("path"))
+        .collect();
+    assert!(paths.contains(&added), "{paths:?}");
+    assert!(paths.contains(&"cases/every-command.md"), "{paths:?}");
+    assert!(paths.contains(&"cases/check.md"), "{paths:?}");
+    assert!(
+        report["matched"].as_u64().unwrap_or(0) >= paths.len() as u64,
+        "{report}"
+    );
+
+    // Existing decisions and reports in `docs/` are also found by type.
+    for (doc_type, expected) in [
+        (
+            "decision",
+            "decisions/ADR-0003-rust-workspace-and-parser-dependencies.md",
+        ),
+        ("report", "reports/2026-12-28-false-reports.md"),
+    ] {
+        let out = lore([
+            "find".as_ref(),
+            "--folder".as_ref(),
+            copy_docs.as_os_str(),
+            "--type".as_ref(),
+            doc_type.as_ref(),
+            "--limit".as_ref(),
+            "1000".as_ref(),
+            "--format".as_ref(),
+            "json".as_ref(),
+        ]);
+        assert_eq!(out.code, 0, "{doc_type}: {}{}", out.stdout, out.stderr);
+        let found: serde_json::Value = serde_json::from_str(&out.stdout).expect("valid json");
+        let found_paths: Vec<&str> = found["results"]
+            .as_array()
+            .expect("results array")
+            .iter()
+            .map(|entry| entry["path"].as_str().expect("path"))
+            .collect();
+        assert!(
+            found_paths.contains(&expected),
+            "{doc_type}: {found_paths:?}"
+        );
+    }
+}
+
+#[test]
+fn own_docs_exempts_rfc_cgnat_block_and_stops_bare_or_narrower_subnet() {
+    // Lore's own docs/ names `100.64.0.0/10` in capabilities.md with no
+    // allow_private_ips override in docs/lore.yaml.
+    let clean = lore([Path::new("check"), &docs()]);
+    assert_eq!(clean.code, 0, "{}{}", clean.stdout, clean.stderr);
+
+    // Bare `100.64.0.0` and a narrower block `100.64.0.0/24` still stop.
+    for (label, addr) in [
+        ("bare-cgnat", "100.64.0.0"),
+        ("narrow-cgnat", "100.64.0.0/24"),
+    ] {
+        let stops = stops_with(label, "capabilities.md", |text| {
+            format!("{text}\nHost {addr}.\n")
+        });
+        assert_eq!(stops.len(), 1, "{label}: {stops:?}");
+        assert!(
+            stops[0].contains("network (cgnat-ip)"),
+            "{label}: {stops:?}"
+        );
+    }
+}

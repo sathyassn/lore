@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use lore_core::documents::refuse_old_settings;
 use lore_core::folder::cause;
-use lore_core::privacy::{may_be_private, scan as scan_privacy, show_native_path, show_value};
+use lore_core::privacy::{
+    may_be_private, sample_values_help, scan as scan_privacy, show_native_path, show_value,
+};
 use lore_core::{load_config_as, Config, InputError, Paths, PrivacyOptions, CONFIG_FILE};
 
 use crate::args::{answer, is_symlink_path, take_value, Args, Format, ParseError, Parsed};
@@ -15,11 +17,13 @@ use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "privacy",
-    usage: PRIVACY_USAGE,
+    usage: privacy_usage,
     run: |args| answer(parse_privacy_args(Args::new(args)), run_privacy),
 });
 
-const PRIVACY_USAGE: &str = "\
+fn privacy_usage() -> String {
+    format!(
+        "\
 usage: lore privacy [PATH] [--format text|json] [--config FILE] [--allow-email PATTERN]... [--allow-private-ip RULE]... [--hide-paths]
 
 Searches the Markdown files under PATH (default: the current folder), and their
@@ -33,10 +37,15 @@ they are now are read, older versions in Git are not.
   --allow-private-ip RULE   allow private IPv4 addresses that match RULE, an exact address, glob or CIDR block (repeatable)
   --hide-paths              print path#<sha256-12> instead of file names
 
-To allow one kind in one file, write into lore.yaml:
-  privacy: {allow: [{file: guides/setup.md, kind: email-address}]}
+{}
 
-exit status: 0 nothing found, 1 private data found, 2 something could not be read, or bad input, settings or output error";
+To allow one kind in one file, or a private IP such as 192.168.1.1, write into lore.yaml:
+  privacy: {{allow: [{{file: guides/setup.md, kind: email-address}}], allow_private_ips: [192.168.1.1]}}
+
+exit status: 0 nothing found, 1 private data found, 2 something could not be read, or bad input, settings or output error",
+        sample_values_help()
+    )
+}
 
 struct PrivacyArgs {
     root: PathBuf,
@@ -48,10 +57,7 @@ struct PrivacyArgs {
 
 impl ParseError {
     fn privacy(message: impl Into<String>) -> Self {
-        ParseError {
-            message: message.into(),
-            usage: PRIVACY_USAGE,
-        }
+        ParseError::with_usage(message, privacy_usage())
     }
 }
 
@@ -74,8 +80,12 @@ pub fn asked_paths(mut iter: Args, with_value: &[&str]) -> Paths {
 pub fn unknown_option(paths: Paths, arg: &OsStr) -> String {
     let arg = arg.to_string_lossy();
     let name = arg.split('=').next().unwrap_or_default();
-    if may_be_private(name) {
-        format!("unknown option `{}`", show_value(paths, name))
+    let body = name.trim_start_matches('-');
+    if may_be_private(body) {
+        match paths {
+            Paths::Redacted => format!("unknown option `{}`", show_value(paths, name)),
+            Paths::Revealed => format!("unknown option `{}`", crate::args::show_arg(name)),
+        }
     } else {
         format!("unknown option `{name}`")
     }
@@ -98,7 +108,7 @@ fn parse_privacy_args(mut iter: Args) -> Result<Parsed<PrivacyArgs>, ParseError>
     while let Some(arg) = iter.next() {
         let (flag, inline) = iter.split_flag(arg);
         match flag {
-            Some("-h" | "--help") => return Ok(Parsed::Help(PRIVACY_USAGE)),
+            Some("-h" | "--help") => return Ok(Parsed::Help(privacy_usage())),
             Some("--format") => {
                 let raw = take_value("--format", inline, &mut iter).map_err(ParseError::privacy)?;
                 format = match raw.to_str() {
@@ -173,7 +183,10 @@ fn run_privacy(args: PrivacyArgs) -> Result<Outcome, String> {
     let canonical_root = fs::canonicalize(&args.root)
         .map_err(|e| format!("cannot open tree {}: {}", show(&args.root), cause(e.kind())))?;
     if !canonical_root.is_dir() {
-        return Err(format!("{} is not a directory", show(&canonical_root)));
+        return Err(format!(
+            "{} is not a directory. Pass a folder path to lore privacy.",
+            show(&canonical_root)
+        ));
     }
     let show_in_settings = |value: &str| show_value(args.paths, value);
     let config = match &args.config {

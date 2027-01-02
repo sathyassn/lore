@@ -144,6 +144,55 @@ fn check_41_links_to_a_replaced_document() {
 }
 
 #[test]
+fn check_41_table_row_linking_successor_is_not_reported_as_replaced() {
+    let root = scratch("links-41-table-map");
+    write(
+        &root,
+        "lore.yaml",
+        "extends: codeflow\nenforce: block\nchecks: {orphans: off}\n",
+    );
+    write(
+        &root,
+        "docs/decisions/ADR-0001-old.md",
+        "---\ntype: decision\nid: ADR-0001\ntitle: Old\ndate: 2026-12-01\nstatus: superseded\nsuperseded_by: ADR-0002\n---\n\n# Old\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+    );
+    write(
+        &root,
+        "docs/decisions/ADR-0002-new.md",
+        "---\ntype: decision\nid: ADR-0002\ntitle: New\ndate: 2026-12-10\nstatus: accepted\n---\n\n# New\n\n## Context\n\nA.\n\n## Decision\n\nB.\n\n## Consequences\n\nC.\n",
+    );
+    // Inline link, reference-style link, and navigable HTML `<a>` link in table
+    // rows that also hold a real link to the successor itself -> 0 reports.
+    write(
+        &root,
+        "docs/references/map.md",
+        "---\ntype: reference\ntitle: Map\ndate: 2026-12-10\nstatus: stable\n---\n\n# Map\n\n| Area | Decision | Successor |\n|---|---|---|\n| Inline | [ADR-0001](../decisions/ADR-0001-old.md) | [ADR-0002](../decisions/ADR-0002-new.md) |\n| Ref | [ADR-0001][old] | [ADR-0002][new] |\n| HtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a href=\"../decisions/ADR-0002-new.md\">ADR-0002</a> |\n\n[old]: ../decisions/ADR-0001-old.md\n[new]: ../decisions/ADR-0002-new.md\n",
+    );
+    assert_eq!(listed(&root), (Vec::<String>::new(), 0));
+
+    // Plain-text mention (`ADR-0002`), plain filename (`ADR-0002-new.md`), a
+    // prose link, a reference definition also used in prose, rows where the
+    // successor is only embedded as an image or media resource (inline, wiki,
+    // HTML img, inline SVG image, HTML video src, or reference image), an inner
+    // link inside image alternative text, an empty, blank, or hidden HTML
+    // `<a>`, a link whose label holds any hidden child element, and an empty
+    // Markdown link are all still reported (20 links).
+    write(&root, "docs/references/photo.png", "png");
+    write(
+        &root,
+        "docs/references/map.md",
+        "---\ntype: reference\ntitle: Map\ndate: 2026-12-10\nstatus: stable\n---\n\n# Map\n\nProse link to [ADR-0001](../decisions/ADR-0001-old.md) and [ADR-0001][ref-both].\n\n| Area | Decision | Successor |\n|---|---|---|\n| Real | [ADR-0001](../decisions/ADR-0001-old.md) | [ADR-0002](../decisions/ADR-0002-new.md) |\n| TextId | [ADR-0001](../decisions/ADR-0001-old.md) | ADR-0002 |\n| TextFile | [ADR-0001](../decisions/ADR-0001-old.md) | ADR-0002-new.md |\n| RefBoth | [ADR-0001][ref-both] | [ADR-0002](../decisions/ADR-0002-new.md) |\n| ImgInline | [ADR-0001](../decisions/ADR-0001-old.md) | ![ADR-0002](../decisions/ADR-0002-new.md) |\n| ImgWiki | [ADR-0001](../decisions/ADR-0001-old.md) | ![[ADR-0002-new]] |\n| ImgHtml | [ADR-0001](../decisions/ADR-0001-old.md) | <img src=\"../decisions/ADR-0002-new.md\"> |\n| ImgSvg | [ADR-0001](../decisions/ADR-0001-old.md) | <svg><image href=\"../decisions/ADR-0002-new.md\"/></svg> |\n| MediaHtml | [ADR-0001](../decisions/ADR-0001-old.md) | <video src=\"../decisions/ADR-0002-new.md\"></video> |\n| ImgRef | [ADR-0001](../decisions/ADR-0001-old.md) | ![ADR-0002][img-new] |\n| ImgAltLink | [ADR-0001](../decisions/ADR-0001-old.md) | ![see [ADR-0002](../decisions/ADR-0002-new.md)](photo.png) |\n| EmptyHtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a href=\"../decisions/ADR-0002-new.md\"></a> |\n| BlankHtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a href=\"../decisions/ADR-0002-new.md\">   </a> |\n| HiddenHtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a hidden href=\"../decisions/ADR-0002-new.md\">ADR-0002</a> |\n| HiddenValHtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a href=\"../decisions/ADR-0002-new.md\" hidden=\"hidden\">ADR-0002</a> |\n| HiddenChildHtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a href=\"../decisions/ADR-0002-new.md\"><span hidden>ADR-0002</span></a> |\n| HiddenChildMd | [ADR-0001](../decisions/ADR-0001-old.md) | [<span hidden>ADR-0002</span>](../decisions/ADR-0002-new.md) |\n| HiddenNestedHtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a href=\"../decisions/ADR-0002-new.md\"><span hidden><span>x</span>ADR-0002</span></a> |\n| HiddenAndTextHtmlA | [ADR-0001](../decisions/ADR-0001-old.md) | <a href=\"../decisions/ADR-0002-new.md\"><span hidden>x</span>ADR-0002</a> |\n| EmptyMdLink | [ADR-0001](../decisions/ADR-0001-old.md) | [](../decisions/ADR-0002-new.md) |\n\n[ref-both]: ../decisions/ADR-0001-old.md\n[img-new]: ../decisions/ADR-0002-new.md\n",
+    );
+    assert_eq!(
+        listed(&root),
+        (
+            vec!["docs/decisions/ADR-0001-old.md:null links-to-replaced 20".to_string()],
+            0
+        )
+    );
+}
+
+#[test]
 fn check_8_a_note_names_a_file_that_is_gone() {
     let root = labelled(
         "links-8-gone",

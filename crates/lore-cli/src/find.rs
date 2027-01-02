@@ -4,22 +4,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lore_core::config::Config;
-use lore_core::documents::{find_collection, read, Collection};
+use lore_core::documents::{read, Collection};
 use lore_core::find::{find, show_text, Condition, Query, DEFAULT_LIMIT};
 use lore_core::report::redact;
 use lore_core::{Date, Paths};
 
 use crate::args::{answer, take_value, Args, Format, ParseError, Parsed};
+use crate::check::open_shown;
 use crate::command::{Command, Outcome};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "find",
-    usage: FIND_USAGE,
+    usage: || FIND_USAGE.to_string(),
     run: |args| answer(parse_find_args(Args::new(args)), run_find),
 });
 
 const FIND_USAGE: &str = "\
 usage: lore find [WORDS...] [--type TYPE]... [--where 'LABEL=WORD' [--or-missing]]... [--missing LABEL]...
+                 [--LABEL-before DAY] [--LABEL-after DAY]
                  [--all] [--limit N] [--as-of YYYY-MM-DD] [--folder DIR] [--format text|json] [--hide-paths]
 
 Finds documents of a collection by their labels, by words, or by both.
@@ -66,10 +68,7 @@ struct FindArgs {
 }
 
 fn wrong(message: impl Into<String>) -> ParseError {
-    ParseError {
-        message: message.into(),
-        usage: "Run `lore find --help` for the options.",
-    }
+    ParseError::with_usage(message, "Run `lore find --help` for the options.")
 }
 
 /// Whether the call asks to hide paths. The option counts wherever it stands,
@@ -85,7 +84,10 @@ pub fn asked_paths(args: &Args) -> Paths {
 
 fn parse_find_args(mut iter: Args) -> Result<Parsed<FindArgs>, ParseError> {
     let paths = asked_paths(&iter);
-    let show = |text: &str| show_text(paths, text);
+    let show = |text: &str| match paths {
+        Paths::Redacted => show_text(paths, text),
+        Paths::Revealed => crate::args::show_arg(text),
+    };
     // The value of the option `name`, which must be text.
     let text_value = |name: &str, inline: Option<&[u8]>, iter: &mut Args| {
         let name = show(name);
@@ -125,7 +127,7 @@ fn parse_find_args(mut iter: Args) -> Result<Parsed<FindArgs>, ParseError> {
         let (flag, inline) = iter.split_flag(arg);
         let follows_condition = std::mem::take(&mut after_condition);
         match flag {
-            Some("-h" | "--help") => return Ok(Parsed::Help(FIND_USAGE)),
+            Some("-h" | "--help") => return Ok(Parsed::Help(FIND_USAGE.to_string())),
             Some("--") if inline.is_none() => only_words = true,
             Some("--type") => query.types.push(text_value("--type", inline, &mut iter)?),
             Some("--where") => {
@@ -218,17 +220,11 @@ fn run_find(args: FindArgs) -> Result<Outcome, String> {
 /// The collection that holds `folder`: its own folder, its settings and its
 /// documents.
 pub fn open(folder: &Path, paths: Paths) -> Result<(PathBuf, Config, Collection), String> {
+    let (root, settings) = open_shown(folder, None, paths)?;
     let hide = |message: String| match paths {
         Paths::Revealed => message,
         Paths::Redacted => hide_folders(folder, message),
     };
-    let root = find_collection(folder).map_err(|e| hide(e.to_string()))?;
-    let show = |text: &str| match paths {
-        Paths::Revealed => text.to_string(),
-        Paths::Redacted => redact(text),
-    };
-    let settings =
-        Config::load_from_collection_as(&root, &show).map_err(|e| hide(e.to_string()))?;
     let collection = read(&root, &settings).map_err(|e| hide(e.to_string()))?;
     Ok((root, settings, collection))
 }
@@ -239,7 +235,12 @@ fn hide_folders(folder: &Path, mut message: String) -> String {
     for path in full.ancestors().chain([folder]) {
         let shown = path.display().to_string();
         if !matches!(shown.as_str(), "" | "/" | ".") {
-            message = message.replace(&shown, &redact(&shown));
+            let redacted = redact(&shown);
+            let masked = lore_core::privacy::show_native_path(Paths::Revealed, path);
+            if !matches!(masked.as_str(), "" | "/" | "." | "~") {
+                message = message.replace(&masked, &redacted);
+            }
+            message = message.replace(&shown, &redacted);
         }
     }
     message

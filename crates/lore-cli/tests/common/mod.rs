@@ -5,9 +5,217 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::SystemTime;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Default time limit for a `lore` invocation in integration tests.
+pub const LORE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Kills the entire process group of `pid` on Unix (when spawned with
+/// [`spawn_lore`]), so both the direct child and any processes it started end.
+#[cfg(unix)]
+pub fn kill_process_group(pid: u32) {
+    if let Ok(raw) = i32::try_from(pid) {
+        if raw > 1 {
+            if let Some(pgid) = rustix::process::Pid::from_raw(raw) {
+                let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn kill_process_group(_pid: u32) {}
+
+/// Spawns `cmd` in its own process group on Unix so [`kill_process_group`]
+/// terminates both the child and anything it starts.
+pub fn spawn_lore(cmd: &mut Command) -> Child {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().expect("lore runs")
+}
+
+/// Kills and reaps a spawned child (and its process group on Unix) by its
+/// stored handle/PID if dropped before it exits, so a test never leaves a
+/// detached `lore` running.
+struct ChildGuard {
+    child: Child,
+    pid: u32,
+    exited: bool,
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if !self.exited {
+            kill_process_group(self.pid);
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn drain_pipe(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+fn drain_after_kill(rx: Option<mpsc::Receiver<Vec<u8>>>) -> Vec<u8> {
+    rx.and_then(|rx| rx.recv_timeout(Duration::from_secs(1)).ok())
+        .unwrap_or_default()
+}
+
+/// Waits up to `timeout` for `child` and its piped stdout/stderr to finish.
+///
+/// Piped streams are waited to EOF BEFORE calling `try_wait()` to reap the
+/// leader: while the leader is unreaped its PID/PGID cannot be reused by the
+/// OS, so signaling the process group on timeout (whether caused by the leader
+/// or a descendant holding a pipe open) can never hit an unrelated process.
+/// Once the leader is reaped, no process-group signal is sent.
+fn wait_inner(mut child: Child, timeout: Duration) -> Result<std::process::Output, (u32, Vec<u8>)> {
+    let pid = child.id();
+    let mut out_rx = child.stdout.take().map(drain_pipe);
+    let mut err_rx = child.stderr.take().map(drain_pipe);
+    let mut out_buf = if out_rx.is_none() {
+        Some(Vec::new())
+    } else {
+        None
+    };
+    let mut err_buf = if err_rx.is_none() {
+        Some(Vec::new())
+    } else {
+        None
+    };
+    let mut guard = ChildGuard {
+        child,
+        pid,
+        exited: false,
+    };
+    let deadline = Instant::now() + timeout;
+
+    // 1. Wait for piped stdout/stderr EOF while the leader is still unreaped.
+    while out_buf.is_none() || err_buf.is_none() {
+        if out_buf.is_none() {
+            if let Some(rx) = out_rx.as_ref() {
+                match rx.try_recv() {
+                    Ok(buf) => {
+                        out_buf = Some(buf);
+                        out_rx = None;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        out_buf = Some(Vec::new());
+                        out_rx = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        }
+        if err_buf.is_none() {
+            if let Some(rx) = err_rx.as_ref() {
+                match rx.try_recv() {
+                    Ok(buf) => {
+                        err_buf = Some(buf);
+                        err_rx = None;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        err_buf = Some(Vec::new());
+                        err_rx = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        }
+        if out_buf.is_some() && err_buf.is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            kill_process_group(guard.pid);
+            let _ = guard.child.kill();
+            let _ = guard.child.wait();
+            guard.exited = true;
+            let stderr = err_buf.unwrap_or_else(|| drain_after_kill(err_rx));
+            let _ = out_buf.unwrap_or_else(|| drain_after_kill(out_rx));
+            return Err((guard.pid, stderr));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // 2. Pipes are closed; wait for the leader to exit and reap it.
+    let status = loop {
+        match guard.child.try_wait().expect("poll lore child") {
+            Some(status) => {
+                guard.exited = true;
+                break status;
+            }
+            None if Instant::now() >= deadline => {
+                kill_process_group(guard.pid);
+                let _ = guard.child.kill();
+                let _ = guard.child.wait();
+                guard.exited = true;
+                let stderr = err_buf.unwrap_or_default();
+                return Err((guard.pid, stderr));
+            }
+            None => thread::sleep(Duration::from_millis(10)),
+        }
+    };
+
+    Ok(std::process::Output {
+        status,
+        stdout: out_buf.unwrap_or_default(),
+        stderr: err_buf.unwrap_or_default(),
+    })
+}
+
+/// Waits up to `timeout` for `child`, draining any piped stdout/stderr on
+/// separate threads within the same deadline. Returns `None` after killing the
+/// child's process group (before reaping) if the child or its pipes exceed
+/// `timeout`.
+pub fn try_wait_output(child: Child, timeout: Duration) -> Option<std::process::Output> {
+    wait_inner(child, timeout).ok()
+}
+
+/// Waits up to `timeout` for `child`, draining any piped stdout/stderr on
+/// separate threads within the same deadline. If the child or its pipes exceed
+/// `timeout`, ends its process group (before reaping) and child handle by
+/// stored PID, reaps it, and panics.
+pub fn wait_output(child: Child, timeout: Duration) -> std::process::Output {
+    match wait_inner(child, timeout) {
+        Ok(output) => output,
+        Err((pid, stderr)) => panic!(
+            "lore process pid={pid} exceeded {}s time limit and was killed; stderr: {}",
+            timeout.as_secs(),
+            String::from_utf8_lossy(&stderr)
+        ),
+    }
+}
+
+/// Runs `cmd` with null stdin, piped stdout/stderr, and [`LORE_TIMEOUT`].
+pub fn run_lore(cmd: &mut Command) -> std::process::Output {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    wait_output(spawn_lore(cmd), LORE_TIMEOUT)
+}
+
+/// Runs `cmd` with null stdin, null stdout, piped stderr, and `timeout`,
+/// returning `None` if it exceeds `timeout`.
+pub fn run_in_time(cmd: &mut Command, timeout: Duration) -> Option<std::process::Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    try_wait_output(spawn_lore(cmd), timeout)
+}
 
 /// The fixed date every fixture is checked against.
 pub const AS_OF: &str = "2026-06-30";
@@ -44,10 +252,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .args(args)
-        .output()
-        .expect("lore runs");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.args(args);
+    let out = run_lore(&mut cmd);
     Output {
         code: out.status.code().expect("lore exits with a code"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -62,6 +269,12 @@ pub fn check(root: &Path, extra: &[&str]) -> Output {
         vec!["check".into(), root.into(), "--as-of".into(), AS_OF.into()];
     args.extend(extra.iter().map(Into::into));
     lore(args)
+}
+
+/// How Lore shows a native path in stdout and stderr messages under the
+/// current `HOME` (`~` prefix when inside `HOME`).
+pub fn shown_path(path: &Path) -> String {
+    lore_core::privacy::show_native_path(lore_core::Paths::Revealed, path)
 }
 
 /// The repository's `fixtures/` folder.
@@ -101,8 +314,10 @@ impl Drop for Outside {
 /// [`scratch`] for a test that must not see the Git repository and the
 /// CodeFlow project of the source tree in the folders above.
 pub fn outside(name: &str) -> Outside {
-    let time = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_nanos();
-    let name = format!("lore-{name}-{}-{time}", std::process::id());
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("lore-{name}-{}-{n}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     fs::create_dir(&dir).expect("create scratch");
     Outside(dir.canonicalize().expect("scratch"))
@@ -213,8 +428,10 @@ fn collect(dir: &Path, out: &mut Snapshot) {
             )
         } else if meta.is_dir() {
             "dir".to_string()
-        } else {
+        } else if meta.is_file() {
             "file".to_string()
+        } else {
+            "other".to_string()
         };
         let content = if meta.is_file() {
             fs::read(&path).expect("read")

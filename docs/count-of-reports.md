@@ -93,3 +93,5 @@ The totals of 23 December and the new counts come from different copies.
 
 - 513 of the 664 reports were not judged one by one. Of the three kinds with more than 22 reports, only a sample was judged.
 - Whether a link inside quoted text can be told apart from a real link was not tried.
+
+For the later repeatable count and repairs on Lore, CodeFlow, and invented texts, see [False reports on Lore, CodeFlow, and invented texts](reports/2026-12-28-false-reports.md).

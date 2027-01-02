@@ -59,11 +59,9 @@ impl Project {
     }
 
     fn lore(&self, args: &[&str]) -> Run {
-        let out = Command::new(env!("CARGO_BIN_EXE_lore"))
-            .args(args)
-            .current_dir(&*self.0)
-            .output()
-            .expect("lore runs");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.args(args).current_dir(&*self.0);
+        let out = common::run_lore(&mut cmd);
         Run {
             code: out.status.code().expect("an exit code"),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -139,7 +137,14 @@ fn check_6_one_candidate_is_shown_and_written_only_if_it_is_accepted() {
 #[test]
 fn check_6_two_links_with_one_candidate_are_accepted_one_by_one() {
     let links = "[a](car.md)\n\n[b](old/car.md#part)";
-    let project = Project::new("two", &[car(), ("guides/a.md", page("guide", links))]);
+    let car_with_part = (
+        "insurance/car.md",
+        page("insurance", "# Car\n\n## Part\n\ntext"),
+    );
+    let project = Project::new(
+        "two",
+        &[car_with_part, ("guides/a.md", page("guide", links))],
+    );
     let accept = "guides/a.md:7=insurance/car.md";
     let out = project.fix(&["--accept", accept, "--write"]);
     assert_eq!(out.code, 1, "{}", out.stderr);
@@ -153,23 +158,54 @@ fn check_6_two_links_with_one_candidate_are_accepted_one_by_one() {
 fn check_6_the_part_behind_the_sign_stays_and_is_checked_in_the_new_target() {
     let accept = ["--accept", "guides/a.md:7=insurance/car.md"];
     let new = page("guide", "[b](../insurance/car.md#part)");
-    for (car, code) in [("# A\n\n## Part\n\ntext", 0), ("# A", 1)] {
-        let files = [
-            ("insurance/car.md", page("insurance", car)),
-            ("guides/a.md", page("guide", "[b](old/car.md#part)")),
-        ];
-        let project = Project::new(&format!("part-{code}"), &files);
-        let would = project.fix(&accept);
-        assert_eq!(would.code, 0, "{}{}", would.stdout, would.stderr);
-        let out = project.fix(&[&accept[..], &["--write"]].concat());
-        assert_eq!(project.text("guides/a.md"), new);
-        assert_eq!(out.code, code, "{}{}", out.stdout, out.stderr);
-        assert!(out.stdout.ends_with("Changed 1 link in 1 document.\n"));
-        // The new target has no such heading, which only a second look shows.
-        let stops = out.stdout.contains("\nstops   guides/a.md:7: ");
-        assert_eq!(stops, code == 1, "{}", out.stdout);
-        assert_eq!(project.lore(&["check"]).code, code);
-    }
+    let files = [
+        (
+            "insurance/car.md",
+            page("insurance", "# A\n\n## Part\n\ntext"),
+        ),
+        ("guides/a.md", page("guide", "[b](old/car.md#part)")),
+    ];
+    let project = Project::new("part-0", &files);
+    let would = project.fix(&accept);
+    assert_eq!(would.code, 0, "{}{}", would.stdout, would.stderr);
+    let out = project.fix(&[&accept[..], &["--write"]].concat());
+    assert_eq!(project.text("guides/a.md"), new);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.ends_with("Changed 1 link in 1 document.\n"));
+    assert_eq!(project.lore(&["check"]).code, 0);
+}
+
+#[test]
+fn check_6_a_candidate_without_the_heading_does_not_fit() {
+    let files = [
+        (
+            "docs/decisions/README.md",
+            page("guide", "# Architecture decision records\n"),
+        ),
+        (
+            "docs/CONTRIBUTING.md",
+            page("guide", "[lic](../README.md#license)\n"),
+        ),
+    ];
+    let project = Project::new("missing-heading", &files);
+    let out = project.fix(&[]);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout
+            .contains("docs/CONTRIBUTING.md:7: ../README.md#license not found. No file fits."),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        !out.stdout.contains("Candidate:"),
+        "must not propose a candidate lacking the heading: {}",
+        out.stdout
+    );
+    project.refuses(
+        "docs/CONTRIBUTING.md:7=docs/decisions/README.md",
+        "docs/CONTRIBUTING.md:7 has no broken link that Lore would lead to \
+         docs/decisions/README.md. Nothing written. See the proposals with: lore check --fix",
+    );
 }
 
 #[test]
@@ -425,11 +461,13 @@ fn options_that_do_not_go_together_are_refused() {
         (&["--preview", "x"], "--preview needs --fix"),
         (
             &["--fix", "--format", "json"],
-            "--fix does not go together with --format json",
+            "--fix does not go together with --format json. Leave out --format json, or run lore \
+             check --format json without --fix.",
         ),
         (
             &["--fix", "--hide-paths"],
-            "--fix does not go together with --hide-paths",
+            "--fix does not go together with --hide-paths. Leave out --hide-paths, or run lore \
+             check --hide-paths without --fix.",
         ),
         (
             &["--fix", "--style"],
@@ -473,4 +511,78 @@ fn with_enforce_list_an_open_link_does_not_stop() {
     project.put("lore.yaml", format!("enforce: list\n{SETTINGS}"));
     let text = "guides/a.md:7: gone.md not found. No file fits.\nNothing written.\n";
     project.shows(&[], 0, text);
+}
+
+#[test]
+fn check_6_heading_filter_uses_configured_heading_space() {
+    let files = [
+        (
+            "insurance/doc.md",
+            page("insurance", "## First Section\n\nDetails."),
+        ),
+        ("guides/ok.md", page("guide", "[ok](doc.md#first_section)")),
+        (
+            "guides/wrong.md",
+            page("guide", "[wrong](doc.md#first-section)"),
+        ),
+    ];
+    let project = Project::new("heading-space", &files);
+    project.put("lore.yaml", format!("heading_space: \"_\"\n{SETTINGS}"));
+    let out = project.fix(&[]);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout.contains(
+            "guides/ok.md:7: doc.md#first_section not found. Candidate: insurance/doc.md."
+        ),
+        "underscore anchor should match candidate under heading_space '_':\n{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout
+            .contains("guides/wrong.md:7: doc.md#first-section not found. No file fits."),
+        "hyphen anchor should not fit under heading_space '_':\n{}",
+        out.stdout
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn check_6_heading_check_uses_guarded_reader_and_refuses_symlink_swap() {
+    use std::os::unix::fs::symlink;
+
+    let top = outside("proposal-guard");
+    let root = top.join("col");
+    fs::create_dir_all(root.join("guides")).unwrap();
+    fs::create_dir_all(root.join("other")).unwrap();
+    let outside_file = top.join("outside.md");
+    fs::write(&outside_file, "# Secret Heading\n").unwrap();
+    fs::write(
+        root.join(lore_core::CONFIG_FILE),
+        "checks: {orphans: off}\ntypes: {guide: {folder: guides}}\nlabels: {type: {form: word}}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("guides/a.md"),
+        "---\ntype: guide\n---\n\n[a](target.md#secret-heading)\n",
+    )
+    .unwrap();
+    fs::write(root.join("other/target.md"), "# Secret Heading\n").unwrap();
+
+    let root_real = root.canonicalize().unwrap();
+    let settings = lore_core::load_config(&root_real.join(lore_core::CONFIG_FILE)).unwrap();
+    let report = lore_core::check(&root_real, &settings, lore_core::Date::today_utc()).unwrap();
+    let walked = lore_core::walk::walk(&root_real);
+    let tree = lore_core::targets::Tree::new(&root_real, &walked);
+
+    // Swap the walked regular file for a symlink outside the collection.
+    fs::remove_file(root_real.join("other/target.md")).unwrap();
+    symlink(&outside_file, root_real.join("other/target.md")).unwrap();
+
+    let links = lore_core::proposal::broken_links(&report, &tree, &walked, &settings);
+    assert_eq!(links.len(), 1);
+    assert!(
+        links[0].candidates.is_empty(),
+        "guarded reader must not follow symlink swap: {:?}",
+        links[0].candidates
+    );
 }

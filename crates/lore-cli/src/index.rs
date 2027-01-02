@@ -1,28 +1,29 @@
 //! `lore index`: the Markdown index and its manifest.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use lore_core::config::IndexPlace;
-use lore_core::folder::{cause, Folder};
+use lore_core::folder::{cause, format_limit, read_bounded, Folder, MAX_CONTROL_BYTES};
 use lore_core::index::{
     build as build_index, check_drift, existing_of, number_of, read_existing, show_target,
-    tree_relative_path, Existing, Place,
+    tree_relative_path, DriftReport, Existing, Place,
 };
-use lore_core::privacy::first_private_line;
+use lore_core::privacy::{first_private_line, show_native_path};
 use lore_core::unfinished::UNFINISHED;
 use lore_core::{ArtifactKind, Config, Date, Index, IndexOutcome, Paths};
 use lore_edit::outputs::{is_same_file, write_outputs, FileId, Outputs, ONE_FILE};
 
 use crate::args::{answer, is_symlink_path, kind_of, take_value, Args, ParseError, Parsed};
-use crate::check::open_collection;
+use crate::check::open_shown;
 use crate::command::{Command, Outcome};
+use crate::privacy::{asked_paths, unknown_option};
 
 pub const COMMAND: Option<Command> = Some(Command {
     name: "index",
-    usage: INDEX_USAGE,
+    usage: || INDEX_USAGE.to_string(),
     run: |args| answer(parse_index_args(Args::new(args)), run_index),
 });
 
@@ -43,6 +44,7 @@ one row; what has no labels yet stands under \"Not labelled yet\".
   --manifest FILE        write the lore-manifest/v2 JSON manifest to FILE
   --check                write nothing, and say whether the files fit the documents
   --hide-paths           print path#<sha256-12> instead of file names in messages
+  --reveal-paths         accepted without effect; file names are shown by default
 
 Lore replaces a file only if it is empty or if lore index made it and nobody has
 changed it since. If nothing but the day in the first line differs, the file
@@ -74,10 +76,7 @@ struct IndexArgs {
 
 impl ParseError {
     fn index(message: impl Into<String>) -> Self {
-        ParseError {
-            message: message.into(),
-            usage: INDEX_USAGE,
-        }
+        ParseError::with_usage(message, INDEX_USAGE)
     }
 }
 
@@ -89,16 +88,18 @@ fn parse_index_args(mut iter: Args) -> Result<Parsed<IndexArgs>, ParseError> {
     let mut output = None;
     let mut manifest = None;
     let mut check_mode = false;
-    let mut paths = Paths::Revealed;
+    // Each option below that takes a value.
+    let with_value = ["--as-of", "--format", "--config", "--output", "--manifest"];
+    let paths = asked_paths(iter.clone(), &with_value);
+    let show = |value: &OsStr| show_native_path(paths, Path::new(value));
     while let Some(arg) = iter.next() {
-        let shown = arg.to_string_lossy();
         let (flag, inline) = iter.split_flag(arg);
         match flag {
-            Some("-h" | "--help") => return Ok(Parsed::Help(INDEX_USAGE)),
+            Some("-h" | "--help") => return Ok(Parsed::Help(INDEX_USAGE.to_string())),
             Some("--as-of") => {
                 let raw = take_value("--as-of", inline, &mut iter).map_err(ParseError::index)?;
-                let text = raw.to_string_lossy();
                 as_of = Some(raw.to_str().and_then(Date::parse_iso).ok_or_else(|| {
+                    let text = show(&raw);
                     ParseError::index(format!("--as-of `{text}` is not a YYYY-MM-DD date"))
                 })?);
             }
@@ -110,7 +111,7 @@ fn parse_index_args(mut iter: Args) -> Result<Parsed<IndexArgs>, ParseError> {
                     _ => {
                         return Err(ParseError::index(format!(
                             "--format `{}` is not markdown or json",
-                            raw.to_string_lossy()
+                            show(&raw)
                         )));
                     }
                 });
@@ -134,15 +135,18 @@ fn parse_index_args(mut iter: Args) -> Result<Parsed<IndexArgs>, ParseError> {
                 manifest = Some(PathBuf::from(raw));
             }
             Some("--check") if inline.is_none() => check_mode = true,
-            Some("--hide-paths") if inline.is_none() => paths = Paths::Redacted,
+            Some("--hide-paths") if inline.is_none() => {}
             // Names are shown anyway; earlier versions needed this for it.
             Some("--reveal-paths") if inline.is_none() => {}
             _ if iter.is_option(arg) => {
-                return Err(ParseError::index(format!("unknown option `{shown}`")));
+                return Err(ParseError::index(unknown_option(paths, arg)));
             }
             _ => {
                 if root.is_some() {
-                    return Err(ParseError::index(format!("unexpected argument `{shown}`")));
+                    return Err(ParseError::index(format!(
+                        "unexpected argument `{}`",
+                        show(arg)
+                    )));
                 }
                 root = Some(PathBuf::from(arg));
             }
@@ -205,19 +209,27 @@ fn is_special_file(path: &Path) -> bool {
 }
 
 fn not_a_regular_file(output: &str) -> String {
-    format!("output {output} is not a regular file")
+    format!(
+        "output {output} is not a regular file. Nothing written. Give another path with --output \
+         or --manifest."
+    )
 }
 
 fn is_a_link(output: &str) -> String {
-    format!("refusing symbolic link output {output}")
+    format!(
+        "refusing symbolic link output {output}. Nothing written. Remove the link, or give \
+         another path with --output or --manifest."
+    )
 }
 
 fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
     if args.output.is_none() && args.manifest.is_none() {
         return match args.format {
-            Some(_) if args.check => {
-                Err("--check with --format needs --output or --manifest".to_string())
-            }
+            Some(_) if args.check => Err(
+                "--check with --format needs --output or --manifest. Pass --output PATH or \
+                 --manifest FILE, or leave out --format."
+                    .to_string(),
+            ),
             Some(format) => Ok(TargetMode::Stdout(format)),
             None => Ok(TargetMode::Usual),
         };
@@ -241,15 +253,27 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
         let is_dir = out_path.is_dir() || ends_with_separator(out_path);
         if !is_dir && has_ext_ascii(out_path, &["md", "markdown"]) {
             if args.format == Some(IndexFormat::Json) {
-                return Err("--format json conflicts with Markdown --output file".to_string());
+                return Err(
+                    "--format json conflicts with Markdown --output file. Use --format markdown, \
+                     or give a .json path with --output."
+                        .to_string(),
+                );
             }
             md_target = Some(out_path.clone());
         } else if !is_dir && has_ext_ascii(out_path, &["json"]) {
             if args.format == Some(IndexFormat::Markdown) {
-                return Err("--format markdown conflicts with JSON --output file".to_string());
+                return Err(
+                    "--format markdown conflicts with JSON --output file. Use --format json, or \
+                     give a .md path with --output."
+                        .to_string(),
+                );
             }
             if args.manifest.is_some() {
-                return Err("--manifest cannot be combined with a JSON --output file".to_string());
+                return Err(
+                    "--manifest cannot be combined with a JSON --output file. Use a Markdown or \
+                     folder --output, or leave out --manifest."
+                        .to_string(),
+                );
             }
             manifest_target = Some(out_path.clone());
         } else if !is_dir && out_path.is_file() {
@@ -258,14 +282,17 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
                 Some(IndexFormat::Json) => {
                     if args.manifest.is_some() {
                         return Err(
-                            "--manifest cannot be combined with a JSON --output file".to_string()
+                            "--manifest cannot be combined with a JSON --output file. Use a \
+                             Markdown or folder --output, or leave out --manifest."
+                                .to_string(),
                         );
                     }
                     manifest_target = Some(out_path.clone());
                 }
                 None => {
                     return Err(format!(
-                        "--output {} exists and is not a directory",
+                        "--output {} exists and is not a directory. Give a .md or .json file \
+                         with --format, or another folder with --output.",
                         shown(out_path)
                     ));
                 }
@@ -315,20 +342,47 @@ fn resolve_targets(args: &IndexArgs) -> Result<TargetMode, String> {
 fn named(targets: &[Target], paths: Paths, message: String) -> String {
     let mut message = message;
     for target in targets {
-        let written = match paths {
-            Paths::Revealed => target.path.display().to_string(),
-            Paths::Redacted => show_target(Paths::Redacted, &target.path),
-        };
-        if written != target.name {
-            message = message.replace(&written, &target.name);
+        match paths {
+            Paths::Revealed => {
+                let masked = lore_core::privacy::show_native_path(Paths::Revealed, &target.path);
+                if masked != target.name {
+                    message = message.replace(&masked, &target.name);
+                }
+                let raw = target.path.display().to_string();
+                if raw != target.name {
+                    message = message.replace(&raw, &target.name);
+                }
+            }
+            Paths::Redacted => {
+                let written = show_target(Paths::Redacted, &target.path);
+                if written != target.name {
+                    message = message.replace(&written, &target.name);
+                }
+            }
         }
+    }
+    message
+}
+
+/// `message` with `target`'s masked or raw `Display` path replaced by its shown
+/// or redacted `target.name` (used for single-target core errors such as
+/// `check_drift`).
+fn named_raw(target: &Target, mut message: String) -> String {
+    let masked = lore_core::privacy::show_native_path(Paths::Revealed, &target.path);
+    if masked != target.name {
+        message = message.replace(&masked, &target.name);
+    }
+    let raw = target.path.display().to_string();
+    if raw != target.name {
+        message = message.replace(&raw, &target.name);
     }
     message
 }
 
 fn one_file(names: &[String]) -> String {
     format!(
-        "{} would be the same file. Nothing written.",
+        "{} would be the same file. Nothing written. Give two different paths with --output and \
+         --manifest.",
         names.join(" and ")
     )
 }
@@ -344,7 +398,7 @@ fn refuse_blocked(target: &Target, paths: Paths) -> Result<(), String> {
             break;
         }
         return Err(format!(
-            "{}: {} is {}. Nothing written.",
+            "{}: {} is {}. Nothing written. Give another path with --output or --manifest.",
             target.name,
             show_target(paths, above),
             if meta.is_file() {
@@ -387,13 +441,25 @@ fn own_content(target: &Target, existing: Existing) -> Result<Option<Vec<u8>>, S
         Existing::Foreign { by_hand: false } => Err(format!(
             "{name} was not made by Lore. Nothing written. Give another place with {option}."
         )),
+        Existing::TooLarge { limit } => Err(format!(
+            "cannot read output {name}: larger than {}. Nothing written.",
+            format_limit(limit)
+        )),
     }
 }
 
 fn run_index(args: IndexArgs) -> Result<Outcome, String> {
+    let writes_files =
+        !args.check && (args.output.is_some() || args.manifest.is_some() || args.format.is_none());
+    if writes_files {
+        lore_edit::write::check_write_support(
+            lore_edit::write::Platform::current(),
+            lore_edit::write::WriteKind::IndexOutput,
+        )
+        .map_err(|stopped| stopped.message())?;
+    }
     let mode = resolve_targets(&args)?;
-    let (root, config) =
-        open_collection(&args.root, args.config.as_deref()).map_err(|e| e.to_string())?;
+    let (root, config) = open_shown(&args.root, args.config.as_deref(), args.paths)?;
     let as_of = args.as_of.unwrap_or_else(Date::today_utc);
 
     let canonical_root = fs::canonicalize(&root).map_err(|e| {
@@ -405,7 +471,7 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
     })?;
     if !canonical_root.is_dir() {
         return Err(format!(
-            "{} is not a directory",
+            "{} is not a directory. Pass a folder path to lore index.",
             show_target(args.paths, &canonical_root)
         ));
     }
@@ -459,8 +525,16 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
     for (n, target) in targets.iter().enumerate() {
         if args.check {
             // A document named as an output is still a document.
-            if let Existing::Foreign { .. } = look_at(target)? {
-                continue;
+            match look_at(target)? {
+                Existing::Foreign { .. } => continue,
+                Existing::TooLarge { limit } => {
+                    return Err(format!(
+                        "cannot read output {}: larger than {}. Nothing written.",
+                        target.name,
+                        format_limit(limit)
+                    ));
+                }
+                Existing::Nothing | Existing::Own(_) => {}
             }
         } else {
             let (id, old) = match found[n].take() {
@@ -476,7 +550,19 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
     }
 
     let IndexOutcome { index, report } =
-        build_index(&canonical_root, &config, as_of, &tree_outputs).map_err(|e| e.to_string())?;
+        build_index(&canonical_root, &config, as_of, &tree_outputs).map_err(|e| {
+            let said = e.to_string();
+            match args.paths {
+                Paths::Revealed => said,
+                Paths::Redacted => {
+                    let redacted = show_target(args.paths, &canonical_root);
+                    let masked =
+                        lore_core::privacy::show_native_path(Paths::Revealed, &canonical_root);
+                    said.replace(&masked, &redacted)
+                        .replace(&canonical_root.display().to_string(), &redacted)
+                }
+            }
+        })?;
 
     // A document may lie there twice until that run is finished.
     if let Some(run) = report.unfinished_run() {
@@ -532,12 +618,13 @@ fn run_index(args: IndexArgs) -> Result<Outcome, String> {
             body
         }
         None if args.check => {
-            let compared: Vec<_> = targets
-                .iter()
-                .zip(rendered)
-                .map(|(target, text)| (target.kind, target.path.clone(), text))
-                .collect();
-            let drift = check_drift(&compared).map_err(|e| e.to_string())?;
+            let mut items = Vec::with_capacity(targets.len());
+            for (target, text) in targets.iter().zip(rendered) {
+                let one = check_drift(&[(target.kind, target.path.clone(), text)])
+                    .map_err(|e| named_raw(target, e.to_string()))?;
+                items.extend(one.items);
+            }
+            let drift = DriftReport { items };
             if !drift.is_up_to_date() {
                 code = code.max(1);
             }
@@ -683,10 +770,13 @@ fn not_committed(root: &Path, config: &Config) -> String {
     if config.index == IndexPlace::Committed || !is_in_git {
         return String::new();
     }
-    let mut ignored = String::new();
     let file = Folder::open(root).and_then(|root| root.file(Path::new(".gitignore")));
     // Without it, or without readable text in it, nothing is ignored.
-    let _ = file.map(|mut file| file.read_to_string(&mut ignored));
+    let ignored = file
+        .ok()
+        .and_then(|file| read_bounded(&file, MAX_CONTROL_BYTES).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
     let is_ignored = ignored
         .lines()
         .any(|line| matches!(line.trim_end(), "/index.md" | "index.md"));

@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use lore_core::folder::{format_limit, MAX_CONTROL_BYTES};
 use lore_core::unfinished::{
     call_of_init, mark_of, read_record, Unclear, Unfinished, SCHEMA, UNFINISHED as FILE,
 };
@@ -105,10 +106,31 @@ impl Record {
         self.begin_with(root, &|_, _| Ok(()))
     }
 
+    fn bounded_json(&self, limit: u64) -> Result<String, Stopped> {
+        let json = self.to_json();
+        if json.len() as u64 > limit {
+            return Err(Stopped {
+                cause: format!(
+                    "{FILE} ({}) is larger than the {} limit.",
+                    format_limit(json.len() as u64),
+                    format_limit(limit)
+                ),
+                next: String::new(),
+                done: Vec::new(),
+                left: Vec::new(),
+                kept_aside: false,
+            });
+        }
+        Ok(json)
+    }
+
     pub(crate) fn begin_with(&self, root: &Path, before: Before) -> Result<(), Stopped> {
         let mut record = self.clone();
         record.bind(root);
-        write::create_own(root, FILE, record.to_json().as_bytes(), before)
+        // Leave half the control-file ceiling as headroom for per-file metadata
+        // added during renewals once edits begin.
+        let json = record.bounded_json(MAX_CONTROL_BYTES / 2)?;
+        write::create_own(root, FILE, json.as_bytes(), before)
     }
 
     /// Notes that the run has written `path`. Fails, as [`Record::end`] does,
@@ -124,7 +146,8 @@ impl Record {
     /// read last.
     pub(crate) fn renew(&mut self, root: &Path) -> Result<(), Stopped> {
         self.bind(root);
-        write::renew(root, FILE, self.to_json().as_bytes())
+        let json = self.bounded_json(MAX_CONTROL_BYTES)?;
+        write::renew(root, FILE, json.as_bytes())
     }
 
     /// Removes the record after the last write.
@@ -344,8 +367,10 @@ mod tests {
     }
     #[test]
     fn a_file_set_aside_goes_only_with_its_exact_name_and_identity() {
-        let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("lore-record-{}-{time}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("lore-record-{}-{n}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
         let aside = "a.md.lore-aside".to_string();
@@ -391,12 +416,15 @@ mod tests {
 
     #[test]
     fn a_moved_file_goes_only_with_its_identity_size_and_content() {
-        let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let top = std::env::temp_dir().join(format!("lore-moved-{}-{time}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let top = std::env::temp_dir().join(format!("lore-moved-{}-{n}", std::process::id()));
+        std::fs::create_dir(&top).unwrap();
         let root = top.join("affairs");
         let outside = top.join("Downloads");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
         let root = root.canonicalize().unwrap();
         let outside = outside.canonicalize().unwrap();
         let record = Record::new("put", &["scan.pdf"], "lore put".into(), Vec::new());
